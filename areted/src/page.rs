@@ -57,7 +57,9 @@ impl Page {
         let header = html! {
             header.container {
                 nav {
-                    h1 { "ARETE" }
+                    a href="/" style="text-decoration: none" {
+                        h1 { "ARETE" }
+                    }
                     ul {
                         li {a href="/logout" { "Logout" }}
                     }
@@ -90,5 +92,18 @@ impl Scribe for Page {
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
         let _ = res.write_body(self.render_string());
+    }
+}
+
+/// A bare HTML fragment (no `<html>`/`<head>`/`<body>` wrapper) for htmx partial responses.
+pub struct Fragment(pub Markup);
+
+impl Scribe for Fragment {
+    fn render(self, res: &mut Response) {
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        let _ = res.write_body(self.0.into_string());
     }
 }

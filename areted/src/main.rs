@@ -46,7 +46,10 @@ impl HttpsRedirect {
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt().init();
+    let timer = tracing_subscriber::fmt::time::LocalTime::new(
+        time::macros::format_description!("[hour]:[minute]"),
+    );
+    tracing_subscriber::fmt().with_timer(timer).init();
 
     let cfg = Config::load("config.json").expect("Failed to load config.json");
     let domain = cfg.domain.clone();
@@ -58,7 +61,9 @@ async fn main() {
 
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
     let inject = InjectState { state };
-    let (tls_stream, _tls_tx) = tls::init_tls(domain.clone(), sans).await;
+    let (tls_stream, _tls_tx) = tls::init_tls(domain.clone(), sans)
+        .await
+        .expect("Failed to initialize TLS");
 
     let compression = Compression::new()
         .disable_all()
@@ -80,11 +85,29 @@ async fn main() {
                 .get(Static::get("favicon.png").unwrap().into_handler()),
         );
 
+    let port_api = Router::with_path("api/ports")
+        .get(pages::htmx::list_ports)
+        .push(
+            Router::with_path("{name}")
+                .get(pages::htmx::get_port)
+                .push(Router::with_path("enable").post(pages::htmx::enable_port))
+                .push(Router::with_path("disable").post(pages::htmx::disable_port))
+                .push(
+                    Router::with_path("description")
+                        .put(pages::htmx::update_description),
+                )
+                .push(
+                    Router::with_path("edit-description")
+                        .get(pages::htmx::edit_description_form),
+                ),
+        );
+
     let protected = Router::new()
         .hoop(AuthGuard)
         .get(pages::index::index)
-        .push(Router::with_path("htmx").get(pages::htmx::htmx))
-        .push(Router::with_path("logout").get(pages::login::logout));
+        .push(Router::with_path("htmx").get(pages::htmx::htmx_page))
+        .push(Router::with_path("logout").get(pages::login::logout))
+        .push(port_api);
 
     let router = Router::new()
         .hoop(compression)

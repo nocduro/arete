@@ -11,3 +11,8 @@ function showToast(message, type) {
 document.addEventListener('htmx:responseError', function(e) {
     showToast(e.detail.xhr.status + ': request failed', 'error');
 });
+
+// Success/info toasts via HX-Trigger: {"showToast": {"message": "...", "level": "success"}}
+document.addEventListener('showToast', function(e) {
+    showToast(e.detail.message, e.detail.level || 'success');
+});
