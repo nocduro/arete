@@ -21,7 +21,8 @@ pub struct Config {
     pub https_port: u16,
     #[serde(default = "default_http_port")]
     pub http_port: u16,
-    pub _acme_dns: Option<String>,
+    #[serde(default)]
+    pub sans: Vec<String>,
     pub users: Vec<UserEntry>,
 }
 

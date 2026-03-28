@@ -3,10 +3,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use auth::AuthGuard;
 use config::{AppState, Config, InjectState};
-use rcgen::generate_simple_self_signed;
 use rust_embed::RustEmbed;
 use salvo::compression::{Compression, CompressionLevel};
-use salvo::conn::rustls::{Keycert, RustlsConfig};
 use salvo::prelude::*;
 use salvo::serve_static::{EmbeddedFileExt, StaticEmbed};
 
@@ -15,6 +13,7 @@ mod config;
 mod fragments;
 mod page;
 mod pages;
+mod tls;
 
 #[derive(RustEmbed)]
 #[folder = "static"]
@@ -30,7 +29,11 @@ struct HttpsRedirect {
 impl HttpsRedirect {
     async fn handle(&self, req: &mut Request, res: &mut Response, ctrl: &mut FlowCtrl) {
         let path = req.uri().path();
-        let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+        let query = req
+            .uri()
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
         let url = if self.https_port == 443 {
             format!("https://{}{path}{query}", self.domain)
         } else {
@@ -50,19 +53,12 @@ async fn main() {
     let listen = cfg.listen.clone();
     let https_port = cfg.https_port;
     let http_port = cfg.http_port;
+    let mut sans = vec![domain.clone(), "localhost".to_string()];
+    sans.extend(cfg.sans.iter().cloned());
 
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
     let inject = InjectState { state };
-
-    // Generate self-signed certificate
-    let sans = vec![domain.clone(), "localhost".to_string()];
-    let certified = generate_simple_self_signed(sans)
-        .expect("Failed to generate self-signed certificate");
-    let tls_config = RustlsConfig::new(
-        Keycert::new()
-            .cert(certified.cert.pem())
-            .key(certified.signing_key.serialize_pem()),
-    );
+    let (tls_stream, _tls_tx) = tls::init_tls(domain.clone(), sans).await;
 
     let compression = Compression::new()
         .disable_all()
@@ -98,17 +94,12 @@ async fn main() {
 
     // HTTPS server
     let https_addr = format!("{listen}:{https_port}");
-    tracing::info!("HTTPS listening on {https_addr}");
-    let https_acceptor = TcpListener::new(https_addr).rustls(tls_config).bind().await;
+    let https_acceptor = TcpListener::new(https_addr).rustls(tls_stream).bind().await;
 
     // HTTP redirect server
     let http_addr = format!("{listen}:{http_port}");
-    let redirect = HttpsRedirect {
-        domain,
-        https_port,
-    };
+    let redirect = HttpsRedirect { domain, https_port };
     let http_router = Router::with_path("{**rest}").goal(redirect);
-    tracing::info!("HTTP redirect listening on {http_addr}");
     let http_acceptor = TcpListener::new(http_addr).bind().await;
 
     tokio::join!(

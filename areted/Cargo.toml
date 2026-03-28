@@ -21,7 +21,6 @@ codegen-units = 1
 panic = "abort"
 
 [dependencies]
-instant-acme = { version = "0.8.5", default-features = false, features = ["ring"] }
 arc-swap = "1"
 argon2 = "0.5"
 base64 = "0.22"
@@ -31,6 +30,7 @@ sha2 = "0.10"
 rust-embed = "8"
 rtnetlink = "0.20.0"
 salvo = { version = "0.89", default-features = false, features = ["cookie", "server", "http1", "http2", "test", "ring", "rustls", "serve-static", "compression"] }
+futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "macros"] }
@@ -45,4 +45,4 @@ features = ["ring", "std"]
 [dependencies.rcgen]
 version = "0.14"
 default-features = false
-features = ["ring"]
+features = ["ring", "pem"]
