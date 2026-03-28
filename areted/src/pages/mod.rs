@@ -1,0 +1,14 @@
+pub mod htmx;
+pub mod index;
+pub mod login;
+
+const DEFAULT_REDIRECT: &str = "/";
+
+pub fn safe_redirect(next: Option<&str>) -> &str {
+    match next {
+        Some(path) if path.starts_with('/') && !path.starts_with("//") && !path.contains("://") => {
+            path
+        }
+        _ => DEFAULT_REDIRECT,
+    }
+}
