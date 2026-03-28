@@ -1,20 +1,6 @@
 use maud::{Markup, html};
 
-pub struct Port {
-    pub name: String,
-    pub up: bool,
-    pub description: String,
-}
-
-impl Port {
-    pub fn status_text(&self) -> &str {
-        if self.up { "Up" } else { "Down" }
-    }
-
-    pub fn status_color(&self) -> &str {
-        if self.up { "#2e7d32" } else { "#c62828" }
-    }
-}
+use crate::api::ports::Port;
 
 /// Full port table body — used for initial render and polling refresh.
 pub fn port_table_body(ports: &[Port]) -> Markup {

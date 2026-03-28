@@ -17,7 +17,10 @@ pub enum TlsError {
     #[snafu(display("Failed to create certs directory"))]
     CreateDir { source: std::io::Error },
     #[snafu(display("Failed to write {path}"))]
-    WriteFile { source: std::io::Error, path: String },
+    WriteFile {
+        source: std::io::Error,
+        path: String,
+    },
     #[snafu(display("Failed to generate self-signed cert"))]
     Generate { source: rcgen::Error },
 }

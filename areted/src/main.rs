@@ -8,6 +8,7 @@ use salvo::compression::{Compression, CompressionLevel};
 use salvo::prelude::*;
 use salvo::serve_static::{EmbeddedFileExt, StaticEmbed};
 
+mod api;
 mod auth;
 mod config;
 mod fragments;
@@ -46,9 +47,9 @@ impl HttpsRedirect {
 
 #[tokio::main]
 async fn main() {
-    let timer = tracing_subscriber::fmt::time::LocalTime::new(
-        time::macros::format_description!("[hour]:[minute]"),
-    );
+    let timer = tracing_subscriber::fmt::time::LocalTime::new(time::macros::format_description!(
+        "[hour]:[minute]"
+    ));
     tracing_subscriber::fmt().with_timer(timer).init();
 
     let cfg = Config::load("config.json").expect("Failed to load config.json");
@@ -86,20 +87,14 @@ async fn main() {
         );
 
     let port_api = Router::with_path("api/ports")
-        .get(pages::htmx::list_ports)
+        .get(api::ports::list_ports)
         .push(
             Router::with_path("{name}")
-                .get(pages::htmx::get_port)
-                .push(Router::with_path("enable").post(pages::htmx::enable_port))
-                .push(Router::with_path("disable").post(pages::htmx::disable_port))
-                .push(
-                    Router::with_path("description")
-                        .put(pages::htmx::update_description),
-                )
-                .push(
-                    Router::with_path("edit-description")
-                        .get(pages::htmx::edit_description_form),
-                ),
+                .get(api::ports::get_port)
+                .push(Router::with_path("enable").post(api::ports::enable_port))
+                .push(Router::with_path("disable").post(api::ports::disable_port))
+                .push(Router::with_path("description").put(api::ports::update_description))
+                .push(Router::with_path("edit-description").get(api::ports::edit_description_form)),
         );
 
     let protected = Router::new()
