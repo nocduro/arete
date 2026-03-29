@@ -75,7 +75,7 @@ async fn main() {
 
     let compression = Compression::new()
         .disable_all()
-        .enable_brotli(CompressionLevel::Default)
+        .enable_brotli(CompressionLevel::Precise(9))
         .force_priority(true)
         .min_length(256);
 
