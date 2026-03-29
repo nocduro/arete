@@ -1,5 +1,6 @@
 use salvo::prelude::*;
 
+pub mod interfaces;
 pub mod ports;
 
 /// What response format the client want

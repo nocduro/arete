@@ -1,27 +1,29 @@
 use maud::html;
-use salvo::{Response, handler};
+use salvo::{Depot, Response, handler};
 
-use crate::page::Page;
+use crate::{api::interfaces, page::Page};
 
 #[handler]
-pub async fn index(res: &mut Response) {
+pub async fn index(depot: &mut Depot, res: &mut Response) {
+    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
+
+    let eth0_mac = interfaces::get_interface_name_mac(handle, "eth0")
+        .await
+        .unwrap_or_else(|| "not found".into());
+
     let body = html! {
-        h1 { "Ports:" }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        p { "Hello, this is my text in a <p> element." }
-        a href="/htmx" { "htmx tests" }
+        h2 { "System" }
+        table {
+            tr {
+                td { "eth0 MAC" }
+                td { code { (eth0_mac) } }
+            }
+        }
+        ul {
+            li { a href="/htmx" { "htmx demo" } }
+            li { a href="/interfaces" { "interfaces" } }
+        }
     };
 
-    let page = Page::new("maud title", body);
-    res.render(page);
+    res.render(Page::new("Dashboard", body));
 }

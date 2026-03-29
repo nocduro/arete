@@ -60,8 +60,15 @@ async fn main() {
     let mut sans = vec![domain.clone(), "localhost".to_string()];
     sans.extend(cfg.sans.iter().cloned());
 
+    let (netlink_conn, netlink_handle, _) =
+        rtnetlink::new_connection().expect("Failed to open netlink socket");
+    tokio::spawn(netlink_conn);
+
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
-    let inject = InjectState { state };
+    let inject = InjectState {
+        state,
+        netlink: netlink_handle,
+    };
     let (tls_stream, _tls_tx) = tls::init_tls(domain.clone(), sans)
         .await
         .expect("Failed to initialize TLS");
@@ -101,6 +108,7 @@ async fn main() {
         .hoop(AuthGuard)
         .get(pages::index::index)
         .push(Router::with_path("htmx").get(pages::htmx::htmx_page))
+        .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
         .push(Router::with_path("logout").get(pages::login::logout))
         .push(port_api);
 

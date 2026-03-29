@@ -65,6 +65,7 @@ pub type SharedState = Arc<ArcSwap<AppState>>;
 
 pub struct InjectState {
     pub state: SharedState,
+    pub netlink: rtnetlink::Handle,
 }
 
 #[handler]
@@ -77,6 +78,7 @@ impl InjectState {
         ctrl: &mut FlowCtrl,
     ) {
         depot.inject(self.state.clone());
+        depot.inject(self.netlink.clone());
         ctrl.call_next(req, depot, res).await;
     }
 }
