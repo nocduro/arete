@@ -4,9 +4,9 @@ use arc_swap::ArcSwap;
 use auth::AuthGuard;
 use config::{AppState, Config, InjectState};
 use rust_embed::RustEmbed;
-use salvo::compression::{Compression, CompressionLevel};
 use salvo::prelude::*;
 use salvo::serve_static::{EmbeddedFileExt, StaticEmbed};
+use salvo_compression::{Compression, CompressionLevel};
 
 mod api;
 mod auth;
@@ -76,7 +76,6 @@ async fn main() {
     let compression = Compression::new()
         .disable_all()
         .enable_brotli(CompressionLevel::Default)
-        .enable_gzip(CompressionLevel::Default)
         .force_priority(true)
         .min_length(256);
 
