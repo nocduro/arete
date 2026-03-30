@@ -1,0 +1,65 @@
+
+## ONIE installer
+
+ONIE installer is a self-extracting shell script, a script with a compressed tarball appended after a marker. 
+The ONIE installer executes the shell script and extracts the OS onto the disk.
+
+The OS is a rootfs tarball.
+
+The shell script:
+* partitions the disk
+* extracts the rootfs
+* intalls grub
+
+The resulting installer is a .bin file.
+
+### Customizing installation
+
+Include a text file on the USB drive with custom fields like
+* root password
+* SSH keys
+* static IP address
+* hostname/domain name
+
+Or have the webserver customize the script depending on the web servers inventory and the provided serial number.
+
+### ONIE links
+
+* https://opencomputeproject.github.io/onie/overview/index.html — what ONIE is, how discovery works
+* https://opencomputeproject.github.io/onie/user-guide/index.html — installing via USB/network
+* https://opencomputeproject.github.io/onie/design-spec/x86_nos_interface.html — the contract between ONIE and your NOS (partition layout, environment variables exported to your installer, boot handoff)
+* https://opencomputeproject.github.io/onie/design-spec/discovery.html — how ONIE finds your installer (file naming, HTTP/TFTP/USB)
+* https://github.com/opencomputeproject/onie/blob/master/build-config/scripts/onie-mk-installer.sh — ONIE's installer-creation script
+
+### Nvidia ONIE links
+
+* https://github.com/Mellanox/mlxsw/wiki/Installation — tips for installing a NOS on Mellanox Spectrum switches, ONIE rescue mode
+* https://github.com/opencomputeproject/onie/blob/master/machine/mellanox/mlnx_x86/INSTALL — Mellanox-specific ONIE build/install notes in the ONIE repo
+* https://docs.nvidia.com/networking/display/onieum/how-tos — Nvidia's ONIE documentation
+
+### Other projects that package ONIE
+
+* https://github.com/switchdev-nos
+
+### Building the rootfs
+
+* https://github.com/alpinelinux/alpine-make-rootfs
+
+### Kernel building
+
+* https://wiki.alpinelinux.org/wiki/Custom_Kernel
+
+
+## questions
+
+* instructions for building the ONIE operating system
+* how to ONIE installer works, especially partitioning
+* how to install it
+* how to recover if we mess it up on the switch, corrupted partitions, etc.
+* how to upgrade the ONIE environment (Nvidia provides this on their site for their switches I think)
+* how to upgrade alpine and the daemons
+* what is ONIE
+* links to ONIE wiki and Nvidia wiki on building
+* what kernel parameters are needed for mellanox spectrum switch chips
+* how to build an Alpine image/links to alpine mkimage
+* how fan control works, nvidia has a systemd daemon
