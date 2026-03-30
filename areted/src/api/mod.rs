@@ -2,6 +2,7 @@ use salvo::prelude::*;
 
 pub mod interfaces;
 pub mod ports;
+pub mod routes;
 
 /// What response format the client want
 pub enum Format {

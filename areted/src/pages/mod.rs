@@ -2,6 +2,7 @@ pub mod htmx;
 pub mod index;
 pub mod interfaces;
 pub mod login;
+pub mod routes;
 
 const DEFAULT_REDIRECT: &str = "/";
 

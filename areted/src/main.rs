@@ -108,6 +108,7 @@ async fn main() {
         .get(pages::index::index)
         .push(Router::with_path("htmx").get(pages::htmx::htmx_page))
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
+        .push(Router::with_path("routes").get(pages::routes::html))
         .push(Router::with_path("logout").get(pages::login::logout))
         .push(port_api);
 

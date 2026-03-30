@@ -59,6 +59,18 @@ pub async fn get_interface_name_mac(handle: &rtnetlink::Handle, name: &str) -> O
     msg.mac().map(format_mac)
 }
 
+/// Find an interface by its index
+pub async fn interface_id(handle: &rtnetlink::Handle, index: u32) -> Option<LinkMessage> {
+    handle
+        .link()
+        .get()
+        .match_index(index)
+        .execute()
+        .try_next()
+        .await
+        .ok()?
+}
+
 pub fn format_mac(bytes: &[u8]) -> String {
     bytes
         .iter()
