@@ -267,7 +267,7 @@ _package() {
 
 # main flavor installs in $pkgdir
 package() {
-	depends="$depends linux-firmware-any"
+	depends="$depends linux-firmware-mellanox"
 
 	_package "$_flavor" "$pkgdir"
 

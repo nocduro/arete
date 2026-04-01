@@ -76,7 +76,15 @@ for config in $configs; do
     curl -sfL "$APORTS_BASE/$config" -o "$config"
 done
 
-# Install the new APKBUILD
+# Patch the APKBUILD for our needs before installing it.
+#
+# Replace the firmware dependency: upstream uses linux-firmware-any,
+# which apk resolves to the full linux-firmware metapackage (~300MB
+# of wifi/bluetooth/GPU firmware). We only need Mellanox firmware
+# for our switch hardware.
+sed -i 's/linux-firmware-any/linux-firmware-mellanox/' APKBUILD.upstream
+
+# Install the patched APKBUILD
 mv APKBUILD.upstream APKBUILD
 
 # Show what the upstream version is now
