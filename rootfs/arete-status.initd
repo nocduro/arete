@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+
+description="Set status LED to heartbeat when boot is complete"
+
+depend() {
+    need modules
+    after *
+    keyword -stop
+}
+
+start() {
+    ebegin "Setting status LED to heartbeat"
+    modprobe ledtrig-heartbeat 2>/dev/null
+    echo heartbeat > /sys/class/leds/mlxreg:status:green/trigger
+    eend $?
+}

@@ -67,6 +67,22 @@ picocom -b 115200 --logfile /tmp/switch-log.txt /dev/ttyUSB0
 
 Exit picocom with: Ctrl-a Ctrl-x
 
+## Reinstalling OS from a shell on the switch
+
+During development we may want to fully reinstall the OS.
+
+Load the new ONIE installer on the config partition:
+
+```sh
+# run from dev machine
+scp onie-installer-arete.bin root@192.168.0.80:/mnt/config/onie-installer
+```
+
+Run the helper script on the switch to tell the switch to run ONIE install again. It will auto discover the installer on the config partition:
+```sh
+arete-reinstall
+```
+
 ## questions
 
 * instructions for building the ONIE operating system

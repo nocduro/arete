@@ -529,7 +529,17 @@ terminal_output serial
 # Wait 5 seconds at the menu before auto-booting the default entry.
 # This gives you time to select ONIE if needed.
 set timeout=5
-set default=0
+
+# Saved entry support — allows grub-reboot to do a one-time boot
+# into ONIE (for reinstall), then revert to Arete on the next boot.
+load_env
+if [ "\${next_entry}" ]; then
+    set default="\${next_entry}"
+    set next_entry=
+    save_env next_entry
+else
+    set default=0
+fi
 
 # --- Arete NOS (default) ---
 menuentry "Arete NOS" {
