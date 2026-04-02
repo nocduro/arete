@@ -30,6 +30,7 @@ Or have the webserver customize the script depending on the web servers inventor
 * https://opencomputeproject.github.io/onie/design-spec/x86_nos_interface.html — the contract between ONIE and your NOS (partition layout, environment variables exported to your installer, boot handoff)
 * https://opencomputeproject.github.io/onie/design-spec/discovery.html — how ONIE finds your installer (file naming, HTTP/TFTP/USB)
 * https://github.com/opencomputeproject/onie/blob/master/build-config/scripts/onie-mk-installer.sh — ONIE's installer-creation script
+* https://github.com/opencomputeproject/onie/blob/master/contrib/debian-iso/README.md
 
 ### Nvidia ONIE links
 
@@ -43,12 +44,28 @@ Or have the webserver customize the script depending on the web servers inventor
 
 ### Building the rootfs
 
-* https://github.com/alpinelinux/alpine-make-rootfs
+* https://github.com/alpinelinux/alpine-make-rootfs <- not needed, we build the rootfs manually
 
 ### Kernel building
 
 * https://wiki.alpinelinux.org/wiki/Custom_Kernel
 
+### Connecting over serial
+
+```sh
+doas apk add picocom
+doas adduser $USER dialout
+```
+
+Log out and back in for the group to take effect. Connect with:
+
+```sh
+picocom -b 115200 /dev/ttyUSB0
+# log output with:
+picocom -b 115200 --logfile /tmp/switch-log.txt /dev/ttyUSB0
+```
+
+Exit picocom with: Ctrl-a Ctrl-x
 
 ## questions
 

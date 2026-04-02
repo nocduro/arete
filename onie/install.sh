@@ -1,0 +1,623 @@
+#!/bin/sh
+
+#  Copyright (C) 2026 Shadow Internet Ltd.
+#
+#  SPDX-License-Identifier: GPL-2.0
+#
+#  Disk detection and partition suffix logic based on ONIE's
+#  installer/grub-arch/install-arch:
+#  https://github.com/opencomputeproject/onie (GPL-2.0)
+#  Copyright (C) 2013-2021 Curt Brune <curt@cumulusnetworks.com>
+#
+#
+# Arete NOS installer — runs inside ONIE on the switch
+#
+# This script is executed by the sharch wrapper after it extracts
+# the payload. At this point we're running in ONIE's BusyBox Linux
+# environment with root access and the switch's disk available.
+#
+# ONIE stores platform info in /etc/machine.conf as shell
+# variables (lowercase: onie_platform, onie_arch, etc.) rather
+# than exporting environment variables. We source that file to
+# get the values.
+#
+
+set -e
+
+# =========================================================
+# Section 1: Environment check
+# =========================================================
+#
+# ONIE stores machine identity in /etc/machine.conf. If the
+# file doesn't exist, we're not running in ONIE — bail out
+# before we accidentally partition the wrong disk.
+
+if [ ! -r /etc/machine.conf ]; then
+    echo "ERROR: /etc/machine.conf not found — not running in ONIE?" >&2
+    echo "This installer must be run by ONIE." >&2
+    exit 1
+fi
+
+# Source machine.conf to get onie_platform, onie_arch, etc.
+. /etc/machine.conf
+
+if [ -z "$onie_platform" ]; then
+    echo "ERROR: onie_platform not set in /etc/machine.conf" >&2
+    exit 1
+fi
+
+echo "Arete NOS Installer"
+echo "==================="
+echo "Platform:     $onie_platform"
+echo "Architecture: ${onie_arch:-unknown}"
+echo ""
+
+# =========================================================
+# Section 2: Platform validation
+# =========================================================
+#
+# Make sure this installer is running on a Mellanox Spectrum
+# switch. The SN2410 reports as x86_64-mlnx_msn2410-r0.
+# We allow other Mellanox models with a warning.
+
+case "$onie_platform" in
+    x86_64-mlnx_msn2410*)
+        echo "Detected: Mellanox SN2410 (Spectrum 1)"
+        ;;
+    x86_64-mlnx_msn*)
+        echo "WARNING: Untested Mellanox platform: $onie_platform"
+        echo "Proceeding anyway..."
+        ;;
+    *)
+        echo "ERROR: Unsupported platform: $onie_platform" >&2
+        echo "This installer is built for Mellanox Spectrum switches." >&2
+        exit 1
+        ;;
+esac
+echo ""
+
+# =========================================================
+# Section 3: Locate the rootfs tarball and target disk
+# =========================================================
+#
+# The rootfs tarball is in the same directory as this script —
+# both were extracted from the sharch payload. It's the compressed
+# Alpine root filesystem containing the kernel, initramfs, areted,
+# and all system files.
+#
+# Detect the disk that ONIE is installed on. We scan /sys/block
+# for non-removable block devices, skipping loop and ram devices.
+# This is the same approach ONIE's own installer uses.
+#
+# Partition naming varies by device type:
+#   SATA/SCSI: /dev/sda  → partitions are /dev/sda1, /dev/sda2
+#   NVMe:      /dev/nvme0n1 → partitions are /dev/nvme0n1p1, /dev/nvme0n1p2
+#   MMC:       /dev/mmcblk0 → partitions are /dev/mmcblk0p1, /dev/mmcblk0p2
+#
+# The "p" separator is needed for NVMe/MMC because the base device
+# name already ends in a number. Without it, /dev/nvme0n13 is
+# ambiguous — is that partition 3 or partition 13?
+# ONIE is on partitions 1-2, we use 3+ for the NOS.
+
+install_dir="$(cd "$(dirname "$0")" && pwd)"
+
+rootfs_tarball=$(ls "$install_dir"/arete-rootfs-*.tar.gz 2>/dev/null | head -1)
+if [ -z "$rootfs_tarball" ]; then
+    echo "ERROR: No rootfs tarball (arete-rootfs-*.tar.gz) found" >&2
+    exit 1
+fi
+echo "Rootfs: $(basename "$rootfs_tarball")"
+
+# Find the install disk: first non-removable block device
+blk_dev=""
+for dev in /sys/block/*; do
+    name=$(basename "$dev")
+    # Skip virtual devices (loop, ram)
+    case "$name" in
+        loop*|ram*) continue ;;
+    esac
+    # Skip removable devices (USB drives)
+    [ "$(cat "$dev/removable" 2>/dev/null)" = "0" ] || continue
+    blk_dev="/dev/$name"
+    break
+done
+
+if [ -z "$blk_dev" ] || [ ! -b "$blk_dev" ]; then
+    echo "ERROR: Could not detect install disk" >&2
+    exit 1
+fi
+
+# NVMe and MMC devices need a "p" between the device name and
+# partition number (e.g. /dev/nvme0n1p3 not /dev/nvme0n13)
+blk_suffix=""
+case "$blk_dev" in
+    *nvme*|*mmcblk*) blk_suffix="p" ;;
+esac
+
+echo "Disk:   $blk_dev (partition suffix: '${blk_suffix:-none}')"
+echo ""
+
+# =========================================================
+# Section 4: Remove existing NOS partitions
+# =========================================================
+#
+# If a NOS was previously installed, partitions 3+ exist.
+# We delete them to start fresh. sgdisk is the GPT partition
+# tool (like fdisk but for GPT tables).
+#
+#   sgdisk -p /dev/sda     — print partition table
+#   sgdisk -d N /dev/sda   — delete partition N
+#
+# We work backwards (highest number first) to avoid any
+# renumbering issues. Errors are ignored with || true because
+# the partition might not exist.
+#
+# IMPORTANT: We never touch partitions 1-2 (ONIE).
+
+echo "=== Preparing disk ==="
+
+# Count how many partitions exist
+num_parts=$(sgdisk -p "$blk_dev" | grep -c '^ *[0-9]' || true)
+echo "Current partitions: $num_parts"
+
+# Delete partitions 3 and above
+part_num=$num_parts
+while [ "$part_num" -ge 3 ]; do
+    echo "  Removing partition $part_num"
+    sgdisk -d "$part_num" "$blk_dev" 2>/dev/null || true
+    part_num=$((part_num - 1))
+done
+
+echo ""
+
+# =========================================================
+# Section 5: Create Arete partitions
+# =========================================================
+#
+# We create two partitions:
+#
+#   Partition 3 (ARETE-ROOT): The OS root filesystem.
+#     Gets all remaining disk space minus 512MB.
+#     Contains: kernel, initramfs, Alpine userspace, areted.
+#
+#   Partition 4 (ARETE-CONFIG): Persistent configuration.
+#     512MB at the end of the disk.
+#     Contains: hostname, SSH keys, network config, etc.
+#     Survives OS reinstalls — when you upgrade, partition 3
+#     gets replaced but partition 4 stays.
+#
+# sgdisk -n flags:
+#   -n PART:START:END — create partition
+#     START=0 means "next available sector"
+#     END=-512M means "512MB before the end of the disk"
+#     END=0 means "end of the disk"
+#   -t PART:TYPE — partition type (8300 = Linux filesystem)
+#   -c PART:LABEL — GPT partition name (shows in sgdisk -p)
+#
+# We create both in one sgdisk command — this is an atomic
+# operation on the partition table.
+
+echo "Creating Arete partitions..."
+
+sgdisk \
+    -n 3:0:-512M -t 3:8300 -c 3:"ARETE-ROOT" \
+    -n 4:0:0     -t 4:8300 -c 4:"ARETE-CONFIG" \
+    "$blk_dev"
+
+# Tell the kernel to re-read the partition table.
+# partprobe pokes the kernel so it sees the new partitions
+# without needing a reboot.
+partprobe "$blk_dev" 2>/dev/null || true
+sleep 1
+
+echo ""
+echo "New partition layout:"
+sgdisk -p "$blk_dev"
+echo ""
+
+# =========================================================
+# Section 6: Format filesystems
+# =========================================================
+#
+# ext4 is the standard Linux filesystem — reliable, well-tested,
+# supported everywhere. We use filesystem labels (-L) so that
+# fstab and GRUB can find partitions by name instead of device
+# path. This is more robust because /dev/sda3 could theoretically
+# change, but the label "ARETE-ROOT" is embedded in the filesystem.
+#
+# mkfs.ext4 flags:
+#   -F       — force: don't ask for confirmation if there's an
+#              existing filesystem (always the case on reinstall)
+#   -L LABEL — set the filesystem label
+#   -q       — quiet output (less noise during install)
+
+echo "=== Formatting filesystems ==="
+
+echo "  ${blk_dev}${blk_suffix}3 -> ARETE-ROOT (ext4)"
+mkfs.ext4 -F -L ARETE-ROOT -q "${blk_dev}${blk_suffix}3"
+
+echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (ext4)"
+mkfs.ext4 -F -L ARETE-CONFIG -q "${blk_dev}${blk_suffix}4"
+
+echo ""
+
+# =========================================================
+# Section 7: Mount and extract rootfs
+# =========================================================
+#
+# Now we mount the freshly formatted partitions and extract
+# the Alpine rootfs tarball onto them.
+#
+# tar flags:
+#   -x  extract files from archive
+#   -z  decompress gzip (the tarball is .tar.gz)
+#   -p  preserve permissions — critical! Without this, file
+#       permissions get reset and things like setuid bits,
+#       /etc/shadow read protection, etc. break.
+#   -f  read from this file
+#   -C  extract into this directory
+
+echo "=== Installing Arete NOS ==="
+
+rootfs_mnt="/tmp/arete-rootfs"
+config_mnt="/tmp/arete-config"
+
+mkdir -p "$rootfs_mnt" "$config_mnt"
+
+mount "${blk_dev}${blk_suffix}3" "$rootfs_mnt"
+mount "${blk_dev}${blk_suffix}4" "$config_mnt"
+
+# Cleanup function: unmount everything when we exit (success or failure).
+# trap runs this function on EXIT — even if the script hits an error.
+cleanup() {
+    echo ""
+    echo "Cleaning up mounts..."
+    cd /
+    umount "$config_mnt" 2>/dev/null || true
+    umount "$rootfs_mnt" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+echo "Extracting rootfs..."
+tar -xzpf "$rootfs_tarball" -C "$rootfs_mnt"
+echo "rootfs extracted."
+echo ""
+
+# =========================================================
+# Section 8: Write /etc/fstab
+# =========================================================
+#
+# fstab tells Linux what to mount at boot. Each line is:
+#   <device>  <mountpoint>  <type>  <options>  <dump>  <pass>
+#
+# We use LABEL= instead of /dev/sda3 so it works regardless
+# of device naming. The label is baked into the ext4 filesystem
+# (we set it with mkfs.ext4 -L above).
+#
+# noatime: don't update the "last accessed" timestamp on every
+# file read. Reduces unnecessary disk writes.
+#
+# pass (last column): order for fsck at boot.
+#   0 = don't check, 1 = check first (root), 2 = check after root.
+
+echo "Writing /etc/fstab..."
+
+mkdir -p "$rootfs_mnt/mnt/config"
+
+cat > "$rootfs_mnt/etc/fstab" << 'EOF'
+# Arete NOS filesystem table
+# <device>              <mount>       <type>   <options>          <dump> <pass>
+LABEL=ARETE-ROOT        /             ext4     defaults,noatime   0      1
+LABEL=ARETE-CONFIG      /mnt/config   ext4     defaults,noatime   0      2
+proc                    /proc         proc     defaults           0      0
+sysfs                   /sys          sysfs    defaults           0      0
+devtmpfs                /dev          devtmpfs defaults           0      0
+tmpfs                   /tmp          tmpfs    defaults           0      0
+EOF
+
+echo ""
+
+# =========================================================
+# Section 9: USB configuration (optional)
+# =========================================================
+#
+# If the installer was loaded from USB, the user may have placed
+# an arete-config.txt file on the USB drive alongside the .bin.
+# We search ONIE's USB mount points for it.
+#
+# The config file is simple key=value, one per line:
+#   HOSTNAME=leaf-01
+#   MGMT_IP=10.0.0.2/24
+#   MGMT_GATEWAY=10.0.0.1
+#   MGMT_IFACE=eth0
+#   SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host
+#   ROOT_PASSWORD_HASH=$6$rounds=...
+#
+# We use two-pass parsing: first read all values into variables,
+# then apply them. This way the order of keys in the file doesn't
+# matter (e.g., MGMT_GATEWAY can appear after MGMT_IP).
+
+echo "=== Checking for USB configuration ==="
+
+usb_config=""
+for dir in /mnt/usb* /mnt/onie-installer /tmp/onie-installer; do
+    if [ -f "$dir/arete-config.txt" ]; then
+        usb_config="$dir/arete-config.txt"
+        echo "Found: $usb_config"
+        break
+    fi
+done
+
+if [ -n "$usb_config" ]; then
+    # Save a copy to the config partition for reference
+    cp "$usb_config" "$config_mnt/arete-config.txt"
+
+    # --- Pass 1: Read all values ---
+    cfg_hostname=""
+    cfg_mgmt_ip=""
+    cfg_mgmt_gateway=""
+    cfg_mgmt_iface="eth0"
+    cfg_ssh_keys=""
+    cfg_root_hash=""
+
+    while IFS='=' read -r key value; do
+        # Skip comments and blank lines
+        case "$key" in
+            \#*|"") continue ;;
+        esac
+        case "$key" in
+            HOSTNAME)           cfg_hostname="$value" ;;
+            MGMT_IP)            cfg_mgmt_ip="$value" ;;
+            MGMT_GATEWAY)       cfg_mgmt_gateway="$value" ;;
+            MGMT_IFACE)         cfg_mgmt_iface="$value" ;;
+            SSH_AUTHORIZED_KEY) cfg_ssh_keys="$cfg_ssh_keys
+$value" ;;
+            ROOT_PASSWORD_HASH) cfg_root_hash="$value" ;;
+            *)                  echo "  Ignoring unknown key: $key" ;;
+        esac
+    done < "$usb_config"
+
+    # --- Pass 2: Apply values ---
+    echo "Applying configuration..."
+
+    if [ -n "$cfg_hostname" ]; then
+        echo "$cfg_hostname" > "$rootfs_mnt/etc/hostname"
+        echo "  Hostname: $cfg_hostname"
+    fi
+
+    if [ -n "$cfg_mgmt_ip" ]; then
+        mkdir -p "$rootfs_mnt/etc/network"
+        cat > "$rootfs_mnt/etc/network/interfaces" << EOF
+auto lo
+iface lo inet loopback
+
+auto $cfg_mgmt_iface
+iface $cfg_mgmt_iface inet static
+    address $cfg_mgmt_ip
+    gateway $cfg_mgmt_gateway
+EOF
+        echo "  Management IP: $cfg_mgmt_ip on $cfg_mgmt_iface"
+        [ -n "$cfg_mgmt_gateway" ] && echo "  Gateway: $cfg_mgmt_gateway"
+    fi
+
+    if [ -n "$cfg_ssh_keys" ]; then
+        mkdir -p "$rootfs_mnt/root/.ssh"
+        # cfg_ssh_keys has a leading newline from how we built it; trim it
+        echo "$cfg_ssh_keys" | sed '/^$/d' >> "$rootfs_mnt/root/.ssh/authorized_keys"
+        chmod 700 "$rootfs_mnt/root/.ssh"
+        chmod 600 "$rootfs_mnt/root/.ssh/authorized_keys"
+        echo "  SSH keys installed"
+    fi
+
+    if [ -n "$cfg_root_hash" ]; then
+        # Replace the root password hash in /etc/shadow
+        # Shadow format: root:HASH:days:min:max:warn:inactive:expire:
+        # We replace the second field (between first and second colon)
+        sed -i "s|^root:[^:]*:|root:$cfg_root_hash:|" "$rootfs_mnt/etc/shadow"
+        echo "  Root password set"
+    fi
+
+    echo ""
+else
+    echo "No USB config found (arete-config.txt)."
+    echo "Using default configuration (DHCP on eth0)."
+
+    # Write default DHCP network config
+    mkdir -p "$rootfs_mnt/etc/network"
+    cat > "$rootfs_mnt/etc/network/interfaces" << 'EOF'
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+    udhcpc_opts -t 5 -T 3
+EOF
+
+    echo ""
+fi
+
+# =========================================================
+# Section 10: Install GRUB bootloader
+# =========================================================
+#
+# GRUB (GRand Unified Bootloader) is the first thing that runs
+# when the switch powers on. It loads the Linux kernel into memory
+# and starts it.
+#
+# How booting works on this switch:
+#   1. BIOS starts → loads GRUB from the MBR (first sector of disk)
+#   2. GRUB reads its config (grub.cfg) from /boot/grub/
+#   3. GRUB shows a menu: Arete NOS, ONIE, ONIE rescue, etc.
+#   4. GRUB loads the selected kernel + initramfs into memory
+#   5. GRUB hands off to the kernel → Linux boots
+#
+# grub-install does two things:
+#   1. Writes GRUB's boot code into the MBR of /dev/sda
+#      (the MBR is the first 512 bytes of the disk — BIOS reads it)
+#   2. Copies GRUB's modules into /boot/grub/ on the target partition
+#
+# grub-install flags:
+#   --boot-directory  where to put GRUB's files (our rootfs /boot)
+#   --recheck         re-probe the disk (useful after repartitioning)
+
+echo "=== Installing GRUB bootloader ==="
+
+grub-install \
+    --boot-directory="$rootfs_mnt/boot" \
+    --recheck \
+    "$blk_dev"
+
+echo "GRUB installed to MBR of $blk_dev"
+
+# =========================================================
+# Section 11: Write GRUB configuration
+# =========================================================
+#
+# grub.cfg is GRUB's configuration file. It defines:
+#   - How the console works (serial, since the SN2410 has no VGA)
+#   - How long to wait before auto-booting (timeout)
+#   - Menu entries for each OS
+#
+# Serial console:
+#   The SN2410 has no video output — everything is over the
+#   serial port (ttyS0 at 115200 baud). Without these serial
+#   directives, GRUB's output goes nowhere and you see nothing
+#   on your terminal.
+#
+# Menu entries:
+#   "Arete NOS" — the default, boots our Alpine system
+#   "ONIE"      — chainloads ONIE's bootloader for reinstall/rescue
+#
+# kernel command line (the "linux" line):
+#   root=LABEL=ARETE-ROOT — tells the kernel which partition is /
+#   console=ttyS0,115200n8 — kernel output goes to serial port
+#     (ttyS0 = first serial port, 115200 = baud, n = no parity,
+#      8 = 8 data bits)
+#   quiet — suppress most boot messages (remove for debugging)
+
+echo "Writing GRUB configuration..."
+
+# The kernel package installs /boot/vmlinuz-arete and mkinitfs
+# creates /boot/initramfs-arete. These use the flavor name
+# (not the version number), so grub.cfg never needs to change
+# when the kernel is upgraded — the same filenames get overwritten.
+kernel_name="vmlinuz-arete"
+initrd_name="initramfs-arete"
+
+if [ ! -f "$rootfs_mnt/boot/$kernel_name" ] || [ ! -f "$rootfs_mnt/boot/$initrd_name" ]; then
+    echo "ERROR: Kernel or initramfs not found in rootfs" >&2
+    echo "  Expected: /boot/$kernel_name and /boot/$initrd_name" >&2
+    ls -la "$rootfs_mnt/boot/" >&2
+    exit 1
+fi
+
+echo "  Kernel:  $kernel_name"
+echo "  Initrd:  $initrd_name"
+
+cat > "$rootfs_mnt/boot/grub/grub.cfg" << EOF
+# Arete NOS GRUB configuration
+# Generated by the Arete ONIE installer
+
+# --- Serial console ---
+# The SN2410 has no VGA output. All interaction is over the serial
+# port. These lines configure GRUB to use serial for its menu and
+# output. Without them, the GRUB menu is invisible.
+serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
+terminal_input serial
+terminal_output serial
+
+# Wait 5 seconds at the menu before auto-booting the default entry.
+# This gives you time to select ONIE if needed.
+set timeout=5
+set default=0
+
+# --- Arete NOS (default) ---
+menuentry "Arete NOS" {
+    # search finds the partition with label ARETE-ROOT and sets it
+    # as GRUB's root device (where to find kernel files)
+    search --no-floppy --label --set=root ARETE-ROOT
+    linux /boot/$kernel_name root=LABEL=ARETE-ROOT rootfstype=ext4 console=ttyS0,115200n8 quiet
+    initrd /boot/$initrd_name
+}
+
+# --- ONIE ---
+# Chainloader loads ONIE's bootloader from the ONIE-BOOT partition.
+# Use this to return to ONIE for reinstalling or updating the OS.
+menuentry "ONIE" {
+    search --no-floppy --label --set=root ONIE-BOOT
+    chainloader +1
+}
+EOF
+
+echo "  GRUB configuration written."
+echo ""
+
+# =========================================================
+# Section 12: Configure serial console login
+# =========================================================
+#
+# GRUB handles the bootloader serial output, and the kernel
+# handles boot message serial output (via console=ttyS0), but
+# once Linux finishes booting you need a login prompt on the
+# serial port too. That's what getty does.
+#
+# /etc/inittab is the config for init (PID 1). Each line tells
+# init to run a program. The "respawn" keyword means "restart it
+# if it exits" — so if you log out, a new login prompt appears.
+#
+# Format: id::action:command
+#   ttyS0   — identifier
+#   respawn — restart when the process exits
+#   getty    — the program that shows "login:" and handles auth
+
+echo "=== Finalizing ==="
+
+if [ -f "$rootfs_mnt/etc/inittab" ]; then
+    # Disable all VGA console gettys — no video output on this switch
+    sed -i 's|^tty[0-9]|#&|' "$rootfs_mnt/etc/inittab"
+
+    # Enable serial console getty on ttyS0.
+    # Alpine's default inittab has a commented-out ttyS0 line —
+    # uncomment it. If there's no ttyS0 line at all, add one.
+    if grep -q '^#.*ttyS0' "$rootfs_mnt/etc/inittab"; then
+        sed -i 's|^#\(.*ttyS0.*\)|\1|' "$rootfs_mnt/etc/inittab"
+    elif ! grep -q '^ttyS0' "$rootfs_mnt/etc/inittab"; then
+        echo "" >> "$rootfs_mnt/etc/inittab"
+        echo "ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100" >> "$rootfs_mnt/etc/inittab"
+    fi
+    echo "Serial console getty configured."
+fi
+
+# =========================================================
+# Section 13: Write install metadata
+# =========================================================
+#
+# Record what was installed and when. Useful for debugging and
+# for the OS to know what platform it's running on.
+
+install_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+cat > "$rootfs_mnt/etc/arete-release" << EOF
+ARETE_PLATFORM=$onie_platform
+ARETE_INSTALL_DATE=$install_date
+ARETE_INSTALLER_VERSION=1.0.0
+EOF
+
+echo "Install metadata written to /etc/arete-release"
+echo ""
+
+# =========================================================
+# Done
+# =========================================================
+
+echo "==========================================="
+echo "  Arete NOS installation complete."
+echo ""
+echo "  Root partition:   ARETE-ROOT (${blk_dev}${blk_suffix}3)"
+echo "  Config partition: ARETE-CONFIG (${blk_dev}${blk_suffix}4)"
+echo "  Config mount:     /mnt/config"
+echo "==========================================="
+echo ""
+echo "The system will boot into Arete NOS on next reboot."
+echo ""
+
+# The trap function handles unmounting.
