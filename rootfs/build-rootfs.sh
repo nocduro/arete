@@ -98,11 +98,12 @@ KERNEL_PKG="linux-arete"
 # Utilities:
 #   nano         — text editor
 #   e2fsprogs    — ext4 tools (fsck.ext4 at boot)
+#   libgcc       — used by some rust programs compiled on Alpine
 #
 BASE_PKGS="alpine-base"
 BOOT_PKGS="$KERNEL_PKG mkinitfs intel-ucode"
 NET_PKGS="ifupdown-ng dhcpcd openssh"
-UTIL_PKGS="nano e2fsprogs mtr ethtool"
+UTIL_PKGS="nano libgcc e2fsprogs mtr ethtool"
 
 # Packages whose post-install scripts/triggers fail in a chroot.
 # Installed in the bootstrap phase with --no-scripts.
