@@ -57,21 +57,29 @@ async fn main() {
     let listen = cfg.listen.clone();
     let https_port = cfg.https_port;
     let http_port = cfg.http_port;
-    let mut sans = vec![domain.clone(), "localhost".to_string()];
-    sans.extend(cfg.sans.iter().cloned());
 
     let (netlink_conn, netlink_handle, _) =
         rtnetlink::new_connection().expect("Failed to open netlink socket");
     tokio::spawn(netlink_conn);
+
+    // Generate or load self signed certs and return a channel that lets us
+    // send new certs to salvo when running
+    let (tls_stream, tls_tx) = tls::init_tls(&cfg, netlink_handle.clone())
+        .await
+        .expect("Failed to initialize TLS");
 
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
     let inject = InjectState {
         state,
         netlink: netlink_handle,
     };
-    let (tls_stream, _tls_tx) = tls::init_tls(domain.clone(), sans)
-        .await
-        .expect("Failed to initialize TLS");
+
+    // When listening on a wildcard address, watch for IP changes and
+    // regenerate the self-signed cert so it covers the current addresses.
+    let is_wildcard = listen == "[::]" || listen == "0.0.0.0";
+    if is_wildcard {
+        tokio::spawn(tls::watch_addresses(inject.state.clone(), tls_tx));
+    }
 
     let compression = Compression::new()
         .disable_all()

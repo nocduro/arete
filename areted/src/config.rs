@@ -23,7 +23,13 @@ pub struct Config {
     pub http_port: u16,
     #[serde(default)]
     pub sans: Vec<String>,
+    #[serde(default = "default_certs_dir")]
+    pub certs_dir: String,
     pub users: Vec<UserEntry>,
+}
+
+fn default_certs_dir() -> String {
+    "certs".to_string()
 }
 
 fn default_listen() -> String {
