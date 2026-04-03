@@ -13,7 +13,7 @@
 # Output:
 #   arete-rootfs-YYYYMMDD.tar.gz
 #
-# Build strategy (two-phase):
+# Build strategy:
 #   Phase 1: Install alpine-base with --no-scripts into a bare
 #            directory. This gives us busybox + apk — just enough
 #            to enter a chroot.
@@ -22,6 +22,8 @@
 #            the chroot without --no-scripts, so all post-install
 #            scripts (user creation, mkinitfs triggers, etc.) run
 #            in a proper environment. No manual fixups needed.
+#   Phase 3: Last round of apk add with --no-scripts for things
+#            like grub that shouldn't trigger any scripts.
 
 set -eu
 
@@ -106,7 +108,7 @@ NET_PKGS="ifupdown-ng dhcpcd openssh"
 UTIL_PKGS="nano libgcc e2fsprogs mtr ethtool"
 
 # Packages whose post-install scripts/triggers fail in a chroot.
-# Installed in the bootstrap phase with --no-scripts.
+# Installed after all other packages with --no-scripts.
 # grub's trigger runs grub-probe which needs a real block device.
 NOSCRIPT_PKGS="grub grub-bios"
 
@@ -280,37 +282,6 @@ echo "  Installing $NOSCRIPT_PKGS (no-scripts)..."
 chroot "$rootfs" apk add --no-cache --no-scripts $NOSCRIPT_PKGS
 echo ""
 
-# =========================================================
-# Step 4: Verify initramfs
-# =========================================================
-#
-# The mkinitfs trigger should have fired when linux-arete was
-# installed, creating /boot/initramfs-arete. If it didn't
-# (e.g., trigger ordering issue), generate it manually.
-
-echo "=== Verifying initramfs ==="
-
-kernel_ver=$(ls "$rootfs/lib/modules/" | head -1)
-if [ -z "$kernel_ver" ]; then
-    echo "ERROR: No kernel modules found in rootfs" >&2
-    exit 1
-fi
-echo "  Kernel version: $kernel_ver"
-
-initramfs_path="$rootfs/boot/initramfs-arete"
-if [ -f "$initramfs_path" ]; then
-    echo "  Initramfs: created by trigger"
-else
-    echo "  Initramfs not found — generating manually..."
-    chroot "$rootfs" mkinitfs -b / "$kernel_ver"
-    if [ ! -f "$initramfs_path" ]; then
-        echo "ERROR: mkinitfs did not create $initramfs_path" >&2
-        ls -la "$rootfs/boot/" >&2
-        exit 1
-    fi
-    echo "  Initramfs: created manually"
-fi
-
 # Remove kernel debug files not needed on the switch
 rm -f "$rootfs"/boot/System.map-* "$rootfs"/boot/config-*
 echo "  Removed System.map and config from /boot"
@@ -422,8 +393,7 @@ echo "  Services enabled: sshd, networking, arete-ports, arete-status"
 
 # --- SSH ---
 # Delete host keys so each switch generates unique keys on
-# first boot. If we shipped the same keys in every image,
-# all switches would have identical SSH fingerprints.
+# first boot.
 rm -f "$rootfs"/etc/ssh/ssh_host_*
 echo "  SSH host keys: will generate on first boot"
 

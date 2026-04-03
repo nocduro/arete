@@ -17,16 +17,23 @@
 
 set -e
 
-INSTALLER="/mnt/config/onie-installer"
 ONIE_MOUNT="/mnt/onie-boot"
 
-# --- Check installer exists ---
+# --- Find installer ---
 
-if [ ! -f "$INSTALLER" ]; then
-    echo "No installer found at $INSTALLER"
+INSTALLER=$(ls /mnt/config/onie*.bin 2>/dev/null)
+if [ -z "$INSTALLER" ]; then
+    echo "No installer matching onie*.bin found in /mnt/config/"
     echo ""
     echo "Copy one first:"
-    echo "  scp onie-installer.bin root@\$(hostname):/mnt/config/onie-installer"
+    echo "  scp onie-installer.bin root@\$(hostname):/mnt/config/"
+    exit 1
+fi
+if [ "$(echo "$INSTALLER" | wc -l)" -ne 1 ]; then
+    echo "Multiple installers found in /mnt/config/:"
+    echo "$INSTALLER"
+    echo ""
+    echo "Remove extras so only one onie*.bin remains."
     exit 1
 fi
 
