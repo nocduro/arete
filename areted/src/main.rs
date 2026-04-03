@@ -14,6 +14,7 @@ mod config;
 mod fragments;
 mod page;
 mod pages;
+mod tcp;
 mod tls;
 
 #[derive(RustEmbed)]
@@ -128,13 +129,18 @@ async fn main() {
 
     // HTTPS server
     let https_addr = format!("{listen}:{https_port}");
-    let https_acceptor = TcpListener::new(https_addr).rustls(tls_stream).bind().await;
+    let https_acceptor = salvo::conn::rustls::RustlsListener::new(
+        tls_stream,
+        tcp::NoDelayTcpListener::new(https_addr),
+    )
+    .bind()
+    .await;
 
     // HTTP redirect server
     let http_addr = format!("{listen}:{http_port}");
     let redirect = HttpsRedirect { domain, https_port };
     let http_router = Router::with_path("{**rest}").goal(redirect);
-    let http_acceptor = TcpListener::new(http_addr).bind().await;
+    let http_acceptor = tcp::NoDelayTcpListener::new(http_addr).bind().await;
 
     tokio::join!(
         Server::new(https_acceptor).serve(router),
