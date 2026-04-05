@@ -96,6 +96,8 @@ KERNEL_PKG="linux-arete"
 #   ifupdown-ng  — manages network interfaces
 #   dhcpcd       — DHCP client
 #   openssh      — SSH server
+#   iproute2     — ip commands
+#   iproute2-rdma - devlink command
 #
 # Utilities:
 #   nano         — text editor
@@ -104,8 +106,8 @@ KERNEL_PKG="linux-arete"
 #
 BASE_PKGS="alpine-base"
 BOOT_PKGS="$KERNEL_PKG mkinitfs intel-ucode"
-NET_PKGS="ifupdown-ng dhcpcd openssh"
-UTIL_PKGS="nano libgcc e2fsprogs mtr ethtool"
+NET_PKGS="ifupdown-ng dhcpcd openssh iproute2 iproute2-rdma mtr ethtool"
+UTIL_PKGS="nano libgcc e2fsprogs"
 
 # Packages whose post-install scripts/triggers fail in a chroot.
 # Installed after all other packages with --no-scripts.
