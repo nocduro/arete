@@ -1,178 +1,156 @@
-use std::sync::Mutex;
+#![allow(unused)]
 
-use salvo::{Request, Response, handler, http::StatusCode, prelude::Json};
+use std::collections::HashMap;
 
-use serde::Serialize;
+use ethtool::{EthtoolAttr, EthtoolHandle, EthtoolMessage};
+use futures_util::TryStreamExt;
+use rtnetlink::{
+    Handle,
+    packet_route::{
+        AddressFamily,
+        link::{InfoKind, LinkExtentMask, LinkMessage},
+    },
+};
+use snafu::prelude::*;
 
-use crate::api::{Format, hx_toast};
-use crate::fragments::ports;
-use crate::page::Fragment;
+use crate::{
+    api::{EthToolMessageExt, LinkMessageExt, interfaces},
+    config::dataplane::{
+        BreakoutMode, ControllerId, KernelPortState, PortFec, PortMode, PortSpeed,
+    },
+};
 
-#[derive(Serialize)]
-pub struct Port {
-    pub name: String,
-    pub up: bool,
-    pub description: String,
+#[derive(Debug, Snafu)]
+pub enum PortError {
+    #[snafu(display("Failed to read netlink ports from kernel"))]
+    ReadNetlink { source: rtnetlink::Error },
+
+    #[snafu(display("Failed to read ethtool ports from kernel"))]
+    ReadEthtool { source: ethtool::EthtoolError },
+
+    #[snafu(display("Port `{name}` not found"))]
+    InterfaceNotFound { name: String },
 }
 
-impl Port {
-    pub fn status_text(&self) -> &str {
-        if self.up { "Up" } else { "Down" }
+struct ReadState {
+    bridges: Vec<u32>,
+    bonds: Vec<u32>,
+}
+
+impl ReadState {
+    fn new(messages: &[LinkMessage]) -> Self {
+        let mut out = ReadState {
+            bridges: Vec::new(),
+            bonds: Vec::new(),
+        };
+
+        for msg in messages {
+            match msg.info_kind() {
+                Some(InfoKind::Bond) => out.bonds.push(msg.header.index),
+                Some(InfoKind::Bridge) => out.bridges.push(msg.header.index),
+                _ => continue,
+            }
+        }
+        out
     }
 
-    pub fn status_color(&self) -> &str {
-        if self.up { "#2e7d32" } else { "#c62828" }
+    /// Search our state for an `id` match, then wrap in ControllerId
+    fn controller(&self, id: u32) -> Option<ControllerId> {
+        if self.bridges.contains(&id) {
+            return Some(ControllerId::Bridge(id));
+        }
+        if self.bonds.contains(&id) {
+            return Some(ControllerId::Bond(id));
+        }
+        None
     }
 }
 
-// Mock port data — replace with rtnetlink queries later.
-pub fn mock_ports() -> &'static Mutex<Vec<Port>> {
-    use std::sync::OnceLock;
-    static PORTS: OnceLock<Mutex<Vec<Port>>> = OnceLock::new();
-    PORTS.get_or_init(|| {
-        Mutex::new(vec![
-            Port {
-                name: "eth0".into(),
-                up: true,
-                description: "Management".into(),
-            },
-            Port {
-                name: "swp1".into(),
-                up: true,
-                description: "Uplink to spine01".into(),
-            },
-            Port {
-                name: "swp2".into(),
-                up: true,
-                description: String::new(),
-            },
-            Port {
-                name: "swp3".into(),
-                up: false,
-                description: "Decommissioned".into(),
-            },
-        ])
+pub async fn read_kernel(
+    netlink_handle: &Handle,
+    mut ethtool: EthtoolHandle,
+) -> Result<Vec<KernelPortState>, PortError> {
+    let interfaces: Vec<LinkMessage> = netlink_handle
+        .link()
+        .get()
+        .execute()
+        .try_collect()
+        .await
+        .context(ReadNetlinkSnafu)?;
+
+    let state = ReadState::new(&interfaces);
+
+    let ethtool_data: Vec<EthtoolMessage> = ethtool
+        .link_mode()
+        .get(None)
+        .execute()
+        .await
+        .map_ok(|msg| msg.payload)
+        .try_collect()
+        .await
+        .context(ReadEthtoolSnafu)?;
+
+    let ethtool_by_name: HashMap<&str, &EthtoolMessage> = ethtool_data
+        .iter()
+        .filter_map(|msg| Some((msg.if_name()?, msg)))
+        .collect();
+
+    // Query bridge VLAN info (requires separate call with bridge filter mask)
+    let bridge_vlans: Vec<LinkMessage> = netlink_handle
+        .link()
+        .get()
+        .set_filter_mask(AddressFamily::Bridge, vec![LinkExtentMask::Brvlan])
+        .execute()
+        .try_collect()
+        .await
+        .context(ReadNetlinkSnafu)?;
+
+    let vlan_by_index: HashMap<u32, &LinkMessage> = bridge_vlans
+        .iter()
+        .map(|msg| (msg.header.index, msg))
+        .collect();
+
+    Ok(interfaces
+        .iter()
+        .filter_map(|msg| {
+            let vlan_msg = vlan_by_index.get(&msg.header.index).copied();
+            build_kernel_port_state(msg, &state, &ethtool_by_name, vlan_msg)
+        })
+        .collect())
+}
+
+fn build_kernel_port_state(
+    msg: &LinkMessage,
+    state: &ReadState,
+    ethtool_map: &HashMap<&str, &EthtoolMessage>,
+    vlan_msg: Option<&LinkMessage>,
+) -> Option<KernelPortState> {
+    let name = msg.if_name()?.to_string();
+    let ethtool = ethtool_map.get(name.as_str())?;
+    let admin_up = msg.is_up();
+    let mtu = msg.mtu()?;
+    let speed = if ethtool.autoneg() {
+        Some(PortSpeed::Auto)
+    } else {
+        ethtool.speed()
+    };
+    let fec = if ethtool.fec_auto() {
+        Some(PortFec::Auto)
+    } else {
+        ethtool.fec_mode()
+    };
+    let mode = vlan_msg.and_then(|m| m.port_mode());
+    let controller = msg.controller_id().and_then(|id| state.controller(id));
+    let breakout: Option<BreakoutMode> = None; // TODO: implement breakout later
+
+    Some(KernelPortState {
+        name,
+        admin_up,
+        mtu,
+        speed,
+        fec,
+        mode,
+        controller,
+        breakout,
     })
-}
-
-#[handler]
-pub async fn list_ports(req: &mut Request, res: &mut Response) {
-    let fmt = Format::from_request(req);
-    let ports = mock_ports().lock().unwrap();
-    match fmt {
-        Format::Json => res.render(Json(&*ports)),
-        Format::Html => res.render(Fragment(ports::port_table_body(&ports))),
-    }
-}
-
-#[handler]
-pub async fn get_port(req: &mut Request, res: &mut Response) {
-    let fmt = Format::from_request(req);
-    let name: String = req.param("name").unwrap_or_default();
-    let ports = mock_ports().lock().unwrap();
-    match ports.iter().find(|p| p.name == name) {
-        Some(port) => match fmt {
-            Format::Json => res.render(Json(port)),
-            Format::Html => res.render(Fragment(ports::port_row(port))),
-        },
-        None => {
-            tracing::warn!(port = name, "Port not found");
-            res.status_code(StatusCode::NOT_FOUND);
-        }
-    }
-}
-
-#[handler]
-pub async fn enable_port(req: &mut Request, res: &mut Response) {
-    let fmt = Format::from_request(req);
-    let name: String = req.param("name").unwrap_or_default();
-    let mut ports = mock_ports().lock().unwrap();
-    match ports.iter_mut().find(|p| p.name == name) {
-        Some(port) => {
-            port.up = true;
-            tracing::info!(port = port.name, "Port enabled");
-            match fmt {
-                Format::Json => res.render(Json(&*port)),
-                Format::Html => {
-                    hx_toast(res, &format!("{} enabled", port.name), "success");
-                    res.render(Fragment(ports::port_row(port)));
-                }
-            }
-        }
-        None => {
-            tracing::warn!(port = name, "Attempted to enable nonexistent port");
-            res.status_code(StatusCode::NOT_FOUND);
-        }
-    }
-}
-
-#[handler]
-pub async fn disable_port(req: &mut Request, res: &mut Response) {
-    let fmt = Format::from_request(req);
-    let name: String = req.param("name").unwrap_or_default();
-    let mut ports = mock_ports().lock().unwrap();
-    match ports.iter_mut().find(|p| p.name == name) {
-        Some(port) => {
-            port.up = false;
-            tracing::info!(port = port.name, "Port disabled");
-            match fmt {
-                Format::Json => res.render(Json(&*port)),
-                Format::Html => {
-                    hx_toast(res, &format!("{} disabled", port.name), "success");
-                    res.render(Fragment(ports::port_row(port)));
-                }
-            }
-        }
-        None => {
-            tracing::warn!(port = name, "Attempted to disable nonexistent port");
-            res.status_code(StatusCode::NOT_FOUND);
-        }
-    }
-}
-
-#[handler]
-pub async fn edit_description_form(req: &mut Request, res: &mut Response) {
-    let name: String = req.param("name").unwrap_or_default();
-    let ports = mock_ports().lock().unwrap();
-    match ports.iter().find(|p| p.name == name) {
-        Some(port) => res.render(Fragment(ports::edit_description_form(
-            &port.name,
-            &port.description,
-        ))),
-        None => {
-            res.status_code(StatusCode::NOT_FOUND);
-        }
-    }
-}
-
-#[handler]
-pub async fn update_description(req: &mut Request, res: &mut Response) {
-    let fmt = Format::from_request(req);
-    let name: String = req.param("name").unwrap_or_default();
-    let description: String = req.form("description").await.unwrap_or_default();
-    let mut ports = mock_ports().lock().unwrap();
-    match ports.iter_mut().find(|p| p.name == name) {
-        Some(port) => {
-            port.description = description;
-            tracing::info!(
-                port = port.name,
-                desc = port.description,
-                "Description updated"
-            );
-            match fmt {
-                Format::Json => res.render(Json(&*port)),
-                Format::Html => {
-                    hx_toast(res, "Description saved", "success");
-                    res.render(Fragment(ports::port_row(port)));
-                }
-            }
-        }
-        None => {
-            tracing::warn!(
-                port = name,
-                "Attempted to update description of nonexistent port"
-            );
-            res.status_code(StatusCode::NOT_FOUND);
-        }
-    }
 }
