@@ -1,8 +1,15 @@
 use salvo::prelude::*;
 
+pub mod bridge;
+mod ethtool_ext;
+pub mod htmx_ports;
 pub mod interfaces;
+mod link_ext;
 pub mod ports;
 pub mod routes;
+
+pub use ethtool_ext::EthToolMessageExt;
+pub use link_ext::LinkMessageExt;
 
 /// What response format the client want
 pub enum Format {
