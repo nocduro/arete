@@ -1,3 +1,4 @@
+pub mod bridge;
 pub mod htmx;
 pub mod index;
 pub mod interfaces;
