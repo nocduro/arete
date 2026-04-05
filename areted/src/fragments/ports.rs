@@ -1,6 +1,6 @@
 use maud::{Markup, html};
 
-use crate::api::ports::Port;
+use crate::api::htmx_ports::Port;
 
 /// Full port table body — used for initial render and polling refresh.
 pub fn port_table_body(ports: &[Port]) -> Markup {

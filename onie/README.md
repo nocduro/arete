@@ -75,7 +75,7 @@ Load the new ONIE installer on the config partition:
 
 ```sh
 # run from dev machine
-scp onie-installer-arete.bin root@192.168.0.80:/mnt/config/onie-installer
+scp onie-installer-arete.bin root@192.168.0.80:/mnt/config/
 ```
 
 Run the helper script on the switch to tell the switch to run ONIE install again. It will auto discover the installer on the config partition:

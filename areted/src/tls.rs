@@ -15,7 +15,7 @@ use salvo::conn::rustls::{Keycert, RustlsConfig};
 use snafu::prelude::*;
 use tokio::sync::mpsc;
 
-use crate::config::{Config, SharedState};
+use crate::config::daemon::{DaemonConfig, SharedState};
 
 struct CertPaths {
     dir: PathBuf,
@@ -111,7 +111,7 @@ async fn get_current_ips(handle: &rtnetlink::Handle) -> BTreeSet<IpAddr> {
 }
 
 /// Build the SANs list from config + current IPs.
-fn build_sans(cfg: &Config, ips: &BTreeSet<IpAddr>) -> BTreeSet<String> {
+fn build_sans(cfg: &DaemonConfig, ips: &BTreeSet<IpAddr>) -> BTreeSet<String> {
     let mut sans = BTreeSet::new();
     sans.insert(cfg.domain.clone());
     sans.insert("localhost".to_string());
@@ -144,7 +144,10 @@ fn save_sans(paths: &CertPaths, sans: &BTreeSet<String>) -> Result<(), TlsError>
 /// (with ACME cert layered on if present).
 ///
 /// If the existing cert already covers the same SANs, it is reused.
-fn refresh_self_signed(cfg: &Config, ips: &BTreeSet<IpAddr>) -> Result<RustlsConfig, TlsError> {
+fn refresh_self_signed(
+    cfg: &DaemonConfig,
+    ips: &BTreeSet<IpAddr>,
+) -> Result<RustlsConfig, TlsError> {
     let paths = CertPaths::new(&cfg.certs_dir);
     let sans = build_sans(cfg, ips);
 
@@ -185,7 +188,7 @@ fn refresh_self_signed(cfg: &Config, ips: &BTreeSet<IpAddr>) -> Result<RustlsCon
 }
 
 pub async fn init_tls(
-    cfg: &Config,
+    cfg: &DaemonConfig,
     netlink: rtnetlink::Handle,
 ) -> Result<
     (

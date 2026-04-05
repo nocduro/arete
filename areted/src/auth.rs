@@ -10,7 +10,7 @@ use salvo::http::cookie;
 use salvo::prelude::*;
 use sha2::Sha256;
 
-use crate::config::{AppState, SharedState};
+use crate::config::daemon::{AppState, SharedState};
 
 type HmacSha256 = Hmac<Sha256>;
 

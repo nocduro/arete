@@ -4,7 +4,8 @@ use salvo::{Depot, Response, handler};
 
 use crate::{
     api::{
-        interfaces::{LinkMessageExt, interface_id},
+        LinkMessageExt,
+        interfaces::interface_id,
         routes::{RouteMessageExt, all_routes},
     },
     page::Page,

@@ -1,7 +1,7 @@
 use maud::html;
 use salvo::{Depot, Request, Response, handler, http::StatusCode, writing::Redirect};
 
-use crate::{auth, config::SharedState, page::Page, pages::safe_redirect};
+use crate::{auth, config::daemon::SharedState, page::Page, pages::safe_redirect};
 
 fn login_page_content(error: Option<&str>, next: Option<&str>) -> Page {
     let head_extra = html! {

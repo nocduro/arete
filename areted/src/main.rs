@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use auth::AuthGuard;
-use config::{AppState, Config, InjectState};
+use config::daemon::{AppState, DaemonConfig, InjectState};
 use rust_embed::RustEmbed;
+use salvo::http::{HeaderValue, header};
 use salvo::prelude::*;
 use salvo::serve_static::{EmbeddedFileExt, StaticEmbed};
 use salvo_compression::{Compression, CompressionLevel};
@@ -46,6 +47,14 @@ impl HttpsRedirect {
     }
 }
 
+#[handler]
+async fn no_cache(res: &mut Response) {
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate, max-age=0"),
+    );
+}
+
 #[tokio::main]
 async fn main() {
     let timer = tracing_subscriber::fmt::time::LocalTime::new(time::macros::format_description!(
@@ -53,7 +62,7 @@ async fn main() {
     ));
     tracing_subscriber::fmt().with_timer(timer).init();
 
-    let cfg = Config::load("config.json").expect("Failed to load config.json");
+    let cfg = DaemonConfig::load("config.json").expect("Failed to load config.json");
     let domain = cfg.domain.clone();
     let listen = cfg.listen.clone();
     let https_port = cfg.https_port;
@@ -62,6 +71,10 @@ async fn main() {
     let (netlink_conn, netlink_handle, _) =
         rtnetlink::new_connection().expect("Failed to open netlink socket");
     tokio::spawn(netlink_conn);
+
+    let (ethtool_conn, ethtool_handle, _) =
+        ethtool::new_connection().expect("Failed to open ethtool scoket");
+    tokio::spawn(ethtool_conn);
 
     // Generate or load self signed certs and return a channel that lets us
     // send new certs to salvo when running
@@ -73,6 +86,7 @@ async fn main() {
     let inject = InjectState {
         state,
         netlink: netlink_handle,
+        ethtool: ethtool_handle,
     };
 
     // When listening on a wildcard address, watch for IP changes and
@@ -84,13 +98,14 @@ async fn main() {
 
     let compression = Compression::new()
         .disable_all()
-        .enable_brotli(CompressionLevel::Precise(9))
+        .enable_brotli(CompressionLevel::Precise(7))
         .force_priority(true)
         .min_length(256);
 
     let public = Router::new()
         .push(
             Router::with_path("login")
+                .hoop(no_cache)
                 .get(pages::login::login_page)
                 .post(pages::login::login_submit)
                 .push(Router::with_path("debug").post(pages::login::login_debug)),
@@ -102,22 +117,30 @@ async fn main() {
         );
 
     let port_api = Router::with_path("api/ports")
-        .get(api::ports::list_ports)
+        .get(api::htmx_ports::list_ports)
         .push(
             Router::with_path("{name}")
-                .get(api::ports::get_port)
-                .push(Router::with_path("enable").post(api::ports::enable_port))
-                .push(Router::with_path("disable").post(api::ports::disable_port))
-                .push(Router::with_path("description").put(api::ports::update_description))
-                .push(Router::with_path("edit-description").get(api::ports::edit_description_form)),
+                .get(api::htmx_ports::get_port)
+                .push(Router::with_path("enable").post(api::htmx_ports::enable_port))
+                .push(Router::with_path("disable").post(api::htmx_ports::disable_port))
+                .push(Router::with_path("description").put(api::htmx_ports::update_description))
+                .push(
+                    Router::with_path("edit-description")
+                        .get(api::htmx_ports::edit_description_form),
+                ),
         );
 
     let protected = Router::new()
+        .hoop(no_cache)
         .hoop(AuthGuard)
         .get(pages::index::index)
         .push(Router::with_path("htmx").get(pages::htmx::htmx_page))
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
         .push(Router::with_path("routes").get(pages::routes::html))
+        .push(Router::with_path("bridge").get(pages::bridge::html))
+        .push(Router::with_path("bridge/reconcile").post(pages::bridge::reconcile))
+        .push(Router::with_path("bridge/delete").post(pages::bridge::delete))
+        .push(Router::with_path("bridge/add_port").post(pages::bridge::add_port))
         .push(Router::with_path("logout").get(pages::login::logout))
         .push(port_api);
 
