@@ -1,0 +1,291 @@
+// Netlink message framing: headers, attributes, message iteration.
+// All constants are stable kernel ABI from <linux/netlink.h>.
+
+use std::mem::size_of;
+
+use crate::error::ParseError;
+
+// --- Header structs ---
+
+/// Netlink message header. Kept as `repr(C)` to document the wire format,
+/// but serialized/deserialized field-by-field (no unsafe pointer casts).
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct NlMsgHeader {
+    pub len: u32,
+    pub r#type: u16,
+    pub flags: u16,
+    pub seq: u32,
+    pub pid: u32,
+}
+
+pub const NLMSG_HEADER_SIZE: usize = size_of::<NlMsgHeader>();
+
+impl NlMsgHeader {
+    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+        if data.len() < NLMSG_HEADER_SIZE {
+            return Err(ParseError::TruncatedMessage);
+        }
+        Ok(Self {
+            len: u32::from_ne_bytes([data[0], data[1], data[2], data[3]]),
+            r#type: u16::from_ne_bytes([data[4], data[5]]),
+            flags: u16::from_ne_bytes([data[6], data[7]]),
+            seq: u32::from_ne_bytes([data[8], data[9], data[10], data[11]]),
+            pid: u32::from_ne_bytes([data[12], data[13], data[14], data[15]]),
+        })
+    }
+
+    pub fn write_to(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&self.len.to_ne_bytes());
+        buf.extend_from_slice(&self.r#type.to_ne_bytes());
+        buf.extend_from_slice(&self.flags.to_ne_bytes());
+        buf.extend_from_slice(&self.seq.to_ne_bytes());
+        buf.extend_from_slice(&self.pid.to_ne_bytes());
+    }
+}
+
+/// Netlink attribute header.
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct NlAttrHeader {
+    pub len: u16,
+    pub r#type: u16,
+}
+
+pub const NL_ATTR_HEADER_SIZE: usize = size_of::<NlAttrHeader>();
+
+impl NlAttrHeader {
+    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+        if data.len() < NL_ATTR_HEADER_SIZE {
+            return Err(ParseError::TruncatedMessage);
+        }
+        Ok(Self {
+            len: u16::from_ne_bytes([data[0], data[1]]),
+            r#type: u16::from_ne_bytes([data[2], data[3]]),
+        })
+    }
+
+    pub fn write_to(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&self.len.to_ne_bytes());
+        buf.extend_from_slice(&self.r#type.to_ne_bytes());
+    }
+}
+
+// --- Constants ---
+
+pub const NLMSG_NOOP: u16 = 1;
+pub const NLMSG_ERROR: u16 = 2;
+pub const NLMSG_DONE: u16 = 3;
+pub const NLMSG_MIN_TYPE: u16 = 0x10;
+
+pub const NLM_F_REQUEST: u16 = 0x01;
+pub const NLM_F_MULTI: u16 = 0x02;
+pub const NLM_F_ACK: u16 = 0x04;
+pub const NLM_F_ROOT: u16 = 0x100;
+pub const NLM_F_MATCH: u16 = 0x200;
+pub const NLM_F_DUMP: u16 = NLM_F_ROOT | NLM_F_MATCH;
+pub const NLM_F_CREATE: u16 = 0x400;
+pub const NLM_F_EXCL: u16 = 0x200;
+pub const NLM_F_APPEND: u16 = 0x800;
+
+/// Netlink nested attribute flag — set in nla_type to indicate nesting.
+pub const NLA_F_NESTED: u16 = 1 << 15;
+
+// --- Alignment ---
+
+/// Align to 4-byte boundary (NLMSG_ALIGN / NLA_ALIGN).
+#[inline]
+pub const fn nl_align(len: usize) -> usize {
+    (len + 3) & !3
+}
+
+// --- Attribute helpers ---
+
+/// Read a u8 from attribute data.
+pub fn attr_u8(data: &[u8]) -> Result<u8, ParseError> {
+    data.first().copied().ok_or(ParseError::TruncatedMessage)
+}
+
+/// Read a u16 (native endian) from attribute data.
+pub fn attr_u16(data: &[u8]) -> Result<u16, ParseError> {
+    if data.len() < 2 {
+        return Err(ParseError::TruncatedMessage);
+    }
+    Ok(u16::from_ne_bytes([data[0], data[1]]))
+}
+
+/// Read a u32 (native endian) from attribute data.
+pub fn attr_u32(data: &[u8]) -> Result<u32, ParseError> {
+    if data.len() < 4 {
+        return Err(ParseError::TruncatedMessage);
+    }
+    Ok(u32::from_ne_bytes([data[0], data[1], data[2], data[3]]))
+}
+
+/// Read an i32 (native endian) from attribute data.
+pub fn attr_i32(data: &[u8]) -> Result<i32, ParseError> {
+    if data.len() < 4 {
+        return Err(ParseError::TruncatedMessage);
+    }
+    Ok(i32::from_ne_bytes([data[0], data[1], data[2], data[3]]))
+}
+
+/// Parse a null-terminated string from attribute data (no allocation).
+pub fn attr_str(data: &[u8]) -> Result<&str, ParseError> {
+    let s = if data.last() == Some(&0) {
+        &data[..data.len() - 1]
+    } else {
+        data
+    };
+    core::str::from_utf8(s).map_err(|_| ParseError::InvalidUtf8)
+}
+
+/// Parse a string and allocate it into a bumpalo arena.
+pub fn attr_str_arena<'a>(arena: &'a bumpalo::Bump, data: &[u8]) -> Result<&'a str, ParseError> {
+    let s = attr_str(data)?;
+    Ok(arena.alloc_str(s))
+}
+
+/// Read a MAC address (6 bytes) from attribute data.
+pub fn attr_mac(data: &[u8]) -> Result<[u8; 6], ParseError> {
+    if data.len() < 6 {
+        return Err(ParseError::TruncatedMessage);
+    }
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&data[..6]);
+    Ok(mac)
+}
+
+// --- Message walking ---
+
+/// Walk all netlink messages in a receive buffer, calling `f` for each one.
+///
+/// Handles the netlink framing protocol: stops at NLMSG_DONE, returns errors
+/// from NLMSG_ERROR, skips ACKs (error code 0), and validates message lengths.
+/// Any error — from framing or from the callback — aborts immediately.
+pub fn for_each_message<'a, F>(data: &'a [u8], mut f: F) -> Result<(), ParseError>
+where
+    F: FnMut(NlMsgHeader, &'a [u8]) -> Result<(), ParseError>,
+{
+    let mut offset = 0;
+
+    while offset + NLMSG_HEADER_SIZE <= data.len() {
+        let header = NlMsgHeader::read_from(&data[offset..])?;
+        let msg_len = header.len as usize;
+
+        if msg_len < NLMSG_HEADER_SIZE || offset + msg_len > data.len() {
+            return Err(ParseError::TruncatedMessage);
+        }
+
+        if header.r#type == NLMSG_DONE {
+            return Ok(());
+        }
+
+        if header.r#type == NLMSG_ERROR {
+            let code = attr_i32(&data[offset + NLMSG_HEADER_SIZE..])?;
+            if code != 0 {
+                return Err(ParseError::NetlinkError(code));
+            }
+            offset += nl_align(msg_len);
+            continue;
+        }
+
+        let payload = &data[offset + NLMSG_HEADER_SIZE..offset + msg_len];
+        f(header, payload)?;
+
+        offset += nl_align(msg_len);
+    }
+
+    Ok(())
+}
+
+// --- Message building helpers ---
+
+/// Write a netlink message header into a buffer, returning the offset where
+/// the header starts (so you can patch the length later).
+pub fn write_header(buf: &mut Vec<u8>, msg_type: u16, flags: u16, seq: u32) -> usize {
+    let start = buf.len();
+    let header = NlMsgHeader {
+        len: 0, // patched later
+        r#type: msg_type,
+        flags,
+        seq,
+        pid: 0, // kernel assigns
+    };
+    header.write_to(buf);
+    start
+}
+
+/// Patch the message length field at `header_offset` to cover everything
+/// from `header_offset` to the current end of `buf`.
+pub fn patch_length(buf: &mut [u8], header_offset: usize) {
+    let len = (buf.len() - header_offset) as u32;
+    buf[header_offset..header_offset + 4].copy_from_slice(&len.to_ne_bytes());
+}
+
+/// Write a netlink attribute header + raw data.
+pub fn write_attr(buf: &mut Vec<u8>, nla_type: u16, data: &[u8]) {
+    let total_len = NL_ATTR_HEADER_SIZE + data.len();
+    let hdr = NlAttrHeader {
+        len: total_len as u16,
+        r#type: nla_type,
+    };
+    hdr.write_to(buf);
+    buf.extend_from_slice(data);
+    // Pad to 4-byte alignment
+    let padding = nl_align(total_len) - total_len;
+    buf.extend(std::iter::repeat_n(0u8, padding));
+}
+
+/// Write a u8 attribute.
+pub fn write_attr_u8(buf: &mut Vec<u8>, nla_type: u16, val: u8) {
+    write_attr(buf, nla_type, &[val]);
+}
+
+/// Write a u16 attribute.
+pub fn write_attr_u16(buf: &mut Vec<u8>, nla_type: u16, val: u16) {
+    write_attr(buf, nla_type, &val.to_ne_bytes());
+}
+
+/// Write a u32 attribute.
+pub fn write_attr_u32(buf: &mut Vec<u8>, nla_type: u16, val: u32) {
+    write_attr(buf, nla_type, &val.to_ne_bytes());
+}
+
+/// Write a null-terminated string attribute.
+pub fn write_attr_str(buf: &mut Vec<u8>, nla_type: u16, s: &str) {
+    let total_len = NL_ATTR_HEADER_SIZE + s.len() + 1; // +1 for null
+    let hdr = NlAttrHeader {
+        len: total_len as u16,
+        r#type: nla_type,
+    };
+    hdr.write_to(buf);
+    buf.extend_from_slice(s.as_bytes());
+    buf.push(0); // null terminator
+    let padding = nl_align(total_len) - total_len;
+    buf.extend(std::iter::repeat_n(0u8, padding));
+}
+
+/// Begin a nested attribute. Returns the offset of the nested attr header
+/// so you can patch its length later with `finish_nested`.
+pub fn begin_nested(buf: &mut Vec<u8>, nla_type: u16) -> usize {
+    let start = buf.len();
+    let hdr = NlAttrHeader {
+        len: 0, // patched later
+        r#type: nla_type | NLA_F_NESTED,
+    };
+    hdr.write_to(buf);
+    start
+}
+
+/// Finish a nested attribute by patching its length.
+pub fn finish_nested(buf: &mut [u8], nested_offset: usize, current_len: usize) {
+    let len = (current_len - nested_offset) as u16;
+    buf[nested_offset..nested_offset + 2].copy_from_slice(&len.to_ne_bytes());
+}
+
+/// Pad a buffer to 4-byte alignment.
+pub fn pad_to_align(buf: &mut Vec<u8>) {
+    let padding = nl_align(buf.len()) - buf.len();
+    buf.extend(std::iter::repeat_n(0u8, padding));
+}
