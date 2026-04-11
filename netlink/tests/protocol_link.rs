@@ -1,0 +1,345 @@
+// Tests for RTM_GETLINK request building and link dump/get parsing.
+
+use netlink::error::ParseError;
+use netlink::protocol::netlink::*;
+use netlink::protocol::rtnetlink::link::*;
+
+// ---- Helper to build a single RTM_NEWLINK message ----
+
+/// Build a synthetic RTM_NEWLINK message with standard attributes.
+/// Returns the buffer containing just this one message (no NLMSG_DONE).
+fn build_newlink_msg(
+    index: i32,
+    name: &str,
+    mtu: u32,
+    mac: [u8; 6],
+    oper_state: u8,
+    flags: u32,
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let msg_offset = write_header(&mut buf, RTM_NEWLINK, 0, 1);
+
+    let ifinfo = IfInfoMsg {
+        family: 0,
+        _pad: 0,
+        r#type: 0,
+        index,
+        flags,
+        change: 0,
+    };
+    ifinfo.write_to(&mut buf);
+
+    write_attr_str(&mut buf, IFLA_IFNAME, name);
+    write_attr_u32(&mut buf, IFLA_MTU, mtu);
+    write_attr(&mut buf, IFLA_ADDRESS, &mac);
+    write_attr_u8(&mut buf, IFLA_OPERSTATE, oper_state);
+
+    patch_length(&mut buf, msg_offset);
+    buf
+}
+
+/// Wrap message bytes with NLMSG_DONE trailer for dump responses.
+fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
+    let done_offset = write_header(&mut buf, NLMSG_DONE, 0, 1);
+    patch_length(&mut buf, done_offset);
+    buf
+}
+
+/// Build an NLMSG_ERROR response with the given error code.
+fn build_error_response(code: i32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let offset = write_header(&mut buf, NLMSG_ERROR, 0, 1);
+    buf.extend_from_slice(&code.to_ne_bytes());
+    patch_length(&mut buf, offset);
+    buf
+}
+
+// ---- Build request tests ----
+
+#[test]
+fn build_link_dump_request_valid() {
+    let mut buf = Vec::new();
+    let len = build_link_dump_request(&mut buf, 1);
+
+    assert_eq!(len, NLMSG_HEADER_SIZE + IFINFOMSG_SIZE);
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.len as usize, len);
+    assert_eq!(hdr.r#type, RTM_GETLINK);
+    assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_DUMP);
+    assert_eq!(hdr.seq, 1);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.family, 0); // AF_UNSPEC
+    assert_eq!(ifinfo.index, 0);
+}
+
+#[test]
+fn build_link_get_request_sets_index() {
+    let mut buf = Vec::new();
+    let len = build_link_get_request(&mut buf, 5, 42);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_GETLINK);
+    assert_eq!(hdr.flags, NLM_F_REQUEST); // no NLM_F_DUMP
+    assert_eq!(hdr.seq, 5);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 42);
+}
+
+#[test]
+fn build_link_get_by_name_request_has_ifname_attr() {
+    let mut buf = Vec::new();
+    let len = build_link_get_by_name_request(&mut buf, 7, "swp1");
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_GETLINK);
+    assert_eq!(hdr.flags, NLM_F_REQUEST); // no NLM_F_DUMP
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 0); // index left at 0 for name-based lookup
+
+    // Verify IFLA_IFNAME attribute is present
+    let attr_data = &buf[NLMSG_HEADER_SIZE + IFINFOMSG_SIZE..];
+    let attr_hdr = NlAttrHeader::read_from(attr_data).unwrap();
+    assert_eq!(attr_hdr.r#type, IFLA_IFNAME);
+    assert_eq!(
+        attr_str(&attr_data[NL_ATTR_HEADER_SIZE..NL_ATTR_HEADER_SIZE + 5]).unwrap(),
+        "swp1"
+    );
+}
+
+// ---- Parse dump tests ----
+
+#[test]
+fn parse_synthetic_link_dump() {
+    let msg = build_newlink_msg(3, "eth0", 1500, [0x00, 0x11, 0x22, 0x33, 0x44, 0x55], 6, 0);
+    let buf = with_done(msg);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+
+    assert_eq!(dump.interfaces.len(), 1);
+    let iface = &dump.interfaces[0];
+    assert_eq!(iface.name, "eth0");
+    assert_eq!(iface.index, 3);
+    assert_eq!(iface.mtu, 1500);
+    assert_eq!(iface.mac, [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    assert_eq!(iface.oper_state, netlink::types::OperState::Up);
+
+    // Index lookup
+    assert!(dump.by_index(3).is_some());
+    assert_eq!(dump.by_index(3).unwrap().name, "eth0");
+    assert!(dump.by_index(99).is_none());
+}
+
+#[test]
+fn parse_synthetic_multi_interface_dump() {
+    let mut buf = Vec::new();
+
+    let interfaces = [
+        ("lo", 1u32, 65536u32, [0u8; 6], 0u8),
+        ("eth0", 2, 1500, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01], 6),
+        ("eth1", 3, 9000, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02], 2),
+    ];
+
+    for (name, index, mtu, mac, oper) in &interfaces {
+        let msg_offset = write_header(&mut buf, RTM_NEWLINK, NLM_F_MULTI, 1);
+        let ifinfo = IfInfoMsg {
+            family: 0,
+            _pad: 0,
+            r#type: 0,
+            index: *index as i32,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(&mut buf);
+        write_attr_str(&mut buf, IFLA_IFNAME, name);
+        write_attr_u32(&mut buf, IFLA_MTU, *mtu);
+        write_attr(&mut buf, IFLA_ADDRESS, mac);
+        write_attr_u8(&mut buf, IFLA_OPERSTATE, *oper);
+        patch_length(&mut buf, msg_offset);
+    }
+
+    let buf = with_done(buf);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+
+    assert_eq!(dump.interfaces.len(), 3);
+
+    assert_eq!(dump.by_index(1).unwrap().name, "lo");
+    assert_eq!(dump.by_index(2).unwrap().name, "eth0");
+    assert_eq!(dump.by_index(3).unwrap().name, "eth1");
+    assert!(dump.by_index(0).is_none());
+    assert!(dump.by_index(4).is_none());
+
+    assert_eq!(dump.by_index(1).unwrap().mtu, 65536);
+    assert_eq!(dump.by_index(2).unwrap().mtu, 1500);
+    assert_eq!(dump.by_index(3).unwrap().mtu, 9000);
+}
+
+#[test]
+fn parse_synthetic_bridge_linkinfo() {
+    let mut buf = Vec::new();
+
+    let msg_offset = write_header(&mut buf, RTM_NEWLINK, NLM_F_MULTI, 1);
+    let ifinfo = IfInfoMsg {
+        family: 0,
+        _pad: 0,
+        r#type: 0,
+        index: 10,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(&mut buf);
+
+    write_attr_str(&mut buf, IFLA_IFNAME, "br0");
+    write_attr_u32(&mut buf, IFLA_MTU, 1500);
+    write_attr(
+        &mut buf,
+        IFLA_ADDRESS,
+        &[0x00, 0x00, 0x00, 0x00, 0x00, 0x01],
+    );
+    write_attr_u8(&mut buf, IFLA_OPERSTATE, 6);
+
+    // Nested IFLA_LINKINFO
+    let linkinfo_start = begin_nested(&mut buf, IFLA_LINKINFO);
+    write_attr_str(&mut buf, IFLA_INFO_KIND, "bridge");
+
+    // Nested IFLA_INFO_DATA with bridge attributes
+    let infodata_start = begin_nested(&mut buf, IFLA_INFO_DATA);
+    write_attr_u8(&mut buf, IFLA_BR_VLAN_FILTERING, 1);
+    write_attr(&mut buf, IFLA_BR_VLAN_PROTOCOL, &0x8100u16.to_be_bytes());
+    let len = buf.len();
+    finish_nested(&mut buf, infodata_start, len);
+
+    let len = buf.len();
+    finish_nested(&mut buf, linkinfo_start, len);
+    patch_length(&mut buf, msg_offset);
+
+    let buf = with_done(buf);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+
+    assert_eq!(dump.interfaces.len(), 1);
+    let br = &dump.interfaces[0];
+    assert_eq!(br.name, "br0");
+    assert_eq!(br.link_kind, Some("bridge"));
+
+    match br.link_data {
+        Some(netlink::types::LinkData::Bridge(ref data)) => {
+            assert!(data.vlan_filtering);
+            assert_eq!(data.vlan_protocol, 0x8100);
+        }
+        other => panic!("expected Bridge link_data, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_missing_ifname_fails() {
+    let mut buf = Vec::new();
+
+    let msg_offset = write_header(&mut buf, RTM_NEWLINK, NLM_F_MULTI, 1);
+    let ifinfo = IfInfoMsg {
+        family: 0,
+        _pad: 0,
+        r#type: 0,
+        index: 1,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(&mut buf);
+
+    // MTU but no IFNAME
+    write_attr_u32(&mut buf, IFLA_MTU, 1500);
+    write_attr(&mut buf, IFLA_ADDRESS, &[0; 6]);
+    write_attr_u8(&mut buf, IFLA_OPERSTATE, 6);
+    patch_length(&mut buf, msg_offset);
+
+    let buf = with_done(buf);
+
+    let arena = bumpalo::Bump::new();
+    let result = parse_link_dump(&arena, &buf);
+    assert!(matches!(result, Err(ParseError::MissingIfName)));
+}
+
+// ---- Parse single-interface get tests ----
+
+#[test]
+fn parse_link_get_single_interface() {
+    let buf = build_newlink_msg(
+        5,
+        "swp1",
+        9216,
+        [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01],
+        6,
+        IFF_UP,
+    );
+
+    let arena = bumpalo::Bump::new();
+    let result = parse_link_get(&arena, &buf).unwrap();
+
+    let iface = result.expect("expected Some(LinkInfo)");
+    assert_eq!(iface.name, "swp1");
+    assert_eq!(iface.index, 5);
+    assert_eq!(iface.mtu, 9216);
+    assert_eq!(iface.mac, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]);
+    assert_eq!(iface.flags & IFF_UP, IFF_UP);
+    assert_eq!(iface.oper_state, netlink::types::OperState::Up);
+}
+
+#[test]
+fn parse_link_get_enodev_returns_none() {
+    let buf = build_error_response(-19); // ENODEV
+
+    let arena = bumpalo::Bump::new();
+    let result = parse_link_get(&arena, &buf).unwrap();
+    assert!(result.is_none());
+}
+
+#[test]
+fn parse_link_get_other_error_propagates() {
+    let buf = build_error_response(-22); // EINVAL
+
+    let arena = bumpalo::Bump::new();
+    let result = parse_link_get(&arena, &buf);
+    assert!(matches!(result, Err(ParseError::NetlinkError(-22))));
+}
+
+#[test]
+fn parse_link_get_empty_buffer_returns_none() {
+    let arena = bumpalo::Bump::new();
+    let result = parse_link_get(&arena, &[]).unwrap();
+    assert!(result.is_none());
+}
+
+// ---- Build request tests for genetlink family resolution ----
+
+#[test]
+fn build_resolve_family_request_valid() {
+    use netlink::protocol::genetlink::*;
+
+    let mut buf = Vec::new();
+    let len = build_resolve_family_request(&mut buf, 5, "ethtool");
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.len as usize, len);
+    assert_eq!(hdr.r#type, GENL_ID_CTRL);
+    assert_eq!(hdr.flags, NLM_F_REQUEST);
+    assert_eq!(hdr.seq, 5);
+
+    // Generic netlink header follows
+    let genl_offset = NLMSG_HEADER_SIZE;
+    assert_eq!(buf[genl_offset], CTRL_CMD_GETFAMILY);
+    assert_eq!(buf[genl_offset + 1], 1); // version
+}

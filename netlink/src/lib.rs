@@ -15,13 +15,19 @@ pub use bumpalo::collections::Vec as BVec;
 
 use crate::error::TransportError;
 use crate::protocol::ethtool::link_mode::{
-    EthtoolLinkMode, build_linkmodes_dump_request, parse_linkmodes_dump,
+    EthtoolLinkMode, build_linkmodes_dump_request, build_linkmodes_get_by_name_request,
+    build_linkmodes_get_request, parse_linkmodes_dump, parse_linkmodes_get,
 };
 use crate::protocol::genetlink::{build_resolve_family_request, parse_family_id};
 use crate::protocol::rtnetlink::bridge_vlan::{
-    BridgeVlanDump, build_bridge_vlan_dump_request, parse_bridge_vlan_dump,
+    BridgeVlanDump, BridgeVlanDumpEntry, build_bridge_vlan_dump_request,
+    build_bridge_vlan_get_by_name_request, build_bridge_vlan_get_request, parse_bridge_vlan_dump,
+    parse_bridge_vlan_get,
 };
-use crate::protocol::rtnetlink::link::{LinkDump, build_link_dump_request, parse_link_dump};
+use crate::protocol::rtnetlink::link::{
+    LinkDump, LinkInfo, build_link_dump_request, build_link_get_by_name_request,
+    build_link_get_request, parse_link_dump, parse_link_get,
+};
 use crate::transport::sync_socket::NetlinkSocket;
 use crate::types::*;
 
@@ -122,6 +128,32 @@ impl SwitchManager {
         Ok(parse_link_dump(arena, response)?)
     }
 
+    /// Get a single interface by index. Returns `None` if the interface doesn't exist.
+    pub fn get_link<'a>(
+        &mut self,
+        arena: &'a Bump,
+        index: u32,
+    ) -> Result<Option<LinkInfo<'a>>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_link_get_request(&mut self.route_socket.send_buf, seq, index);
+        let response = self.route_socket.execute()?;
+        Ok(parse_link_get(arena, response)?)
+    }
+
+    /// Get a single interface by name. Returns `None` if the interface doesn't exist.
+    pub fn get_link_by_name<'a>(
+        &mut self,
+        arena: &'a Bump,
+        name: &str,
+    ) -> Result<Option<LinkInfo<'a>>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_link_get_by_name_request(&mut self.route_socket.send_buf, seq, name);
+        let response = self.route_socket.execute()?;
+        Ok(parse_link_get(arena, response)?)
+    }
+
     /// Dump ethtool link mode info for all interfaces.
     pub fn dump_ethtool_linkmodes<'a>(
         &mut self,
@@ -134,6 +166,44 @@ impl SwitchManager {
         Ok(parse_linkmodes_dump(arena, response)?)
     }
 
+    /// Get ethtool link mode info for a single interface by index.
+    /// Returns `None` if the interface doesn't exist or doesn't support ethtool.
+    pub fn get_ethtool_linkmodes<'a>(
+        &mut self,
+        arena: &'a Bump,
+        index: u32,
+    ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
+        let seq = self.genl_socket.next_seq();
+        self.genl_socket.send_buf.clear();
+        build_linkmodes_get_request(
+            &mut self.genl_socket.send_buf,
+            seq,
+            self.ethtool_family_id,
+            index,
+        );
+        let response = self.genl_socket.execute()?;
+        Ok(parse_linkmodes_get(arena, response)?)
+    }
+
+    /// Get ethtool link mode info for a single interface by name.
+    /// Returns `None` if the interface doesn't exist or doesn't support ethtool.
+    pub fn get_ethtool_linkmodes_by_name<'a>(
+        &mut self,
+        arena: &'a Bump,
+        name: &str,
+    ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
+        let seq = self.genl_socket.next_seq();
+        self.genl_socket.send_buf.clear();
+        build_linkmodes_get_by_name_request(
+            &mut self.genl_socket.send_buf,
+            seq,
+            self.ethtool_family_id,
+            name,
+        );
+        let response = self.genl_socket.execute()?;
+        Ok(parse_linkmodes_get(arena, response)?)
+    }
+
     /// Dump bridge VLAN info for all interfaces.
     pub fn dump_bridge_vlans<'a>(
         &mut self,
@@ -144,6 +214,34 @@ impl SwitchManager {
         build_bridge_vlan_dump_request(&mut self.route_socket.send_buf, seq);
         let response = self.route_socket.execute()?;
         Ok(parse_bridge_vlan_dump(arena, response)?)
+    }
+
+    /// Get bridge VLAN info for a single interface by index.
+    /// Returns `None` if the interface doesn't exist or has no VLAN entries.
+    pub fn get_bridge_vlans<'a>(
+        &mut self,
+        arena: &'a Bump,
+        index: u32,
+    ) -> Result<Option<BridgeVlanDumpEntry<'a>>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_bridge_vlan_get_request(&mut self.route_socket.send_buf, seq, index);
+        let response = self.route_socket.execute()?;
+        Ok(parse_bridge_vlan_get(arena, response)?)
+    }
+
+    /// Get bridge VLAN info for a single interface by name.
+    /// Returns `None` if the interface doesn't exist or has no VLAN entries.
+    pub fn get_bridge_vlans_by_name<'a>(
+        &mut self,
+        arena: &'a Bump,
+        name: &str,
+    ) -> Result<Option<BridgeVlanDumpEntry<'a>>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_bridge_vlan_get_by_name_request(&mut self.route_socket.send_buf, seq, name);
+        let response = self.route_socket.execute()?;
+        Ok(parse_bridge_vlan_get(arena, response)?)
     }
 
     /// Full interface dump: rtnetlink + ethtool merged.

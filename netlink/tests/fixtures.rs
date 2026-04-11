@@ -8,9 +8,10 @@
 
 use bumpalo::Bump;
 
-use netlink::protocol::ethtool::link_mode::parse_linkmodes_dump;
+use netlink::protocol::ethtool::link_mode::{parse_linkmodes_dump, parse_linkmodes_get};
 use netlink::protocol::genetlink::parse_family_id;
-use netlink::protocol::rtnetlink::link::parse_link_dump;
+use netlink::protocol::rtnetlink::bridge_vlan::parse_bridge_vlan_get;
+use netlink::protocol::rtnetlink::link::{parse_link_dump, parse_link_get};
 use netlink::types::{Duplex, OperState};
 
 fn fixture(name: &str) -> Option<Vec<u8>> {
@@ -162,4 +163,174 @@ fn ethtool_linkmodes_all_entries_have_identity() {
             assert!(!name.is_empty(), "ethtool entry has empty dev_name");
         }
     }
+}
+
+// ==== Single-interface get fixtures ====
+//
+// Captured via `cargo run --example capture_single -- <arg>`:
+//   arg=1    → lo    (loopback, no ethtool, bridge vlan vid=1)
+//   arg=2    → eth0  (1000Mb/s Full autoneg, bridge vlan vid=1)
+//   arg=eth0 → eth0  (same interface, queried by name instead of index)
+
+#[test]
+fn single_link_by_index_and_name_match() {
+    let Some(by_idx) = fixture("desktop_link_single_2.fixture") else {
+        return;
+    };
+    let Some(by_name) = fixture("desktop_link_single_eth0.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let a = parse_link_get(&arena, &by_idx).unwrap().expect("by index");
+    let b = parse_link_get(&arena, &by_name).unwrap().expect("by name");
+    assert_eq!(a, b);
+}
+
+// ---- Link get by index ----
+
+#[test]
+fn link_single_lo_by_index() {
+    let Some(data) = fixture("desktop_link_single_1.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let info = parse_link_get(&arena, &data)
+        .unwrap()
+        .expect("expected lo at index 1");
+
+    assert_eq!(info.name, "lo");
+    assert_eq!(info.index, 1);
+    assert_eq!(info.mtu, 65536);
+    assert_eq!(info.mac, [0; 6]);
+    assert_eq!(info.oper_state, OperState::Unknown);
+    assert!(info.link_kind.is_none());
+}
+
+#[test]
+fn link_single_eth0_by_index() {
+    let Some(data) = fixture("desktop_link_single_2.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let info = parse_link_get(&arena, &data)
+        .unwrap()
+        .expect("expected eth0 at index 2");
+
+    assert_eq!(info.name, "eth0");
+    assert_eq!(info.index, 2);
+    assert_eq!(info.mtu, 1500);
+    assert_eq!(info.mac, [0x78, 0x55, 0x36, 0x00, 0x85, 0x90]);
+    assert_eq!(info.oper_state, OperState::Up);
+}
+
+// ---- Link get by name ----
+
+#[test]
+fn link_single_eth0_by_name() {
+    let Some(data) = fixture("desktop_link_single_eth0.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let info = parse_link_get(&arena, &data)
+        .unwrap()
+        .expect("expected eth0 by name");
+
+    assert_eq!(info.name, "eth0");
+    assert_eq!(info.index, 2);
+    assert_eq!(info.mtu, 1500);
+    assert_eq!(info.mac, [0x78, 0x55, 0x36, 0x00, 0x85, 0x90]);
+    assert_eq!(info.oper_state, OperState::Up);
+}
+
+// ---- Ethtool get ----
+
+#[test]
+fn ethtool_single_lo_unsupported() {
+    let Some(data) = fixture("desktop_ethtool_linkmodes_single_1.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    // Loopback doesn't support ethtool — should return None (EOPNOTSUPP)
+    let result = parse_linkmodes_get(&arena, &data).unwrap();
+    assert!(result.is_none(), "loopback should not have ethtool data");
+}
+
+#[test]
+fn ethtool_single_eth0_by_index() {
+    let Some(data) = fixture("desktop_ethtool_linkmodes_single_2.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let mode = parse_linkmodes_get(&arena, &data)
+        .unwrap()
+        .expect("expected ethtool data for eth0");
+
+    assert_eq!(mode.dev_name, Some("eth0"));
+    assert_eq!(mode.dev_index, Some(2));
+    assert_eq!(mode.speed, Some(1000));
+    assert_eq!(mode.duplex, Some(Duplex::Full));
+    assert_eq!(mode.autoneg, Some(true));
+}
+
+#[test]
+fn ethtool_single_eth0_by_name() {
+    let Some(data) = fixture("desktop_ethtool_linkmodes_single_eth0.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let mode = parse_linkmodes_get(&arena, &data)
+        .unwrap()
+        .expect("expected ethtool data for eth0 by name");
+
+    assert_eq!(mode.dev_name, Some("eth0"));
+    assert_eq!(mode.dev_index, Some(2));
+    assert_eq!(mode.speed, Some(1000));
+    assert_eq!(mode.duplex, Some(Duplex::Full));
+    assert_eq!(mode.autoneg, Some(true));
+}
+
+// ---- Bridge VLAN get ----
+
+#[test]
+fn bridge_vlan_single_lo_by_index() {
+    let Some(data) = fixture("desktop_bridge_vlan_single_1.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let entry = parse_bridge_vlan_get(&arena, &data).unwrap();
+
+    // lo may or may not have bridge VLAN entries depending on kernel config.
+    // On this desktop it has vid=1.
+    if let Some(entry) = entry {
+        assert_eq!(entry.vlans.len(), 1);
+        assert_eq!(entry.vlans[0].vid, 1);
+    }
+}
+
+#[test]
+fn bridge_vlan_single_eth0_by_index() {
+    let Some(data) = fixture("desktop_bridge_vlan_single_2.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let entry = parse_bridge_vlan_get(&arena, &data)
+        .unwrap()
+        .expect("expected bridge vlan data for eth0");
+
+    assert_eq!(entry.vlans.len(), 1);
+    assert_eq!(entry.vlans[0].vid, 1);
+}
+
+#[test]
+fn bridge_vlan_single_eth0_by_name() {
+    let Some(data) = fixture("desktop_bridge_vlan_single_eth0.fixture") else {
+        return;
+    };
+    let arena = Bump::new();
+    let entry = parse_bridge_vlan_get(&arena, &data)
+        .unwrap()
+        .expect("expected bridge vlan data for eth0 by name");
+
+    assert_eq!(entry.vlans.len(), 1);
+    assert_eq!(entry.vlans[0].vid, 1);
 }

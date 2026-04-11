@@ -105,7 +105,7 @@ pub const IFLA_VLAN_PROTOCOL: u16 = 5;
 
 // --- Output types ---
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct LinkInfo<'a> {
     pub name: &'a str,
@@ -363,6 +363,90 @@ pub fn build_link_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
 
     patch_length(buf, header_offset);
     buf.len() - start
+}
+
+/// Build an RTM_GETLINK request for a single interface by index.
+///
+/// Unlike the dump request, this uses NLM_F_REQUEST without NLM_F_DUMP,
+/// and sets IfInfoMsg.index to the target ifindex. The kernel returns
+/// a single RTM_NEWLINK message, or NLMSG_ERROR(-ENODEV) if not found.
+pub fn build_link_get_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST, seq);
+
+    let ifinfo = IfInfoMsg {
+        family: AF_UNSPEC,
+        _pad: 0,
+        r#type: 0,
+        index: index as i32,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(buf);
+
+    patch_length(buf, header_offset);
+    buf.len() - start
+}
+
+/// Build an RTM_GETLINK request for a single interface by name.
+///
+/// Uses NLM_F_REQUEST (no NLM_F_DUMP) with IfInfoMsg.index left at 0.
+/// The IFLA_IFNAME attribute tells the kernel which interface to look up.
+/// Returns a single RTM_NEWLINK, or NLMSG_ERROR(-ENODEV) if not found.
+pub fn build_link_get_by_name_request(buf: &mut Vec<u8>, seq: u32, name: &str) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST, seq);
+
+    let ifinfo = IfInfoMsg {
+        family: AF_UNSPEC,
+        _pad: 0,
+        r#type: 0,
+        index: 0,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(buf);
+
+    write_attr_str(buf, IFLA_IFNAME, name);
+
+    patch_length(buf, header_offset);
+    buf.len() - start
+}
+
+/// Parse a single-interface RTM_GETLINK response.
+///
+/// Returns `Ok(None)` if the kernel responded with ENODEV (-19),
+/// meaning the interface doesn't exist.
+pub fn parse_link_get<'a>(
+    arena: &'a Bump,
+    data: &[u8],
+) -> Result<Option<LinkInfo<'a>>, ParseError> {
+    let mut result: Option<LinkInfo<'a>> = None;
+
+    match for_each_message(data, |header, payload| {
+        if header.r#type != RTM_NEWLINK {
+            return Ok(());
+        }
+
+        let ifinfo = IfInfoMsg::read_from(payload)?;
+        let attr_data = &payload[IFINFOMSG_SIZE..];
+
+        if ifinfo.index <= 0 || ifinfo.index as u32 > MAX_IFINDEX {
+            return Err(ParseError::IndexOutOfRange(ifinfo.index as u32));
+        }
+
+        let mut visitor = LinkAttrVisitor::new(arena);
+        visitor.builder.index = Some(ifinfo.index as u32);
+        visitor.builder.flags = ifinfo.flags;
+
+        walk_attributes(attr_data, &mut visitor)?;
+        result = Some(visitor.builder.finish()?);
+        Ok(())
+    }) {
+        Ok(()) => Ok(result),
+        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
+        Err(e) => Err(e),
+    }
 }
 
 /// Parse a link dump response from the receive buffer.

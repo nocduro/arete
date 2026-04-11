@@ -1,0 +1,370 @@
+// Tests for netlink message framing: headers, attributes, alignment, visitors.
+
+use netlink::error::ParseError;
+use netlink::protocol::netlink::*;
+use netlink::protocol::rtnetlink::link::*;
+
+// ---- Header roundtrip tests ----
+
+#[test]
+fn nlmsg_header_roundtrip() {
+    let original = NlMsgHeader {
+        len: 48,
+        r#type: RTM_NEWLINK,
+        flags: NLM_F_REQUEST | NLM_F_DUMP,
+        seq: 42,
+        pid: 1234,
+    };
+    let mut buf = Vec::new();
+    original.write_to(&mut buf);
+    assert_eq!(buf.len(), NLMSG_HEADER_SIZE);
+
+    let parsed = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(parsed.len, 48);
+    assert_eq!(parsed.r#type, RTM_NEWLINK);
+    assert_eq!(parsed.flags, NLM_F_REQUEST | NLM_F_DUMP);
+    assert_eq!(parsed.seq, 42);
+    assert_eq!(parsed.pid, 1234);
+}
+
+#[test]
+fn nlattr_header_roundtrip() {
+    let original = NlAttrHeader { len: 8, r#type: 3 };
+    let mut buf = Vec::new();
+    original.write_to(&mut buf);
+    assert_eq!(buf.len(), NL_ATTR_HEADER_SIZE);
+
+    let parsed = NlAttrHeader::read_from(&buf).unwrap();
+    assert_eq!(parsed.len, 8);
+    assert_eq!(parsed.r#type, 3);
+}
+
+#[test]
+fn ifinfomsg_roundtrip() {
+    let original = IfInfoMsg {
+        family: 0,
+        _pad: 0,
+        r#type: 1,
+        index: 7,
+        flags: 0x1003,
+        change: 0,
+    };
+    let mut buf = Vec::new();
+    original.write_to(&mut buf);
+    assert_eq!(buf.len(), IFINFOMSG_SIZE);
+
+    let parsed = IfInfoMsg::read_from(&buf).unwrap();
+    assert_eq!(parsed.family, 0);
+    assert_eq!(parsed.r#type, 1);
+    assert_eq!(parsed.index, 7);
+    assert_eq!(parsed.flags, 0x1003);
+}
+
+#[test]
+fn genlmsg_header_write() {
+    use netlink::protocol::genetlink::*;
+
+    let hdr = GeNlMsgHeader {
+        cmd: CTRL_CMD_GETFAMILY,
+        version: 1,
+        reserved: 0,
+    };
+    let mut buf = Vec::new();
+    hdr.write_to(&mut buf);
+    assert_eq!(buf.len(), GENLMSG_HEADER_SIZE);
+    assert_eq!(buf[0], CTRL_CMD_GETFAMILY);
+    assert_eq!(buf[1], 1);
+    assert_eq!(buf[2], 0);
+    assert_eq!(buf[3], 0);
+}
+
+// ---- Read from truncated data ----
+
+#[test]
+fn nlmsg_header_truncated() {
+    let buf = [0u8; 8]; // need 16
+    assert!(matches!(
+        NlMsgHeader::read_from(&buf),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+#[test]
+fn nlattr_header_truncated() {
+    let buf = [0u8; 2]; // need 4
+    assert!(matches!(
+        NlAttrHeader::read_from(&buf),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+#[test]
+fn ifinfomsg_truncated() {
+    let buf = [0u8; 10]; // need 16
+    assert!(matches!(
+        IfInfoMsg::read_from(&buf),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+// ---- Attribute helpers ----
+
+#[test]
+fn attr_u8_ok() {
+    assert_eq!(attr_u8(&[42]).unwrap(), 42);
+}
+
+#[test]
+fn attr_u8_empty() {
+    assert!(matches!(attr_u8(&[]), Err(ParseError::TruncatedMessage)));
+}
+
+#[test]
+fn attr_u32_ok() {
+    let val: u32 = 0xDEADBEEF;
+    let bytes = val.to_ne_bytes();
+    assert_eq!(attr_u32(&bytes).unwrap(), 0xDEADBEEF);
+}
+
+#[test]
+fn attr_u32_truncated() {
+    assert!(matches!(
+        attr_u32(&[1, 2]),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+#[test]
+fn attr_str_null_terminated() {
+    assert_eq!(attr_str(b"eth0\0").unwrap(), "eth0");
+}
+
+#[test]
+fn attr_str_no_null() {
+    assert_eq!(attr_str(b"eth0").unwrap(), "eth0");
+}
+
+#[test]
+fn attr_str_invalid_utf8() {
+    assert!(matches!(
+        attr_str(&[0xFF, 0xFE]),
+        Err(ParseError::InvalidUtf8)
+    ));
+}
+
+#[test]
+fn attr_mac_ok() {
+    let mac = attr_mac(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]).unwrap();
+    assert_eq!(mac, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+}
+
+#[test]
+fn attr_mac_truncated() {
+    assert!(matches!(
+        attr_mac(&[1, 2, 3]),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+// ---- Alignment ----
+
+#[test]
+fn nl_align_values() {
+    assert_eq!(nl_align(0), 0);
+    assert_eq!(nl_align(1), 4);
+    assert_eq!(nl_align(2), 4);
+    assert_eq!(nl_align(3), 4);
+    assert_eq!(nl_align(4), 4);
+    assert_eq!(nl_align(5), 8);
+    assert_eq!(nl_align(16), 16);
+    assert_eq!(nl_align(17), 20);
+}
+
+// ---- Attribute write/read roundtrip ----
+
+#[test]
+fn write_attr_u32_roundtrip() {
+    let mut buf = Vec::new();
+    write_attr_u32(&mut buf, 4, 1500); // IFLA_MTU = 4
+
+    // Should be: 4-byte attr header + 4-byte u32 = 8 bytes, already aligned
+    assert_eq!(buf.len(), 8);
+
+    let hdr = NlAttrHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.len, 8);
+    assert_eq!(hdr.r#type, 4);
+    assert_eq!(attr_u32(&buf[4..8]).unwrap(), 1500);
+}
+
+#[test]
+fn write_attr_str_roundtrip() {
+    let mut buf = Vec::new();
+    write_attr_str(&mut buf, 3, "eth0"); // IFLA_IFNAME = 3
+
+    // 4-byte header + 4 chars + null = 9, padded to 12
+    assert_eq!(buf.len(), 12);
+
+    let hdr = NlAttrHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.len, 9); // unpadded length
+    assert_eq!(hdr.r#type, 3);
+    assert_eq!(attr_str(&buf[4..9]).unwrap(), "eth0");
+}
+
+#[test]
+fn write_attr_u8_roundtrip() {
+    let mut buf = Vec::new();
+    write_attr_u8(&mut buf, 16, 6); // IFLA_OPERSTATE = 16, Up = 6
+
+    // 4-byte header + 1 byte = 5, padded to 8
+    assert_eq!(buf.len(), 8);
+
+    let hdr = NlAttrHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.len, 5);
+    assert_eq!(attr_u8(&buf[4..5]).unwrap(), 6);
+}
+
+// ---- Nested attribute write ----
+
+#[test]
+fn nested_attr_roundtrip() {
+    let mut buf = Vec::new();
+    let nested_start = begin_nested(&mut buf, 18); // IFLA_LINKINFO
+    write_attr_str(&mut buf, 1, "bridge"); // IFLA_INFO_KIND
+    let len = buf.len();
+    finish_nested(&mut buf, nested_start, len);
+
+    // Outer: 4-byte header, inner: 4-byte header + "bridge\0" = 11, padded to 12
+    // Total: 4 + 12 = 16
+    assert_eq!(buf.len(), 16);
+
+    let outer_hdr = NlAttrHeader::read_from(&buf).unwrap();
+    assert_eq!(outer_hdr.len, 16);
+    // NLA_F_NESTED flag should be set
+    assert_ne!(outer_hdr.r#type & 0x8000, 0);
+}
+
+// ---- Visitor / walk_attributes ----
+
+use netlink::visitor::{AttributeVisitor, walk_attributes};
+
+struct CollectingVisitor {
+    attrs: Vec<(u16, Vec<u8>)>,
+}
+
+impl AttributeVisitor for CollectingVisitor {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+        self.attrs.push((attr_type, data.to_vec()));
+        Ok(())
+    }
+}
+
+#[test]
+fn walk_attributes_multiple() {
+    let mut buf = Vec::new();
+    write_attr_u32(&mut buf, 4, 1500); // MTU
+    write_attr_u8(&mut buf, 16, 6); // OperState
+    write_attr_str(&mut buf, 3, "eth0"); // IfName
+
+    let mut visitor = CollectingVisitor { attrs: vec![] };
+    walk_attributes(&buf, &mut visitor).unwrap();
+
+    assert_eq!(visitor.attrs.len(), 3);
+    assert_eq!(visitor.attrs[0].0, 4);
+    assert_eq!(attr_u32(&visitor.attrs[0].1).unwrap(), 1500);
+    assert_eq!(visitor.attrs[1].0, 16);
+    assert_eq!(attr_u8(&visitor.attrs[1].1).unwrap(), 6);
+    assert_eq!(visitor.attrs[2].0, 3);
+    assert_eq!(attr_str(&visitor.attrs[2].1).unwrap(), "eth0");
+}
+
+#[test]
+fn walk_attributes_strips_nested_flag() {
+    let mut buf = Vec::new();
+    let nested_start = begin_nested(&mut buf, 18);
+    write_attr_str(&mut buf, 1, "bridge");
+    let len = buf.len();
+    finish_nested(&mut buf, nested_start, len);
+
+    let mut visitor = CollectingVisitor { attrs: vec![] };
+    walk_attributes(&buf, &mut visitor).unwrap();
+
+    // The NLA_F_NESTED flag should be stripped
+    assert_eq!(visitor.attrs[0].0, 18);
+}
+
+#[test]
+fn walk_attributes_empty() {
+    let mut visitor = CollectingVisitor { attrs: vec![] };
+    walk_attributes(&[], &mut visitor).unwrap();
+    assert_eq!(visitor.attrs.len(), 0);
+}
+
+// ---- Message-level error handling ----
+
+#[test]
+fn parse_empty_buffer() {
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &[]).unwrap();
+    assert_eq!(dump.interfaces.len(), 0);
+}
+
+#[test]
+fn parse_nlmsg_done_only() {
+    let mut buf = Vec::new();
+    let offset = write_header(&mut buf, NLMSG_DONE, 0, 1);
+    patch_length(&mut buf, offset);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+    assert_eq!(dump.interfaces.len(), 0);
+}
+
+#[test]
+fn parse_nlmsg_error_nonzero() {
+    let mut buf = Vec::new();
+    let offset = write_header(&mut buf, NLMSG_ERROR, 0, 1);
+    buf.extend_from_slice(&(-2i32).to_ne_bytes());
+    patch_length(&mut buf, offset);
+
+    let arena = bumpalo::Bump::new();
+    assert!(matches!(
+        parse_link_dump(&arena, &buf),
+        Err(ParseError::NetlinkError(-2))
+    ));
+}
+
+#[test]
+fn parse_nlmsg_error_ack_then_done() {
+    // ACK (code 0) followed by NLMSG_DONE — should produce empty result
+    let mut buf = Vec::new();
+    let offset = write_header(&mut buf, NLMSG_ERROR, 0, 1);
+    buf.extend_from_slice(&0i32.to_ne_bytes());
+    patch_length(&mut buf, offset);
+
+    let done_offset = write_header(&mut buf, NLMSG_DONE, 0, 1);
+    patch_length(&mut buf, done_offset);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+    assert_eq!(dump.interfaces.len(), 0);
+}
+
+#[test]
+fn parse_truncated_message_length() {
+    // Header claims 1000 bytes but buffer only has the 16-byte header
+    let mut buf = Vec::new();
+    let hdr = NlMsgHeader {
+        len: 1000,
+        r#type: RTM_NEWLINK,
+        flags: 0,
+        seq: 1,
+        pid: 0,
+    };
+    hdr.write_to(&mut buf);
+
+    let arena = bumpalo::Bump::new();
+    assert!(matches!(
+        parse_link_dump(&arena, &buf),
+        Err(ParseError::TruncatedMessage)
+    ));
+}

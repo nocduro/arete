@@ -167,6 +167,97 @@ pub fn build_linkmodes_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16)
     buf.len() - start
 }
 
+/// Build an ETHTOOL_MSG_LINKMODES_GET request for a single interface by index.
+///
+/// Unlike the dump request, this uses NLM_F_REQUEST without NLM_F_DUMP,
+/// and includes a nested ETHTOOL_A_LINKMODES_HEADER with the target
+/// ETHTOOL_A_HEADER_DEV_INDEX. The kernel returns a single response,
+/// or NLMSG_ERROR(-ENODEV) if the interface doesn't exist.
+pub fn build_linkmodes_get_request(
+    buf: &mut Vec<u8>,
+    seq: u32,
+    family_id: u16,
+    index: u32,
+) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
+
+    let genlhdr = GeNlMsgHeader {
+        cmd: ETHTOOL_MSG_LINKMODES_GET,
+        version: 1,
+        reserved: 0,
+    };
+    genlhdr.write_to(buf);
+
+    // Nested header with dev_index to select the interface
+    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
+    write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
+    let len = buf.len();
+    finish_nested(buf, nested, len);
+
+    patch_length(buf, header_offset);
+    buf.len() - start
+}
+
+/// Build an ETHTOOL_MSG_LINKMODES_GET request for a single interface by name.
+///
+/// Uses NLM_F_REQUEST (no NLM_F_DUMP) with a nested ETHTOOL_A_LINKMODES_HEADER
+/// containing ETHTOOL_A_HEADER_DEV_NAME. The kernel returns a single response,
+/// or NLMSG_ERROR(-ENODEV) if the interface doesn't exist.
+pub fn build_linkmodes_get_by_name_request(
+    buf: &mut Vec<u8>,
+    seq: u32,
+    family_id: u16,
+    name: &str,
+) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
+
+    let genlhdr = GeNlMsgHeader {
+        cmd: ETHTOOL_MSG_LINKMODES_GET,
+        version: 1,
+        reserved: 0,
+    };
+    genlhdr.write_to(buf);
+
+    // Nested header with dev_name to select the interface
+    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
+    write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
+    let len = buf.len();
+    finish_nested(buf, nested, len);
+
+    patch_length(buf, header_offset);
+    buf.len() - start
+}
+
+/// Parse a single-interface ethtool linkmodes response.
+///
+/// Returns `Ok(None)` if the kernel responded with ENODEV (-19),
+/// meaning the interface doesn't exist or doesn't support ethtool.
+pub fn parse_linkmodes_get<'a>(
+    arena: &'a Bump,
+    data: &[u8],
+) -> Result<Option<EthtoolLinkMode<'a>>, ParseError> {
+    let mut result: Option<EthtoolLinkMode<'a>> = None;
+
+    match for_each_message(data, |_header, payload| {
+        if payload.len() < GENLMSG_HEADER_SIZE {
+            return Err(ParseError::TruncatedMessage);
+        }
+
+        let attr_data = &payload[GENLMSG_HEADER_SIZE..];
+        let mut visitor = LinkModeVisitor::new(arena);
+        walk_attributes(attr_data, &mut visitor)?;
+        result = Some(visitor.builder.finish());
+        Ok(())
+    }) {
+        Ok(()) => Ok(result),
+        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
+        Err(ParseError::NetlinkError(-95)) => Ok(None), // EOPNOTSUPP (e.g. loopback)
+        Err(e) => Err(e),
+    }
+}
+
 /// Parse an ethtool linkmodes dump response.
 pub fn parse_linkmodes_dump<'a>(
     arena: &'a Bump,
