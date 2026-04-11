@@ -33,8 +33,9 @@ use crate::protocol::rtnetlink::bridge_vlan::{
     parse_bridge_vlan_get,
 };
 use crate::protocol::rtnetlink::link::{
-    LinkDump, LinkInfo, build_link_dump_request, build_link_get_by_name_request,
-    build_link_get_request, parse_link_dump, parse_link_get,
+    LinkDump, LinkInfo, SetLink, build_link_delete_request, build_link_dump_request,
+    build_link_get_by_name_request, build_link_get_request, parse_link_ack, parse_link_dump,
+    parse_link_get,
 };
 use crate::protocol::rtnetlink::neighbour::{
     NeighInfo, build_neigh_dump_by_index_request, build_neigh_dump_request, parse_neigh_dump,
@@ -164,6 +165,59 @@ impl SwitchManager {
         build_link_get_by_name_request(&mut self.route_socket.send_buf, seq, name);
         let response = self.route_socket.execute()?;
         Ok(parse_link_get(arena, response)?)
+    }
+
+    /// Execute an RTM_NEWLINK or RTM_SETLINK request and parse the ACK.
+    /// Used internally by the builder-based methods.
+    fn route_exec_ack(&mut self) -> Result<(), TransportError> {
+        let response = self.route_socket.execute()?;
+        Ok(parse_link_ack(response)?)
+    }
+
+    /// Create a new link. Build the request with `NewLink`, then pass it here.
+    ///
+    /// ```ignore
+    /// use netlink::protocol::rtnetlink::link::NewLink;
+    /// let mut buf = manager.route_buf();
+    /// NewLink::new("br0").bridge().vlan_filtering(true).build(&mut buf, manager.route_seq());
+    /// manager.route_exec_ack()?;
+    /// ```
+    ///
+    /// Or use the convenience methods like `create_bridge`.
+    pub fn create_bridge(
+        &mut self,
+        name: &str,
+        vlan_filtering: bool,
+    ) -> Result<(), TransportError> {
+        use crate::protocol::rtnetlink::link::NewLink;
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        NewLink::new(name)
+            .bridge()
+            .vlan_filtering(vlan_filtering)
+            .build(&mut self.route_socket.send_buf, seq);
+        self.route_exec_ack()
+    }
+
+    /// Modify an existing link. Uses the `SetLink` builder.
+    ///
+    /// ```ignore
+    /// manager.set_link(SetLink::new(5).up().mtu(9216))?;
+    /// manager.set_link(SetLink::new(port_idx).controller(bridge_idx))?;
+    /// ```
+    pub fn set_link(&mut self, link: SetLink) -> Result<(), TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        link.build(&mut self.route_socket.send_buf, seq);
+        self.route_exec_ack()
+    }
+
+    /// Delete a link by interface index.
+    pub fn delete_link(&mut self, index: u32) -> Result<(), TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_link_delete_request(&mut self.route_socket.send_buf, seq, index);
+        self.route_exec_ack()
     }
 
     /// Dump ethtool link mode info for all interfaces.

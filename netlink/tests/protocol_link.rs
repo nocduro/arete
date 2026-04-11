@@ -321,6 +321,121 @@ fn parse_link_get_empty_buffer_returns_none() {
     assert!(result.is_none());
 }
 
+// ---- Write request tests ----
+
+#[test]
+fn new_link_bridge_with_vlan_filtering() {
+    let mut buf = Vec::new();
+    let len = NewLink::new("br0")
+        .bridge()
+        .vlan_filtering(true)
+        .build(&mut buf, 10);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_NEWLINK);
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+    assert!(hdr.flags & NLM_F_CREATE != 0);
+    assert_eq!(hdr.seq, 10);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 0); // new link, no index yet
+}
+
+#[test]
+fn new_link_bridge_up() {
+    let mut buf = Vec::new();
+    NewLink::new("br0").bridge().up().build(&mut buf, 1);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.flags & IFF_UP, IFF_UP);
+    assert_eq!(ifinfo.change & IFF_UP, IFF_UP);
+}
+
+#[test]
+fn set_link_admin_up() {
+    let mut buf = Vec::new();
+    let len = SetLink::new(5).up().build(&mut buf, 2);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, 19); // RTM_SETLINK
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 5);
+    assert_eq!(ifinfo.flags & IFF_UP, IFF_UP);
+    assert_eq!(ifinfo.change & IFF_UP, IFF_UP);
+}
+
+#[test]
+fn set_link_admin_down() {
+    let mut buf = Vec::new();
+    SetLink::new(5).down().build(&mut buf, 3);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 5);
+    assert_eq!(ifinfo.flags & IFF_UP, 0); // up bit clear
+    assert_eq!(ifinfo.change & IFF_UP, IFF_UP); // but change bit set
+}
+
+#[test]
+fn set_link_controller() {
+    let mut buf = Vec::new();
+    SetLink::new(7).controller(10).build(&mut buf, 4);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, 19); // RTM_SETLINK
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 7);
+
+    // IFLA_MASTER attribute should be present after IfInfoMsg
+    let attr_data = &buf[NLMSG_HEADER_SIZE + IFINFOMSG_SIZE..];
+    let attr_hdr = NlAttrHeader::read_from(attr_data).unwrap();
+    assert_eq!(attr_hdr.r#type, IFLA_MASTER);
+}
+
+#[test]
+fn set_link_mtu() {
+    let mut buf = Vec::new();
+    SetLink::new(3).mtu(9216).build(&mut buf, 5);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 3);
+}
+
+#[test]
+fn build_link_delete_request_valid() {
+    let mut buf = Vec::new();
+    let len = build_link_delete_request(&mut buf, 6, 10);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_DELLINK);
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+    assert_eq!(hdr.seq, 6);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 10);
+}
+
+#[test]
+fn parse_link_ack_success() {
+    let buf = build_error_response(0);
+    assert!(parse_link_ack(&buf).is_ok());
+}
+
+#[test]
+fn parse_link_ack_error_propagates() {
+    let buf = build_error_response(-17); // EEXIST
+    let result = parse_link_ack(&buf);
+    assert!(matches!(result, Err(ParseError::NetlinkError(-17))));
+}
+
 // ---- Build request tests for genetlink family resolution ----
 
 #[test]
