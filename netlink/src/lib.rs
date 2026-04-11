@@ -55,7 +55,7 @@ pub struct FullInterface<'a> {
     pub index: u32,
     pub flags: u32,
     pub mtu: u32,
-    pub mac: [u8; 6],
+    pub mac: Mac,
     pub oper_state: OperState,
     pub carrier: Option<u8>,
     pub master_index: Option<u32>,

@@ -3,6 +3,7 @@
 use netlink::error::ParseError;
 use netlink::protocol::netlink::*;
 use netlink::protocol::rtnetlink::link::*;
+use netlink::types::Mac;
 
 // ---- Helper to build a single RTM_NEWLINK message ----
 
@@ -130,7 +131,7 @@ fn parse_synthetic_link_dump() {
     assert_eq!(iface.name, "eth0");
     assert_eq!(iface.index, 3);
     assert_eq!(iface.mtu, 1500);
-    assert_eq!(iface.mac, [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    assert_eq!(iface.mac, Mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]));
     assert_eq!(iface.oper_state, netlink::types::OperState::Up);
 
     // Index lookup
@@ -291,7 +292,7 @@ fn parse_link_get_single_interface() {
     assert_eq!(iface.name, "swp1");
     assert_eq!(iface.index, 5);
     assert_eq!(iface.mtu, 9216);
-    assert_eq!(iface.mac, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]);
+    assert_eq!(iface.mac, Mac([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]));
     assert_eq!(iface.flags & IFF_UP, IFF_UP);
     assert_eq!(iface.oper_state, netlink::types::OperState::Up);
 }

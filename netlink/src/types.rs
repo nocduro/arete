@@ -86,17 +86,18 @@ impl BridgeVlanEntry {
     }
 }
 
-/// Format a MAC address as "aa:bb:cc:dd:ee:ff".
-pub fn format_mac(mac: &[u8; 6]) -> [u8; 17] {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut buf = [0u8; 17];
-    for (i, &byte) in mac.iter().enumerate() {
-        let offset = i * 3;
-        buf[offset] = HEX[(byte >> 4) as usize];
-        buf[offset + 1] = HEX[(byte & 0x0f) as usize];
-        if i < 5 {
-            buf[offset + 2] = b':';
-        }
+/// Wrapper for displaying a MAC address as "aa:bb:cc:dd:ee:ff".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mac(pub [u8; 6]);
+
+impl std::fmt::Display for Mac {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [a, b, c, d, e, g] = self.0;
+        write!(f, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")
     }
-    buf
+}
+
+/// Format a MAC address as "aa:bb:cc:dd:ee:ff".
+pub fn format_mac(mac: &[u8; 6]) -> Mac {
+    Mac(*mac)
 }
