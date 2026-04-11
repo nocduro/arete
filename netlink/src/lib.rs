@@ -14,11 +14,19 @@ pub use bumpalo::Bump;
 pub use bumpalo::collections::Vec as BVec;
 
 use crate::error::TransportError;
+use crate::protocol::ethtool::fec::{
+    EthtoolFec, FecConfig, build_fec_dump_request, build_fec_get_by_name_request,
+    build_fec_get_request, build_fec_set_request, parse_fec_dump, parse_fec_get,
+    parse_fec_set_response,
+};
 use crate::protocol::ethtool::link_mode::{
     EthtoolLinkMode, build_linkmodes_dump_request, build_linkmodes_get_by_name_request,
     build_linkmodes_get_request, parse_linkmodes_dump, parse_linkmodes_get,
 };
 use crate::protocol::genetlink::{build_resolve_family_request, parse_family_id};
+use crate::protocol::rtnetlink::address::{
+    AddrInfo, build_addr_dump_by_index_request, build_addr_dump_request, parse_addr_dump,
+};
 use crate::protocol::rtnetlink::bridge_vlan::{
     BridgeVlanDump, BridgeVlanDumpEntry, build_bridge_vlan_dump_request,
     build_bridge_vlan_get_by_name_request, build_bridge_vlan_get_request, parse_bridge_vlan_dump,
@@ -28,6 +36,10 @@ use crate::protocol::rtnetlink::link::{
     LinkDump, LinkInfo, build_link_dump_request, build_link_get_by_name_request,
     build_link_get_request, parse_link_dump, parse_link_get,
 };
+use crate::protocol::rtnetlink::neighbour::{
+    NeighInfo, build_neigh_dump_by_index_request, build_neigh_dump_request, parse_neigh_dump,
+};
+use crate::protocol::rtnetlink::route::{RouteInfo, build_route_dump_request, parse_route_dump};
 use crate::transport::sync_socket::NetlinkSocket;
 use crate::types::*;
 
@@ -242,6 +254,138 @@ impl SwitchManager {
         build_bridge_vlan_get_by_name_request(&mut self.route_socket.send_buf, seq, name);
         let response = self.route_socket.execute()?;
         Ok(parse_bridge_vlan_get(arena, response)?)
+    }
+
+    /// Dump FEC settings for all interfaces.
+    pub fn dump_fec<'a>(
+        &mut self,
+        arena: &'a Bump,
+    ) -> Result<BVec<'a, EthtoolFec<'a>>, TransportError> {
+        let seq = self.genl_socket.next_seq();
+        self.genl_socket.send_buf.clear();
+        build_fec_dump_request(&mut self.genl_socket.send_buf, seq, self.ethtool_family_id);
+        let response = self.genl_socket.execute()?;
+        Ok(parse_fec_dump(arena, response)?)
+    }
+
+    /// Get FEC settings for a single interface by index.
+    /// Returns `None` if the interface doesn't exist or doesn't support FEC.
+    pub fn get_fec<'a>(
+        &mut self,
+        arena: &'a Bump,
+        index: u32,
+    ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
+        let seq = self.genl_socket.next_seq();
+        self.genl_socket.send_buf.clear();
+        build_fec_get_request(
+            &mut self.genl_socket.send_buf,
+            seq,
+            self.ethtool_family_id,
+            index,
+        );
+        let response = self.genl_socket.execute()?;
+        Ok(parse_fec_get(arena, response)?)
+    }
+
+    /// Get FEC settings for a single interface by name.
+    /// Returns `None` if the interface doesn't exist or doesn't support FEC.
+    pub fn get_fec_by_name<'a>(
+        &mut self,
+        arena: &'a Bump,
+        name: &str,
+    ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
+        let seq = self.genl_socket.next_seq();
+        self.genl_socket.send_buf.clear();
+        build_fec_get_by_name_request(
+            &mut self.genl_socket.send_buf,
+            seq,
+            self.ethtool_family_id,
+            name,
+        );
+        let response = self.genl_socket.execute()?;
+        Ok(parse_fec_get(arena, response)?)
+    }
+
+    /// Set FEC configuration on an interface by name.
+    ///
+    /// Use `FecConfig::Manual(FecMode::Rs)` to force a mode, or
+    /// `FecConfig::Auto` to let the driver pick based on the SFP module.
+    pub fn set_fec(&mut self, name: &str, config: FecConfig) -> Result<(), TransportError> {
+        let seq = self.genl_socket.next_seq();
+        self.genl_socket.send_buf.clear();
+        build_fec_set_request(
+            &mut self.genl_socket.send_buf,
+            seq,
+            self.ethtool_family_id,
+            name,
+            config,
+        );
+        let response = self.genl_socket.execute()?;
+        Ok(parse_fec_set_response(response)?)
+    }
+
+    /// Dump all IP addresses from all interfaces.
+    pub fn dump_addrs<'a>(
+        &mut self,
+        arena: &'a Bump,
+    ) -> Result<BVec<'a, AddrInfo<'a>>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_addr_dump_request(&mut self.route_socket.send_buf, seq);
+        let response = self.route_socket.execute()?;
+        Ok(parse_addr_dump(arena, response)?)
+    }
+
+    /// Dump IP addresses for a single interface by index.
+    /// Returns an empty list if the interface has no addresses.
+    pub fn get_addrs<'a>(
+        &mut self,
+        arena: &'a Bump,
+        index: u32,
+    ) -> Result<BVec<'a, AddrInfo<'a>>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_addr_dump_by_index_request(&mut self.route_socket.send_buf, seq, index);
+        let response = self.route_socket.execute()?;
+        Ok(parse_addr_dump(arena, response)?)
+    }
+
+    /// Dump all neighbour (ARP/NDP) entries from all interfaces.
+    pub fn dump_neighbours<'a>(
+        &mut self,
+        arena: &'a Bump,
+    ) -> Result<BVec<'a, NeighInfo>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_neigh_dump_request(&mut self.route_socket.send_buf, seq);
+        let response = self.route_socket.execute()?;
+        Ok(parse_neigh_dump(arena, response)?)
+    }
+
+    /// Dump neighbour entries for a single interface by index.
+    /// Returns an empty list if the interface has no neighbours.
+    pub fn get_neighbours<'a>(
+        &mut self,
+        arena: &'a Bump,
+        index: u32,
+    ) -> Result<BVec<'a, NeighInfo>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_neigh_dump_by_index_request(&mut self.route_socket.send_buf, seq, index);
+        let response = self.route_socket.execute()?;
+        Ok(parse_neigh_dump(arena, response)?)
+    }
+
+    /// Dump all routes from all routing tables.
+    pub fn dump_routes<'a>(
+        &mut self,
+        arena: &'a Bump,
+    ) -> Result<BVec<'a, RouteInfo>, TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_route_dump_request(&mut self.route_socket.send_buf, seq);
+        let response = self.route_socket.execute()?;
+        Ok(parse_route_dump(arena, response)?)
     }
 
     /// Full interface dump: rtnetlink + ethtool merged.

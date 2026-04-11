@@ -3,6 +3,8 @@
 
 pub const AF_NETLINK: i32 = 16;
 pub const AF_UNSPEC: u8 = 0;
+pub const AF_INET: u8 = 2;
+pub const AF_INET6: u8 = 10;
 pub const AF_BRIDGE: u8 = 7;
 pub const SOCK_RAW: i32 = 3;
 pub const SOCK_CLOEXEC: i32 = 0o2000000;

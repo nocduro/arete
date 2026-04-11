@@ -1,0 +1,191 @@
+// Ethtool bitset attribute parsing.
+//
+// Ethtool uses nested "bitset" attributes for variable-length bitmaps
+// (FEC modes, link modes, features, etc.). The kernel can send two forms:
+//
+// **Verbose (bit-by-bit):** The default for GET replies. Each relevant bit
+// is a nested entry with a u32 index, a human-readable name string, and
+// a flag indicating whether the bit is set. The kernel only includes
+// bits that are meaningful for the attribute — not all 100+ link mode bits.
+//
+// **Compact (binary bitmap):** Used by notifications and when the request
+// sets ETHTOOL_FLAG_COMPACT_BITSETS. The bitmap is a packed array of u32
+// words. Bit names are not included; the caller needs an external mapping.
+//
+// Since we only do GET requests (not notifications), the kernel sends
+// verbose form by default. This parser extracts the index/name/value
+// triples, which callers (like the FEC module) then map to typed enums.
+
+use bumpalo::Bump;
+use bumpalo::collections::Vec as BVec;
+
+use crate::error::ParseError;
+use crate::protocol::netlink::*;
+use crate::visitor::{AttributeVisitor, walk_attributes};
+
+// --- Bitset attribute constants (from <linux/ethtool_netlink.h>) ---
+
+const ETHTOOL_A_BITSET_NOMASK: u16 = 1;
+const ETHTOOL_A_BITSET_BITS: u16 = 3;
+
+const ETHTOOL_A_BITSET_BITS_BIT: u16 = 1;
+
+const ETHTOOL_A_BITSET_BIT_INDEX: u16 = 1;
+const ETHTOOL_A_BITSET_BIT_NAME: u16 = 2;
+const ETHTOOL_A_BITSET_BIT_VALUE: u16 = 3;
+
+// --- Output type ---
+
+/// A single bit entry parsed from a verbose-form ethtool bitset.
+pub(crate) struct BitEntry<'a> {
+    /// Bit index in the kernel's link mode enum.
+    pub index: u32,
+    /// Human-readable bit name from the kernel.
+    pub name: &'a str,
+    /// Whether the bit is set.
+    pub value: bool,
+}
+
+// --- Parsing ---
+
+/// Parse a verbose-form ethtool bitset attribute payload.
+///
+/// Returns the list of bit entries with their index, name, and value.
+/// Only meaningful for verbose form (the default for GET replies).
+pub(crate) fn parse_bitset_verbose<'a>(
+    arena: &'a Bump,
+    data: &[u8],
+) -> Result<BVec<'a, BitEntry<'a>>, ParseError> {
+    let mut top = BitsetTopVisitor::new(arena);
+    walk_attributes(data, &mut top)?;
+    Ok(top.bits)
+}
+
+// --- Visitors ---
+
+struct BitsetTopVisitor<'a> {
+    arena: &'a Bump,
+    bits: BVec<'a, BitEntry<'a>>,
+}
+
+impl<'a> BitsetTopVisitor<'a> {
+    fn new(arena: &'a Bump) -> Self {
+        Self {
+            arena,
+            bits: BVec::new_in(arena),
+        }
+    }
+}
+
+impl<'a> AttributeVisitor for BitsetTopVisitor<'a> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+        if attr_type == ETHTOOL_A_BITSET_BITS {
+            let mut visitor = BitsetBitsVisitor::new(self.arena);
+            walk_attributes(data, &mut visitor)?;
+            self.bits = visitor.bits;
+        }
+        Ok(())
+    }
+}
+
+/// Visitor for the ETHTOOL_A_BITSET_BITS nested array.
+struct BitsetBitsVisitor<'a> {
+    arena: &'a Bump,
+    bits: BVec<'a, BitEntry<'a>>,
+}
+
+impl<'a> BitsetBitsVisitor<'a> {
+    fn new(arena: &'a Bump) -> Self {
+        Self {
+            arena,
+            bits: BVec::new_in(arena),
+        }
+    }
+}
+
+impl<'a> AttributeVisitor for BitsetBitsVisitor<'a> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+        if attr_type == ETHTOOL_A_BITSET_BITS_BIT {
+            let mut visitor = SingleBitVisitor::new(self.arena);
+            walk_attributes(data, &mut visitor)?;
+            if let (Some(index), Some(name)) = (visitor.index, visitor.name) {
+                self.bits.push(BitEntry {
+                    index,
+                    name,
+                    value: visitor.value,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Visitor for a single ETHTOOL_A_BITSET_BITS_BIT entry.
+struct SingleBitVisitor<'a> {
+    arena: &'a Bump,
+    index: Option<u32>,
+    name: Option<&'a str>,
+    value: bool,
+}
+
+impl<'a> SingleBitVisitor<'a> {
+    fn new(arena: &'a Bump) -> Self {
+        Self {
+            arena,
+            index: None,
+            name: None,
+            value: false,
+        }
+    }
+}
+
+impl<'a> AttributeVisitor for SingleBitVisitor<'a> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+        match attr_type {
+            ETHTOOL_A_BITSET_BIT_INDEX => {
+                self.index = Some(attr_u32(data)?);
+            }
+            ETHTOOL_A_BITSET_BIT_NAME => {
+                self.name = Some(attr_str_arena(self.arena, data)?);
+            }
+            ETHTOOL_A_BITSET_BIT_VALUE => {
+                // Flag type: presence means the bit is set, no payload needed.
+                self.value = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+// --- Writing ---
+
+/// Write a verbose-form bitset (with NOMASK) into `buf` as a nested attribute.
+///
+/// Uses NOMASK mode: the names listed with value=true are the complete desired
+/// state. The kernel resolves names to bit indices internally.
+///
+/// `nla_type` is the outer attribute (e.g. ETHTOOL_A_FEC_MODES).
+/// `names` is the list of kernel bitset name strings to set.
+pub(crate) fn write_bitset_verbose_nomask(buf: &mut Vec<u8>, nla_type: u16, names: &[&str]) {
+    use crate::protocol::netlink::*;
+
+    let bitset_start = begin_nested(buf, nla_type);
+
+    // ETHTOOL_A_BITSET_NOMASK — flag attribute, presence means nomask mode
+    write_attr(buf, ETHTOOL_A_BITSET_NOMASK, &[]);
+
+    let bits_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS);
+    for name in names {
+        let bit_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS_BIT);
+        write_attr_str(buf, ETHTOOL_A_BITSET_BIT_NAME, name);
+        write_attr(buf, ETHTOOL_A_BITSET_BIT_VALUE, &[]);
+        let len = buf.len();
+        finish_nested(buf, bit_start, len);
+    }
+    let len = buf.len();
+    finish_nested(buf, bits_start, len);
+
+    let len = buf.len();
+    finish_nested(buf, bitset_start, len);
+}

@@ -146,6 +146,33 @@ pub fn attr_str_arena<'a>(arena: &'a bumpalo::Bump, data: &[u8]) -> Result<&'a s
     Ok(arena.alloc_str(s))
 }
 
+/// Parse an IP address from attribute data, using the address family to
+/// determine whether it's IPv4 (4 bytes) or IPv6 (16 bytes).
+pub fn attr_ip(family: u8, data: &[u8]) -> Result<std::net::IpAddr, ParseError> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    match family {
+        2 => {
+            // AF_INET
+            if data.len() < 4 {
+                return Err(ParseError::TruncatedMessage);
+            }
+            Ok(IpAddr::V4(Ipv4Addr::new(
+                data[0], data[1], data[2], data[3],
+            )))
+        }
+        10 => {
+            // AF_INET6
+            if data.len() < 16 {
+                return Err(ParseError::TruncatedMessage);
+            }
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&data[..16]);
+            Ok(IpAddr::V6(Ipv6Addr::from(bytes)))
+        }
+        _ => Err(ParseError::TruncatedMessage),
+    }
+}
+
 /// Read a MAC address (6 bytes) from attribute data.
 pub fn attr_mac(data: &[u8]) -> Result<[u8; 6], ParseError> {
     if data.len() < 6 {
