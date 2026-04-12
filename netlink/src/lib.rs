@@ -329,27 +329,26 @@ impl SwitchManager {
         Ok(parse_bridge_vlan_get(arena, response)?)
     }
 
-    /// Add a VLAN to a bridge port.
+    /// Add one or more VLANs to a bridge port in a single kernel message.
     ///
-    /// `flags` is a combination of `BridgeVlanEntry::PVID` and/or
+    /// Each entry's `flags` is a combination of `BridgeVlanEntry::PVID` and/or
     /// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN.
-    pub fn add_bridge_vlan(
+    pub fn add_bridge_vlans(
         &mut self,
         index: u32,
-        vid: u16,
-        flags: u16,
+        vlans: &[BridgeVlanEntry],
     ) -> Result<(), TransportError> {
         let seq = self.route_socket.next_seq();
         self.route_socket.send_buf.clear();
-        build_vlan_add_request(&mut self.route_socket.send_buf, seq, index, vid, flags);
+        build_vlan_add_request(&mut self.route_socket.send_buf, seq, index, vlans);
         self.route_exec_ack()
     }
 
-    /// Remove a VLAN from a bridge port.
-    pub fn del_bridge_vlan(&mut self, index: u32, vid: u16) -> Result<(), TransportError> {
+    /// Remove one or more VLANs from a bridge port in a single kernel message.
+    pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
         let seq = self.route_socket.next_seq();
         self.route_socket.send_buf.clear();
-        build_vlan_del_request(&mut self.route_socket.send_buf, seq, index, vid);
+        build_vlan_del_request(&mut self.route_socket.send_buf, seq, index, vids);
         self.route_exec_ack()
     }
 

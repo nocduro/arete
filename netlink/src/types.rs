@@ -77,6 +77,27 @@ impl BridgeVlanEntry {
     pub const PVID: u16 = 1 << 1;
     pub const UNTAGGED: u16 = 1 << 2;
 
+    /// Access-port VLAN: untagged on both ingress (PVID) and egress (UNTAGGED).
+    pub fn access(vid: u16) -> Self {
+        Self {
+            vid,
+            flags: Self::PVID | Self::UNTAGGED,
+        }
+    }
+
+    /// Trunk native VLAN: carried untagged, same flags as an access VLAN.
+    pub fn trunk_untagged(vid: u16) -> Self {
+        Self {
+            vid,
+            flags: Self::PVID | Self::UNTAGGED,
+        }
+    }
+
+    /// Trunk tagged VLAN: carried with 802.1Q tag, no PVID/UNTAGGED flags.
+    pub fn trunk_tagged(vid: u16) -> Self {
+        Self { vid, flags: 0 }
+    }
+
     pub fn is_pvid(self) -> bool {
         self.flags & Self::PVID != 0
     }

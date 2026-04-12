@@ -299,16 +299,15 @@ fn write_vlan_info(buf: &mut Vec<u8>, vid: u16, flags: u16) {
     write_attr(buf, IFLA_BRIDGE_VLAN_INFO, &data);
 }
 
-/// Build an RTM_SETLINK request to add a VLAN to a bridge port.
+/// Build an RTM_SETLINK request to add one or more VLANs to a bridge port.
 ///
-/// `flags` should be a combination of `BridgeVlanEntry::PVID` and/or
-/// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN.
+/// Each entry's `flags` should be a combination of `BridgeVlanEntry::PVID`
+/// and/or `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN.
 pub fn build_vlan_add_request(
     buf: &mut Vec<u8>,
     seq: u32,
     index: u32,
-    vid: u16,
-    flags: u16,
+    vlans: &[BridgeVlanEntry],
 ) -> usize {
     let start = buf.len();
     let header_offset = write_header(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
@@ -324,7 +323,9 @@ pub fn build_vlan_add_request(
     ifinfo.write_to(buf);
 
     let af_spec = begin_nested(buf, IFLA_AF_SPEC);
-    write_vlan_info(buf, vid, flags | BRIDGE_VLAN_INFO_MASTER);
+    for vlan in vlans {
+        write_vlan_info(buf, vlan.vid, vlan.flags | BRIDGE_VLAN_INFO_MASTER);
+    }
     let len = buf.len();
     finish_nested(buf, af_spec, len);
 
@@ -332,8 +333,8 @@ pub fn build_vlan_add_request(
     buf.len() - start
 }
 
-/// Build an RTM_SETLINK request to remove a VLAN from a bridge port.
-pub fn build_vlan_del_request(buf: &mut Vec<u8>, seq: u32, index: u32, vid: u16) -> usize {
+/// Build an RTM_DELLINK request to remove one or more VLANs from a bridge port.
+pub fn build_vlan_del_request(buf: &mut Vec<u8>, seq: u32, index: u32, vids: &[u16]) -> usize {
     let start = buf.len();
     let header_offset = write_header(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
 
@@ -348,7 +349,9 @@ pub fn build_vlan_del_request(buf: &mut Vec<u8>, seq: u32, index: u32, vid: u16)
     ifinfo.write_to(buf);
 
     let af_spec = begin_nested(buf, IFLA_AF_SPEC);
-    write_vlan_info(buf, vid, BRIDGE_VLAN_INFO_MASTER);
+    for &vid in vids {
+        write_vlan_info(buf, vid, BRIDGE_VLAN_INFO_MASTER);
+    }
     let len = buf.len();
     finish_nested(buf, af_spec, len);
 

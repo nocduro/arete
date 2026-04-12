@@ -581,10 +581,14 @@ impl SetLink {
     }
 
     /// Set the controller/master index (add port to bridge/bond).
-    /// Use index 0 to remove from any controller.
     pub fn controller(mut self, master_index: u32) -> Self {
         self.controller = Some(master_index);
         self
+    }
+
+    /// Remove from any controller (bridge/bond).
+    pub fn nomaster(self) -> Self {
+        self.controller(0)
     }
 
     /// Serialize the RTM_SETLINK message into `buf`. Returns the message length.

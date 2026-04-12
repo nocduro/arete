@@ -304,7 +304,7 @@ fn parse_bridge_vlan_get_no_vlans_returns_none() {
 #[test]
 fn build_vlan_add_tagged() {
     let mut buf = Vec::new();
-    let len = build_vlan_add_request(&mut buf, 1, 5, 100, 0);
+    let len = build_vlan_add_request(&mut buf, 1, 5, &[BridgeVlanEntry { vid: 100, flags: 0 }]);
 
     assert_eq!(buf.len(), len);
 
@@ -322,7 +322,7 @@ fn build_vlan_add_tagged() {
 fn build_vlan_add_pvid_untagged() {
     let mut buf = Vec::new();
     let flags = BridgeVlanEntry::PVID | BridgeVlanEntry::UNTAGGED;
-    let len = build_vlan_add_request(&mut buf, 2, 10, 50, flags);
+    let len = build_vlan_add_request(&mut buf, 2, 10, &[BridgeVlanEntry { vid: 50, flags }]);
 
     assert_eq!(buf.len(), len);
 
@@ -337,7 +337,7 @@ fn build_vlan_add_pvid_untagged() {
 #[test]
 fn build_vlan_del_request_valid() {
     let mut buf = Vec::new();
-    let len = build_vlan_del_request(&mut buf, 3, 7, 200);
+    let len = build_vlan_del_request(&mut buf, 3, 7, &[200]);
 
     assert_eq!(buf.len(), len);
 
