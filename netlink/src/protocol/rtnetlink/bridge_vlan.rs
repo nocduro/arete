@@ -16,7 +16,7 @@ use bumpalo::collections::Vec as BVec;
 use crate::error::ParseError;
 use crate::protocol::netlink::*;
 use crate::protocol::rtnetlink::link::{
-    IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_GETLINK, RTM_NEWLINK,
+    IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_DELLINK, RTM_GETLINK, RTM_NEWLINK, RTM_SETLINK,
 };
 use crate::sys::AF_BRIDGE;
 use crate::types::BridgeVlanEntry;
@@ -284,4 +284,74 @@ pub fn parse_bridge_vlan_dump<'a>(
         entries,
         index_to_pos: table,
     })
+}
+
+// --- Write support: add/remove VLANs on bridge ports ---
+
+/// Flags for BRIDGE_VLAN_INFO used in write requests.
+const BRIDGE_VLAN_INFO_MASTER: u16 = 1 << 0;
+
+/// Write a single IFLA_BRIDGE_VLAN_INFO entry into the buffer.
+fn write_vlan_info(buf: &mut Vec<u8>, vid: u16, flags: u16) {
+    let mut data = [0u8; 4];
+    data[0..2].copy_from_slice(&flags.to_ne_bytes());
+    data[2..4].copy_from_slice(&vid.to_ne_bytes());
+    write_attr(buf, IFLA_BRIDGE_VLAN_INFO, &data);
+}
+
+/// Build an RTM_SETLINK request to add a VLAN to a bridge port.
+///
+/// `flags` should be a combination of `BridgeVlanEntry::PVID` and/or
+/// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN.
+pub fn build_vlan_add_request(
+    buf: &mut Vec<u8>,
+    seq: u32,
+    index: u32,
+    vid: u16,
+    flags: u16,
+) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+
+    let ifinfo = IfInfoMsg {
+        family: AF_BRIDGE,
+        _pad: 0,
+        r#type: 0,
+        index: index as i32,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(buf);
+
+    let af_spec = begin_nested(buf, IFLA_AF_SPEC);
+    write_vlan_info(buf, vid, flags | BRIDGE_VLAN_INFO_MASTER);
+    let len = buf.len();
+    finish_nested(buf, af_spec, len);
+
+    patch_length(buf, header_offset);
+    buf.len() - start
+}
+
+/// Build an RTM_SETLINK request to remove a VLAN from a bridge port.
+pub fn build_vlan_del_request(buf: &mut Vec<u8>, seq: u32, index: u32, vid: u16) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+
+    let ifinfo = IfInfoMsg {
+        family: AF_BRIDGE,
+        _pad: 0,
+        r#type: 0,
+        index: index as i32,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(buf);
+
+    let af_spec = begin_nested(buf, IFLA_AF_SPEC);
+    write_vlan_info(buf, vid, BRIDGE_VLAN_INFO_MASTER);
+    let len = buf.len();
+    finish_nested(buf, af_spec, len);
+
+    patch_length(buf, header_offset);
+    buf.len() - start
 }

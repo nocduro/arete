@@ -621,7 +621,7 @@ impl SetLink {
     }
 }
 
-const RTM_SETLINK: u16 = 19;
+pub const RTM_SETLINK: u16 = 19;
 
 /// Build an RTM_DELLINK request to delete an interface by index.
 /// Returns the message length.

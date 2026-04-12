@@ -298,3 +298,54 @@ fn parse_bridge_vlan_get_no_vlans_returns_none() {
     let result = parse_bridge_vlan_get(&arena, &buf).unwrap();
     assert!(result.is_none());
 }
+
+// ---- Write request tests ----
+
+#[test]
+fn build_vlan_add_tagged() {
+    let mut buf = Vec::new();
+    let len = build_vlan_add_request(&mut buf, 1, 5, 100, 0);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_SETLINK);
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+    assert!(hdr.flags & NLM_F_ACK != 0);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.family, 7); // AF_BRIDGE
+    assert_eq!(ifinfo.index, 5);
+}
+
+#[test]
+fn build_vlan_add_pvid_untagged() {
+    let mut buf = Vec::new();
+    let flags = BridgeVlanEntry::PVID | BridgeVlanEntry::UNTAGGED;
+    let len = build_vlan_add_request(&mut buf, 2, 10, 50, flags);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_SETLINK);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.family, 7);
+    assert_eq!(ifinfo.index, 10);
+}
+
+#[test]
+fn build_vlan_del_request_valid() {
+    let mut buf = Vec::new();
+    let len = build_vlan_del_request(&mut buf, 3, 7, 200);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_DELLINK);
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.family, 7); // AF_BRIDGE
+    assert_eq!(ifinfo.index, 7);
+}

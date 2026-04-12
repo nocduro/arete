@@ -29,8 +29,8 @@ use crate::protocol::rtnetlink::address::{
 };
 use crate::protocol::rtnetlink::bridge_vlan::{
     BridgeVlanDump, BridgeVlanDumpEntry, build_bridge_vlan_dump_request,
-    build_bridge_vlan_get_by_name_request, build_bridge_vlan_get_request, parse_bridge_vlan_dump,
-    parse_bridge_vlan_get,
+    build_bridge_vlan_get_by_name_request, build_bridge_vlan_get_request, build_vlan_add_request,
+    build_vlan_del_request, parse_bridge_vlan_dump, parse_bridge_vlan_get,
 };
 use crate::protocol::rtnetlink::link::{
     LinkDump, LinkInfo, SetLink, build_link_delete_request, build_link_dump_request,
@@ -308,6 +308,30 @@ impl SwitchManager {
         build_bridge_vlan_get_by_name_request(&mut self.route_socket.send_buf, seq, name);
         let response = self.route_socket.execute()?;
         Ok(parse_bridge_vlan_get(arena, response)?)
+    }
+
+    /// Add a VLAN to a bridge port.
+    ///
+    /// `flags` is a combination of `BridgeVlanEntry::PVID` and/or
+    /// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN.
+    pub fn add_bridge_vlan(
+        &mut self,
+        index: u32,
+        vid: u16,
+        flags: u16,
+    ) -> Result<(), TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_vlan_add_request(&mut self.route_socket.send_buf, seq, index, vid, flags);
+        self.route_exec_ack()
+    }
+
+    /// Remove a VLAN from a bridge port.
+    pub fn del_bridge_vlan(&mut self, index: u32, vid: u16) -> Result<(), TransportError> {
+        let seq = self.route_socket.next_seq();
+        self.route_socket.send_buf.clear();
+        build_vlan_del_request(&mut self.route_socket.send_buf, seq, index, vid);
+        self.route_exec_ack()
     }
 
     /// Dump FEC settings for all interfaces.
