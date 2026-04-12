@@ -34,14 +34,31 @@ pub const ETHTOOL_A_HEADER_FLAGS: u16 = 3;
 
 // --- Output type ---
 
+/// Result of a full ethtool linkmodes dump, with O(1) index lookup.
+pub struct EthtoolLinkModeDump<'a> {
+    pub modes: BVec<'a, EthtoolLinkMode<'a>>,
+    /// Maps ifindex -> position in `modes`. u16::MAX means absent.
+    index_to_pos: &'a [u16],
+}
+
+impl<'a> EthtoolLinkModeDump<'a> {
+    pub fn by_index(&self, index: u32) -> Option<&EthtoolLinkMode<'a>> {
+        let pos = *self.index_to_pos.get(index as usize)?;
+        if pos == u16::MAX {
+            return None;
+        }
+        self.modes.get(pos as usize)
+    }
+}
+
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct EthtoolLinkMode<'a> {
-    pub dev_name: Option<&'a str>,
-    pub dev_index: Option<u32>,
-    pub speed: Option<u32>,
-    pub duplex: Option<Duplex>,
-    pub autoneg: Option<bool>,
+    pub dev_name: &'a str,
+    pub dev_index: u32,
+    pub speed: u32,
+    pub duplex: Duplex,
+    pub autoneg: bool,
     pub lanes: Option<u32>,
 }
 
@@ -58,15 +75,22 @@ struct EthtoolLinkModeBuilder<'a> {
 }
 
 impl<'a> EthtoolLinkModeBuilder<'a> {
-    fn finish(self) -> EthtoolLinkMode<'a> {
-        EthtoolLinkMode {
-            dev_name: self.dev_name,
-            dev_index: self.dev_index,
-            speed: self.speed,
-            duplex: self.duplex.map(Duplex::from),
-            autoneg: self.autoneg.map(|v| v != 0),
+    fn finish(self) -> Result<EthtoolLinkMode<'a>, ParseError> {
+        Ok(EthtoolLinkMode {
+            dev_name: self
+                .dev_name
+                .ok_or(ParseError::MissingAttribute("dev_name"))?,
+            dev_index: self
+                .dev_index
+                .ok_or(ParseError::MissingAttribute("dev_index"))?,
+            speed: self.speed.ok_or(ParseError::MissingAttribute("speed"))?,
+            duplex: Duplex::from(self.duplex.ok_or(ParseError::MissingAttribute("duplex"))?),
+            autoneg: self
+                .autoneg
+                .ok_or(ParseError::MissingAttribute("autoneg"))?
+                != 0,
             lanes: self.lanes,
-        }
+        })
     }
 }
 
@@ -248,7 +272,7 @@ pub fn parse_linkmodes_get<'a>(
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];
         let mut visitor = LinkModeVisitor::new(arena);
         walk_attributes(attr_data, &mut visitor)?;
-        result = Some(visitor.builder.finish());
+        result = Some(visitor.builder.finish()?);
         Ok(())
     }) {
         Ok(()) => Ok(result),
@@ -262,8 +286,9 @@ pub fn parse_linkmodes_get<'a>(
 pub fn parse_linkmodes_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<BVec<'a, EthtoolLinkMode<'a>>, ParseError> {
-    let mut results = BVec::new_in(arena);
+) -> Result<EthtoolLinkModeDump<'a>, ParseError> {
+    let mut modes = BVec::new_in(arena);
+    let mut max_index: u32 = 0;
 
     for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
@@ -273,9 +298,24 @@ pub fn parse_linkmodes_dump<'a>(
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];
         let mut visitor = LinkModeVisitor::new(arena);
         walk_attributes(attr_data, &mut visitor)?;
-        results.push(visitor.builder.finish());
+        let mode = visitor.builder.finish()?;
+        max_index = max_index.max(mode.dev_index);
+        modes.push(mode);
         Ok(())
     })?;
 
-    Ok(results)
+    // Build index lookup table
+    let table_size = max_index as usize + 1;
+    let table = arena.alloc_slice_fill_copy(table_size, u16::MAX);
+    for (pos, mode) in modes.iter().enumerate() {
+        let idx = mode.dev_index as usize;
+        if idx < table_size {
+            table[idx] = pos as u16;
+        }
+    }
+
+    Ok(EthtoolLinkModeDump {
+        modes,
+        index_to_pos: table,
+    })
 }

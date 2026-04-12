@@ -20,8 +20,9 @@ use crate::protocol::ethtool::fec::{
     parse_fec_set_response,
 };
 use crate::protocol::ethtool::link_mode::{
-    EthtoolLinkMode, build_linkmodes_dump_request, build_linkmodes_get_by_name_request,
-    build_linkmodes_get_request, parse_linkmodes_dump, parse_linkmodes_get,
+    EthtoolLinkMode, EthtoolLinkModeDump, build_linkmodes_dump_request,
+    build_linkmodes_get_by_name_request, build_linkmodes_get_request, parse_linkmodes_dump,
+    parse_linkmodes_get,
 };
 use crate::protocol::genetlink::{build_resolve_family_request, parse_family_id};
 use crate::protocol::rtnetlink::address::{
@@ -33,7 +34,7 @@ use crate::protocol::rtnetlink::bridge_vlan::{
     build_vlan_del_request, parse_bridge_vlan_dump, parse_bridge_vlan_get,
 };
 use crate::protocol::rtnetlink::link::{
-    LinkDump, LinkInfo, SetLink, build_link_delete_request, build_link_dump_request,
+    IFF_UP, LinkDump, LinkInfo, SetLink, build_link_delete_request, build_link_dump_request,
     build_link_get_by_name_request, build_link_get_request, parse_link_ack, parse_link_dump,
     parse_link_get,
 };
@@ -67,20 +68,37 @@ pub struct FullInterface<'a> {
     pub duplex: Option<Duplex>,
     pub autoneg: Option<bool>,
     pub lanes: Option<u32>,
+
+    // From bridge VLAN dump
+    pub vlans: &'a [BridgeVlanEntry],
 }
 
-/// Merge rtnetlink link dump with ethtool link mode data.
-/// Matching is done by interface name (ethtool responses include dev_name).
+impl<'a> FullInterface<'a> {
+    pub fn is_admin_up(&self) -> bool {
+        self.flags & IFF_UP != 0
+    }
+}
+
+/// Merge rtnetlink link dump with ethtool link mode and bridge VLAN data.
+/// All lookups are O(1) by interface index.
 pub fn merge_link_ethtool<'a>(
     arena: &'a Bump,
     links: &LinkDump<'a>,
-    ethtool: &[EthtoolLinkMode<'a>],
+    ethtool: &EthtoolLinkModeDump<'a>,
+    bridge_vlans: &BridgeVlanDump<'a>,
 ) -> BVec<'a, FullInterface<'a>> {
     let mut result = BVec::with_capacity_in(links.interfaces.len(), arena);
 
     for link in links.interfaces.iter() {
-        // Find matching ethtool data by name
-        let eth = ethtool.iter().find(|e| e.dev_name == Some(link.name));
+        let eth = ethtool.by_index(link.index);
+
+        let vlans = bridge_vlans
+            .by_index(link.index)
+            .map(|entry| {
+                let slice = entry.vlans.as_slice();
+                arena.alloc_slice_copy(slice) as &[BridgeVlanEntry]
+            })
+            .unwrap_or(&[]);
 
         result.push(FullInterface {
             name: link.name,
@@ -93,10 +111,11 @@ pub fn merge_link_ethtool<'a>(
             master_index: link.master_index,
             link_kind: link.link_kind,
             link_data: link.link_data,
-            speed: eth.and_then(|e| e.speed),
-            duplex: eth.and_then(|e| e.duplex),
-            autoneg: eth.and_then(|e| e.autoneg),
+            speed: eth.map(|e| e.speed),
+            duplex: eth.map(|e| e.duplex),
+            autoneg: eth.map(|e| e.autoneg),
             lanes: eth.and_then(|e| e.lanes),
+            vlans,
         });
     }
 
@@ -224,7 +243,7 @@ impl SwitchManager {
     pub fn dump_ethtool_linkmodes<'a>(
         &mut self,
         arena: &'a Bump,
-    ) -> Result<BVec<'a, EthtoolLinkMode<'a>>, TransportError> {
+    ) -> Result<EthtoolLinkModeDump<'a>, TransportError> {
         let seq = self.genl_socket.next_seq();
         self.genl_socket.send_buf.clear();
         build_linkmodes_dump_request(&mut self.genl_socket.send_buf, seq, self.ethtool_family_id);
@@ -466,13 +485,14 @@ impl SwitchManager {
         Ok(parse_route_dump(arena, response)?)
     }
 
-    /// Full interface dump: rtnetlink + ethtool merged.
+    /// Full interface dump: rtnetlink + ethtool + bridge VLANs merged.
     pub fn dump_interfaces<'a>(
         &mut self,
         arena: &'a Bump,
     ) -> Result<BVec<'a, FullInterface<'a>>, TransportError> {
         let links = self.dump_links(arena)?;
         let ethtool = self.dump_ethtool_linkmodes(arena)?;
-        Ok(merge_link_ethtool(arena, &links, &ethtool))
+        let bridge_vlans = self.dump_bridge_vlans(arena)?;
+        Ok(merge_link_ethtool(arena, &links, &ethtool, &bridge_vlans))
     }
 }

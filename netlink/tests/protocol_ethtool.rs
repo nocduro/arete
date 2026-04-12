@@ -129,12 +129,12 @@ fn parse_linkmodes_dump_single() {
     let arena = bumpalo::Bump::new();
     let results = parse_linkmodes_dump(&arena, &buf).unwrap();
 
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].dev_name, Some("eth0"));
-    assert_eq!(results[0].dev_index, Some(2));
-    assert_eq!(results[0].speed, Some(1000));
-    assert_eq!(results[0].duplex, Some(Duplex::Full));
-    assert_eq!(results[0].autoneg, Some(true));
+    assert_eq!(results.modes.len(), 1);
+    assert_eq!(results.modes[0].dev_name, "eth0");
+    assert_eq!(results.modes[0].dev_index, 2);
+    assert_eq!(results.modes[0].speed, 1000);
+    assert_eq!(results.modes[0].duplex, Duplex::Full);
+    assert_eq!(results.modes[0].autoneg, true);
 }
 
 #[test]
@@ -161,12 +161,12 @@ fn parse_linkmodes_dump_multiple() {
     let arena = bumpalo::Bump::new();
     let results = parse_linkmodes_dump(&arena, &buf).unwrap();
 
-    assert_eq!(results.len(), 2);
-    assert_eq!(results[0].dev_name, Some("eth0"));
-    assert_eq!(results[0].speed, Some(1000));
-    assert_eq!(results[1].dev_name, Some("swp1"));
-    assert_eq!(results[1].speed, Some(25000));
-    assert_eq!(results[1].autoneg, Some(false));
+    assert_eq!(results.modes.len(), 2);
+    assert_eq!(results.modes[0].dev_name, "eth0");
+    assert_eq!(results.modes[0].speed, 1000);
+    assert_eq!(results.modes[1].dev_name, "swp1");
+    assert_eq!(results.modes[1].speed, 25000);
+    assert_eq!(results.modes[1].autoneg, false);
 }
 
 // ---- Parse single-interface get tests ----
@@ -179,11 +179,11 @@ fn parse_linkmodes_get_single() {
     let result = parse_linkmodes_get(&arena, &buf).unwrap();
 
     let mode = result.expect("expected Some(EthtoolLinkMode)");
-    assert_eq!(mode.dev_name, Some("swp1"));
-    assert_eq!(mode.dev_index, Some(5));
-    assert_eq!(mode.speed, Some(10000));
-    assert_eq!(mode.duplex, Some(Duplex::Full));
-    assert_eq!(mode.autoneg, Some(false));
+    assert_eq!(mode.dev_name, "swp1");
+    assert_eq!(mode.dev_index, 5);
+    assert_eq!(mode.speed, 10000);
+    assert_eq!(mode.duplex, Duplex::Full);
+    assert_eq!(mode.autoneg, false);
 }
 
 #[test]

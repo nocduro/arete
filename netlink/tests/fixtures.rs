@@ -136,14 +136,15 @@ fn ethtool_linkmodes_eth0() {
     let modes = parse_linkmodes_dump(&arena, &data).unwrap();
 
     let eth0 = modes
+        .modes
         .iter()
-        .find(|m| m.dev_name == Some("eth0"))
+        .find(|m| m.dev_name == "eth0")
         .expect("eth0 not found in ethtool linkmodes dump");
 
-    assert_eq!(eth0.dev_index, Some(2));
-    assert_eq!(eth0.speed, Some(1000)); // 1000Mb/s
-    assert_eq!(eth0.duplex, Some(Duplex::Full));
-    assert_eq!(eth0.autoneg, Some(true));
+    assert_eq!(eth0.dev_index, 2);
+    assert_eq!(eth0.speed, 1000); // 1000Mb/s
+    assert_eq!(eth0.duplex, Duplex::Full);
+    assert_eq!(eth0.autoneg, true);
 }
 
 #[test]
@@ -154,14 +155,11 @@ fn ethtool_linkmodes_all_entries_have_identity() {
     let arena = Bump::new();
     let modes = parse_linkmodes_dump(&arena, &data).unwrap();
 
-    for mode in modes.iter() {
+    for mode in modes.modes.iter() {
         assert!(
-            mode.dev_name.is_some() || mode.dev_index.is_some(),
-            "ethtool entry has neither dev_name nor dev_index"
+            !mode.dev_name.is_empty(),
+            "ethtool entry has empty dev_name"
         );
-        if let Some(name) = mode.dev_name {
-            assert!(!name.is_empty(), "ethtool entry has empty dev_name");
-        }
     }
 }
 
@@ -265,11 +263,11 @@ fn ethtool_single_eth0_by_index() {
         .unwrap()
         .expect("expected ethtool data for eth0");
 
-    assert_eq!(mode.dev_name, Some("eth0"));
-    assert_eq!(mode.dev_index, Some(2));
-    assert_eq!(mode.speed, Some(1000));
-    assert_eq!(mode.duplex, Some(Duplex::Full));
-    assert_eq!(mode.autoneg, Some(true));
+    assert_eq!(mode.dev_name, "eth0");
+    assert_eq!(mode.dev_index, 2);
+    assert_eq!(mode.speed, 1000);
+    assert_eq!(mode.duplex, Duplex::Full);
+    assert_eq!(mode.autoneg, true);
 }
 
 #[test]
@@ -282,11 +280,11 @@ fn ethtool_single_eth0_by_name() {
         .unwrap()
         .expect("expected ethtool data for eth0 by name");
 
-    assert_eq!(mode.dev_name, Some("eth0"));
-    assert_eq!(mode.dev_index, Some(2));
-    assert_eq!(mode.speed, Some(1000));
-    assert_eq!(mode.duplex, Some(Duplex::Full));
-    assert_eq!(mode.autoneg, Some(true));
+    assert_eq!(mode.dev_name, "eth0");
+    assert_eq!(mode.dev_index, 2);
+    assert_eq!(mode.speed, 1000);
+    assert_eq!(mode.duplex, Duplex::Full);
+    assert_eq!(mode.autoneg, true);
 }
 
 // ---- Bridge VLAN get ----

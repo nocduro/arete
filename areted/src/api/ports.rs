@@ -1,156 +1,77 @@
-#![allow(unused)]
+//! Netlink interface using our custom netlink crate.
+//!
+//! Replaces rtnetlink + ethtool crates with arena-allocated, zero-copy parsing.
+//! The `SwitchManager` holds persistent sockets and reuses buffers across calls.
 
-use std::collections::HashMap;
+use std::io;
 
-use ethtool::{EthtoolAttr, EthtoolHandle, EthtoolMessage};
-use futures_util::TryStreamExt;
-use rtnetlink::{
-    Handle,
-    packet_route::{
-        AddressFamily,
-        link::{InfoKind, LinkExtentMask, LinkMessage},
-    },
-};
-use snafu::prelude::*;
+use netlink::types::BridgeVlanEntry;
+use netlink::{Bump, SwitchManager};
 
-use crate::{
-    api::{EthToolMessageExt, LinkMessageExt, interfaces},
-    config::dataplane::{
-        BreakoutMode, ControllerId, KernelPortState, PortFec, PortMode, PortSpeed,
-    },
-};
+use crate::config::dataplane::{ControllerId, KernelPortState, PortMode, PortSpeed};
 
-#[derive(Debug, Snafu)]
-pub enum PortError {
-    #[snafu(display("Failed to read netlink ports from kernel"))]
-    ReadNetlink { source: rtnetlink::Error },
+/// Read all kernel port state using our netlink crate.
+///
+/// One arena allocation per call. All parsed data (strings, vecs, lookup tables)
+/// lives in the arena and is freed in one shot when this function returns.
+pub fn read_kernel(manager: &mut SwitchManager) -> io::Result<Vec<KernelPortState>> {
+    let arena = Bump::new();
 
-    #[snafu(display("Failed to read ethtool ports from kernel"))]
-    ReadEthtool { source: ethtool::EthtoolError },
+    let interfaces = manager.dump_interfaces(&arena).unwrap();
 
-    #[snafu(display("Port `{name}` not found"))]
-    InterfaceNotFound { name: String },
-}
-
-struct ReadState {
-    bridges: Vec<u32>,
-    bonds: Vec<u32>,
-}
-
-impl ReadState {
-    fn new(messages: &[LinkMessage]) -> Self {
-        let mut out = ReadState {
-            bridges: Vec::new(),
-            bonds: Vec::new(),
-        };
-
-        for msg in messages {
-            match msg.info_kind() {
-                Some(InfoKind::Bond) => out.bonds.push(msg.header.index),
-                Some(InfoKind::Bridge) => out.bridges.push(msg.header.index),
-                _ => continue,
-            }
-        }
-        out
-    }
-
-    /// Search our state for an `id` match, then wrap in ControllerId
-    fn controller(&self, id: u32) -> Option<ControllerId> {
-        if self.bridges.contains(&id) {
-            return Some(ControllerId::Bridge(id));
-        }
-        if self.bonds.contains(&id) {
-            return Some(ControllerId::Bond(id));
-        }
-        None
-    }
-}
-
-pub async fn read_kernel(
-    netlink_handle: &Handle,
-    mut ethtool: EthtoolHandle,
-) -> Result<Vec<KernelPortState>, PortError> {
-    let interfaces: Vec<LinkMessage> = netlink_handle
-        .link()
-        .get()
-        .execute()
-        .try_collect()
-        .await
-        .context(ReadNetlinkSnafu)?;
-
-    let state = ReadState::new(&interfaces);
-
-    let ethtool_data: Vec<EthtoolMessage> = ethtool
-        .link_mode()
-        .get(None)
-        .execute()
-        .await
-        .map_ok(|msg| msg.payload)
-        .try_collect()
-        .await
-        .context(ReadEthtoolSnafu)?;
-
-    let ethtool_by_name: HashMap<&str, &EthtoolMessage> = ethtool_data
+    let results: Vec<KernelPortState> = interfaces
         .iter()
-        .filter_map(|msg| Some((msg.if_name()?, msg)))
-        .collect();
+        .filter_map(|iface| {
+            let admin_up = iface.is_admin_up();
+            let speed = match iface.autoneg {
+                Some(true) => Some(PortSpeed::Auto),
+                _ => iface.speed.and_then(PortSpeed::from_kernel),
+            };
 
-    // Query bridge VLAN info (requires separate call with bridge filter mask)
-    let bridge_vlans: Vec<LinkMessage> = netlink_handle
-        .link()
-        .get()
-        .set_filter_mask(AddressFamily::Bridge, vec![LinkExtentMask::Brvlan])
-        .execute()
-        .try_collect()
-        .await
-        .context(ReadNetlinkSnafu)?;
+            let controller = match iface.link_kind {
+                Some("bridge") => iface.master_index.map(|i| ControllerId::Bridge(i)),
+                Some("bond") => iface.master_index.map(|i| ControllerId::Bond(i)),
+                _ => None,
+            };
 
-    let vlan_by_index: HashMap<u32, &LinkMessage> = bridge_vlans
-        .iter()
-        .map(|msg| (msg.header.index, msg))
-        .collect();
+            let mode = build_port_mode(iface.vlans);
 
-    Ok(interfaces
-        .iter()
-        .filter_map(|msg| {
-            let vlan_msg = vlan_by_index.get(&msg.header.index).copied();
-            build_kernel_port_state(msg, &state, &ethtool_by_name, vlan_msg)
+            Some(KernelPortState {
+                name: iface.name.to_string(),
+                admin_up,
+                mtu: iface.mtu,
+                speed,
+                fec: None, // TODO: add ethtool FEC parsing to netlink crate
+                mode,
+                controller,
+                breakout: None, // TODO: implement breakout later
+            })
         })
-        .collect())
+        .collect();
+
+    Ok(results)
 }
 
-fn build_kernel_port_state(
-    msg: &LinkMessage,
-    state: &ReadState,
-    ethtool_map: &HashMap<&str, &EthtoolMessage>,
-    vlan_msg: Option<&LinkMessage>,
-) -> Option<KernelPortState> {
-    let name = msg.if_name()?.to_string();
-    let ethtool = ethtool_map.get(name.as_str())?;
-    let admin_up = msg.is_up();
-    let mtu = msg.mtu()?;
-    let speed = if ethtool.autoneg() {
-        Some(PortSpeed::Auto)
-    } else {
-        ethtool.speed()
-    };
-    let fec = if ethtool.fec_auto() {
-        Some(PortFec::Auto)
-    } else {
-        ethtool.fec_mode()
-    };
-    let mode = vlan_msg.and_then(|m| m.port_mode());
-    let controller = msg.controller_id().and_then(|id| state.controller(id));
-    let breakout: Option<BreakoutMode> = None; // TODO: implement breakout later
+/// Derive PortMode from bridge VLAN entries for an interface.
+fn build_port_mode(vlans: &[BridgeVlanEntry]) -> Option<PortMode> {
+    if vlans.is_empty() {
+        return None;
+    }
 
-    Some(KernelPortState {
-        name,
-        admin_up,
-        mtu,
-        speed,
-        fec,
-        mode,
-        controller,
-        breakout,
-    })
+    let pvid = vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
+
+    let tagged: Vec<u16> = vlans
+        .iter()
+        .filter(|v| !v.is_untagged())
+        .map(|v| v.vid)
+        .collect();
+
+    if tagged.is_empty() {
+        Some(PortMode::Access { vlan: pvid? })
+    } else {
+        Some(PortMode::Trunk {
+            allowed_vlans: tagged,
+            native_vlan: pvid,
+        })
+    }
 }
