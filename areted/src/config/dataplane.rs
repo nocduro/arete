@@ -10,8 +10,11 @@
 
 #![allow(unused)]
 
-use crate::api::{bridge, htmx_ports, interfaces, routes};
+use std::fmt::Display;
 
+use crate::api::{bridge, htmx_ports, ports};
+
+use netlink::{Bump, SwitchManager};
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
@@ -25,9 +28,24 @@ pub struct DataplaneConfig {
 }
 
 impl DataplaneConfig {
-    pub async fn apply_all(&self, handle: &rtnetlink::Handle) -> Result<(), DataplaneError> {
-        let current_bridges = bridge::read_kernel(handle).await?;
-        bridge::reconcile(handle, &self.bridge, &current_bridges).await?;
+    pub async fn apply_all(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+        let current_bridges = bridge::read_kernel(manager)?;
+        bridge::reconcile(manager, &self.bridge, &current_bridges)?;
+
+        // get the bridge id so we can set unconfigured ports to the
+        // default config of PVID 1 on the bridge
+        let arena = Bump::new();
+        let bridge_id = manager
+            .get_link_by_name(&arena, &self.bridge.name)
+            .map_err(|e| bridge::BridgeError::Read { source: e })?
+            .ok_or_else(|| bridge::BridgeError::InterfaceNotFound {
+                name: self.bridge.name.clone(),
+            })?
+            .index;
+
+        let mut current_ports = ports::read_kernel(manager)?;
+        ports::reconcile(manager, bridge_id, &mut self.ports, &mut current_ports)
+            .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
 
         todo!()
     }
@@ -37,6 +55,12 @@ impl DataplaneConfig {
 pub enum DataplaneError {
     #[snafu(transparent)]
     Bridge { source: bridge::BridgeError },
+
+    #[snafu(transparent)]
+    Ports { source: ports::PortsError },
+
+    #[snafu(display("Failed to reconcile {} ports", errors.len()))]
+    PortReconcile { errors: Vec<ports::PortsError> },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -57,26 +81,29 @@ impl Default for BridgeConfig {
 /// Physical switch port config
 #[derive(Serialize, Deserialize, Clone)]
 pub struct PortConfig {
-    name: String,
-    description: String,
-    admin_up: bool,
-    mtu: u32,
-    speed: PortSpeed,
-    fec: PortFec,
-    mode: PortMode,
+    pub name: String,
+    pub description: String,
+    pub admin_up: bool,
+    pub mtu: u32,
+    pub speed: PortSpeed,
+    pub fec: PortFec,
+    pub allowed_vlans: Vec<u16>,
+    pub native_vlan: Option<u16>,
     /// Bridge or bond membership
-    controller: Option<ControllerId>,
-    breakout: Option<BreakoutMode>,
+    pub controller: Option<ControllerId>,
+    pub breakout: Option<BreakoutMode>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct KernelPortState {
+    pub index: u32,
     pub name: String,
     pub admin_up: bool,
     pub mtu: u32,
     pub speed: Option<PortSpeed>,
     pub fec: Option<PortFec>,
-    pub mode: Option<PortMode>,
+    pub allowed_vlans: Vec<u16>,
+    pub native_vlan: Option<u16>,
     /// Bridge or bond membership
     pub controller: Option<ControllerId>,
     pub breakout: Option<BreakoutMode>,
@@ -86,32 +113,60 @@ impl PortConfig {
     fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for PortConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
             description: String::new(),
             admin_up: true,
             mtu: 9216,
             speed: PortSpeed::Auto,
             fec: PortFec::Auto,
-            mode: PortMode::Access { vlan: 1 },
+            allowed_vlans: vec![1],
+            native_vlan: Some(1),
             controller: None,
             breakout: None,
         }
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum BreakoutMode {
     B4x10G,
     B4x25G,
     B2x50G,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum ControllerId {
     Bridge(u32),
     Bond(u32),
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+impl Display for ControllerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ControllerId::Bond(id) => write!(f, "Bond {}", id),
+            ControllerId::Bridge(id) => write!(f, "Bridge {}", id),
+        }
+    }
+}
+
+impl ControllerId {
+    pub fn id(&self) -> u32 {
+        match *self {
+            ControllerId::Bridge(id) => id,
+            ControllerId::Bond(id) => id,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum PortFec {
     Auto,
     Off,
@@ -119,7 +174,7 @@ pub enum PortFec {
     Rs,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum PortSpeed {
     Auto,
     S10M,
@@ -165,18 +220,21 @@ impl PortSpeed {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub enum PortMode {
-    Access {
-        vlan: u16,
-    },
-    Trunk {
-        allowed_vlans: Vec<u16>,
-        native_vlan: Option<u16>,
-    },
-    // TrunkAll {
-    //   native_vlan: Option<u16>,
-    // }
+impl std::fmt::Display for PortSpeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PortSpeed::Auto => f.write_str("Auto"),
+            PortSpeed::S10M => f.write_str("10M"),
+            PortSpeed::S100M => f.write_str("100M"),
+            PortSpeed::S1G => f.write_str("1G"),
+            PortSpeed::S10G => f.write_str("10G"),
+            PortSpeed::S25G => f.write_str("25G"),
+            PortSpeed::S40G => f.write_str("40G"),
+            PortSpeed::S50G => f.write_str("50G"),
+            PortSpeed::S100G => f.write_str("100G"),
+            PortSpeed::S200G => f.write_str("200G"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]

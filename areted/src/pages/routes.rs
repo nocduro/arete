@@ -1,37 +1,32 @@
 use maud::html;
-use rtnetlink::packet_route::route::RouteHeader;
+use netlink::{BVec, Bump, protocol::rtnetlink::route::RT_TABLE_MAIN};
 use salvo::{Depot, Response, handler};
 
-use crate::{
-    api::{
-        LinkMessageExt,
-        interfaces::interface_id,
-        routes::{RouteMessageExt, all_routes},
-    },
-    page::Page,
-};
+use crate::{config::daemon::SharedSwitch, page::Page};
 
 #[handler]
 pub async fn html(depot: &mut Depot, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
-    let routes: Vec<_> = all_routes(handle).await.unwrap_or_default();
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+    let arena = Bump::new();
+
+    let routes = manager
+        .dump_routes(&arena)
+        .unwrap_or_else(|_| BVec::new_in(&arena));
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
-    for route in routes
-        .iter()
-        .filter(|r| r.header.table == RouteHeader::RT_TABLE_MAIN)
-    {
-        let link_msg = match route.oif() {
-            Some(idx) => interface_id(handle, idx).await,
-            None => None,
-        };
-        let if_name = link_msg.as_ref().and_then(|lm| lm.if_name()).unwrap_or("");
+    for route in routes.iter().filter(|r| r.table == RT_TABLE_MAIN) {
+        let link_msg = route
+            .oif
+            .and_then(|idx| manager.get_link(&arena, idx).ok())
+            .flatten();
+        let if_name = link_msg.map(|lm| lm.name).unwrap_or("");
 
-        let dst = match route.destination_ip() {
-            Some(ip) => format!("{ip}/{}", route.header.destination_prefix_length),
+        let dst = match route.dst {
+            Some(ip) => format!("{ip}/{}", route.dst_len),
             None => "default".to_string(),
         };
-        let via = match route.gateway_ip() {
+        let via = match route.gateway {
             Some(gw) => format!("via {gw}"),
             None => "directly connected".to_string(),
         };

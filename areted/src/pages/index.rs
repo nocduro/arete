@@ -1,15 +1,20 @@
 use maud::html;
+use netlink::Bump;
 use salvo::{Depot, Response, handler};
 
-use crate::{api::interfaces, page::Page};
+use crate::{config::daemon::SharedSwitch, page::Page};
 
 #[handler]
 pub async fn index(depot: &mut Depot, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
-
-    let eth0_mac = interfaces::get_interface_name_mac(handle, "eth0")
-        .await
-        .unwrap_or_else(|| "not found".into());
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+    let arena = Bump::new();
+    let eth0_mac = manager
+        .get_link_by_name(&arena, "eth0")
+        .ok()
+        .flatten()
+        .map(|i| i.mac.to_string())
+        .unwrap_or_else(|| "not found".to_string());
 
     let body = html! {
         h2 { "System" }

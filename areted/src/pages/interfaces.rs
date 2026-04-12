@@ -1,59 +1,111 @@
 use std::cmp::Ordering;
 
-use ethtool::EthtoolHandle;
+use itertools::Itertools;
 use maud::html;
+use netlink::Bump;
 use salvo::prelude::*;
-use tokio::time::Instant;
-
-fn nat_cmp(a: &Option<&str>, b: &Option<&str>) -> Ordering {
-    /// Natural comparison: split into (alpha prefix, numeric suffix) so swp2 < swp10.
-    fn nat_key(s: &str) -> (&str, u32) {
-        let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
-        (&s[..i], s[i..].parse().unwrap_or(0))
-    }
-    match (a, b) {
-        (Some(a), Some(b)) => nat_key(a).cmp(&nat_key(b)),
-        _ => a.cmp(b),
-    }
-}
 
 use crate::{
-    api::{
-        self, LinkMessageExt,
-        interfaces::{all_interfaces, format_mac},
+    api,
+    config::{
+        daemon::SharedSwitch,
+        dataplane::{BridgeConfig, PortSpeed},
     },
     page::Page,
 };
 
+fn nat_cmp(a: &str, b: &str) -> Ordering {
+    fn nat_key(s: &str) -> (&str, u32) {
+        let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
+        (&s[..i], s[i..].parse().unwrap_or(0))
+    }
+    nat_key(a).cmp(&nat_key(b))
+}
+
 #[handler]
 pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
-    let ethtool = depot.obtain::<EthtoolHandle>().unwrap();
-    let start = Instant::now();
-    let mut ints: Vec<_> = all_interfaces(handle).await.unwrap_or_default();
-    ints.sort_unstable_by(|a, b| nat_cmp(&a.if_name(), &b.if_name()));
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+    let start = std::time::Instant::now();
 
-    let kernel_port_state = match api::ports::read_kernel(handle, ethtool.clone()).await {
-        Ok(state) => state,
+    let arena = Bump::new();
+    let ifaces = match manager.dump_interfaces(&arena) {
+        Ok(i) => i,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(format!("{e}"));
+            res.render(format!("netlink read: {e}"));
             return;
         }
     };
+    let timing = start.elapsed();
 
-    let end = Instant::now();
+    let mut ports: Vec<_> = ifaces
+        .iter()
+        .filter(|p| p.name.starts_with("swp") || p.name.starts_with("eth"))
+        .collect();
+    ports.sort_unstable_by(|a, b| nat_cmp(a.name, b.name));
 
     let content = html! {
-        h2 { "Physical Interfaces" }
-        p { (format!("Kernel load time {:?}", end - start)) }
-        p { (format!("Found {} kernel port states. First: {:#?}", kernel_port_state.len(), kernel_port_state.iter().next()))}
-        @for int in ints.iter().filter(|i| i.is_physical()) {
-            h3 { (int.if_name().unwrap_or_else(|| "unknown")) " " (if int.is_up() {"UP"} else {"DOWN"}) }
-            p { (int.mac().map(format_mac).as_deref().unwrap_or_else(|| "unknown mac")) }
-            p { (format!("Controller id {:?}", int.controller_id())) }
-            // pre { (format!("{int:#?}")) }
+        h2 { "Interfaces" }
+        p { "Loaded " (ports.len()) " ports in " (format!("{:?}", timing)) }
+
+        table {
+            thead {
+                tr {
+                    th { "Name" }
+                    th { "Admin" }
+                    th { "State" }
+                    th { "MTU" }
+                    th { "Speed" }
+                    th { "Allowed VLANs" }
+                    th { "Native VLAN" }
+                    th { "Controller" }
+                }
+            }
+            tbody {
+                @for port in ports.iter() {
+                    @let native = port.vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
+                    tr {
+                        td { (port.name) }
+                        td { @if port.is_admin_up() { "enabled" } @else { "disabled" } }
+                        td { (port.oper_state) }
+                        td { (port.mtu) }
+                        td { (port.speed.and_then(|val| PortSpeed::from_kernel(val).map(|sp| sp.to_string())).unwrap_or_default()) }
+                        td { (port.vlans.iter().map(|v| v.vid).join(",")) }
+                        td { (native.map(|v| v.to_string()).unwrap_or_default()) }
+                        td { (port.master_name.unwrap_or("")) }
+                    }
+                }
+            }
+        }
+
+        section {
+            h2 { "Debug" }
+            form action="/interfaces/reconcile" method="POST" {
+                button type="submit" { "Reconcile" }
+            }
         }
     };
     res.render(Page::new("Interfaces", content));
+}
+
+#[handler]
+pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+
+    let arena = Bump::new();
+    let bridge_id = manager
+        .get_link_by_name(&arena, &BridgeConfig::default().name)
+        .unwrap()
+        .unwrap()
+        .index;
+
+    let mut actual_ports = api::ports::read_kernel(&mut manager).unwrap();
+    if let Err(e) = api::ports::reconcile(&mut manager, bridge_id, &mut [], &mut actual_ports) {
+        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+        res.render(format!("{e:?}"));
+        return;
+    }
+    res.render(Redirect::other("/interfaces"));
 }

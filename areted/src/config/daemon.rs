@@ -71,11 +71,11 @@ impl AppState {
 }
 
 pub type SharedState = Arc<ArcSwap<AppState>>;
+pub type SharedSwitch = Arc<tokio::sync::Mutex<netlink::SwitchManager>>;
 
 pub struct InjectState {
     pub state: SharedState,
-    pub netlink: rtnetlink::Handle,
-    pub ethtool: ethtool::EthtoolHandle,
+    pub switch: SharedSwitch,
 }
 
 #[handler]
@@ -88,8 +88,7 @@ impl InjectState {
         ctrl: &mut FlowCtrl,
     ) {
         depot.inject(self.state.clone());
-        depot.inject(self.netlink.clone());
-        depot.inject(self.ethtool.clone());
+        depot.inject(self.switch.clone());
         ctrl.call_next(req, depot, res).await;
     }
 }

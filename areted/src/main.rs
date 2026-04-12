@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use auth::AuthGuard;
-use config::daemon::{AppState, DaemonConfig, InjectState};
+use config::daemon::{AppState, DaemonConfig, InjectState, SharedSwitch};
 use rust_embed::RustEmbed;
 use salvo::http::{HeaderValue, header};
 use salvo::prelude::*;
@@ -68,33 +68,13 @@ async fn main() {
     let https_port = cfg.https_port;
     let http_port = cfg.http_port;
 
-    let (netlink_conn, netlink_handle, _) =
-        rtnetlink::new_connection().expect("Failed to open netlink socket");
-    tokio::spawn(netlink_conn);
-
-    let (ethtool_conn, ethtool_handle, _) =
-        ethtool::new_connection().expect("Failed to open ethtool scoket");
-    tokio::spawn(ethtool_conn);
-
-    // Generate or load self signed certs and return a channel that lets us
-    // send new certs to salvo when running
-    let (tls_stream, tls_tx) = tls::init_tls(&cfg, netlink_handle.clone())
-        .await
-        .expect("Failed to initialize TLS");
+    let tls_config = tls::init_tls(&cfg).expect("Failed to initialize TLS");
 
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
-    let inject = InjectState {
-        state,
-        netlink: netlink_handle,
-        ethtool: ethtool_handle,
-    };
-
-    // When listening on a wildcard address, watch for IP changes and
-    // regenerate the self-signed cert so it covers the current addresses.
-    let is_wildcard = listen == "[::]" || listen == "0.0.0.0";
-    if is_wildcard {
-        tokio::spawn(tls::watch_addresses(inject.state.clone(), tls_tx));
-    }
+    let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(
+        netlink::SwitchManager::new().expect("netlink init"),
+    ));
+    let inject = InjectState { state, switch };
 
     let compression = Compression::new()
         .disable_all()
@@ -136,6 +116,7 @@ async fn main() {
         .get(pages::index::index)
         .push(Router::with_path("htmx").get(pages::htmx::htmx_page))
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
+        .push(Router::with_path("interfaces/reconcile").post(pages::interfaces::reconcile))
         .push(Router::with_path("routes").get(pages::routes::html))
         .push(Router::with_path("bridge").get(pages::bridge::html))
         .push(Router::with_path("bridge/reconcile").post(pages::bridge::reconcile))
@@ -153,7 +134,7 @@ async fn main() {
     // HTTPS server
     let https_addr = format!("{listen}:{https_port}");
     let https_acceptor = salvo::conn::rustls::RustlsListener::new(
-        tls_stream,
+        tls_config,
         tcp::NoDelayTcpListener::new(https_addr),
     )
     .bind()

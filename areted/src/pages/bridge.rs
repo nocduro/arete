@@ -2,12 +2,13 @@ use maud::html;
 use salvo::prelude::*;
 use salvo::{Depot, Response, handler};
 
-use crate::{api, config::dataplane::BridgeConfig, page::Page};
+use crate::{api, config::daemon::SharedSwitch, config::dataplane::BridgeConfig, page::Page};
 
 #[handler]
 pub async fn html(depot: &mut Depot, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
-    let bridges: Vec<_> = api::bridge::read_kernel(handle).await.unwrap_or_default();
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+    let bridges: Vec<_> = api::bridge::read_kernel(&mut manager).unwrap_or_default();
 
     let content = html! {
         h2 { "Bridges" }
@@ -39,9 +40,9 @@ pub async fn html(depot: &mut Depot, res: &mut Response) {
 
 #[handler]
 pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
-
-    let current_bridge_state = match api::bridge::read_kernel(handle).await {
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+    let current_bridge_state = match api::bridge::read_kernel(&mut manager) {
         Ok(state) => state,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -51,7 +52,7 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
     };
 
     let bridge_config = BridgeConfig::default();
-    if let Err(e) = api::bridge::reconcile(handle, &bridge_config, &current_bridge_state).await {
+    if let Err(e) = api::bridge::reconcile(&mut manager, &bridge_config, &current_bridge_state) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;
@@ -62,9 +63,10 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
 
 #[handler]
 pub async fn delete(depot: &mut Depot, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
     let bridge_config = BridgeConfig::default();
-    if let Err(e) = api::bridge::delete(handle, &bridge_config.name).await {
+    if let Err(e) = api::bridge::delete(&mut manager, &bridge_config.name) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;
@@ -75,7 +77,8 @@ pub async fn delete(depot: &mut Depot, res: &mut Response) {
 
 #[handler]
 pub async fn add_port(depot: &mut Depot, req: &mut Request, res: &mut Response) {
-    let handle = depot.obtain::<rtnetlink::Handle>().unwrap();
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
     let port_name: String = match req.form("port_name").await {
         Some(n) => n,
         None => {
@@ -85,7 +88,7 @@ pub async fn add_port(depot: &mut Depot, req: &mut Request, res: &mut Response) 
         }
     };
     let bridge_config = BridgeConfig::default();
-    if let Err(e) = api::bridge::add_port_name(handle, &bridge_config.name, &port_name).await {
+    if let Err(e) = api::bridge::add_port_name(&mut manager, &bridge_config.name, &port_name) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;
