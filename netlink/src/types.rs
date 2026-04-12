@@ -10,6 +10,20 @@ pub enum OperState {
     Up,
 }
 
+impl std::fmt::Display for OperState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OperState::Unknown => f.write_str("Unknown"),
+            OperState::NotPresent => f.write_str("NotPresent"),
+            OperState::Down => f.write_str("Down"),
+            OperState::LowerLayerDown => f.write_str("LowerLayerDown"),
+            OperState::Testing => f.write_str("Testing"),
+            OperState::Dormant => f.write_str("Dormant"),
+            OperState::Up => f.write_str("Up"),
+        }
+    }
+}
+
 impl From<u8> for OperState {
     fn from(v: u8) -> Self {
         match v {

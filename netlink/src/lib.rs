@@ -60,6 +60,8 @@ pub struct FullInterface<'a> {
     pub oper_state: OperState,
     pub carrier: Option<u8>,
     pub master_index: Option<u32>,
+    pub master_kind: Option<&'a str>,
+    pub master_name: Option<&'a str>,
     pub link_kind: Option<&'a str>,
     pub link_data: Option<LinkData>,
 
@@ -100,6 +102,10 @@ pub fn merge_link_ethtool<'a>(
             })
             .unwrap_or(&[]);
 
+        let master = link.master_index.and_then(|i| links.by_index(i));
+        let master_kind = master.and_then(|m| m.link_kind);
+        let master_name = master.map(|m| m.name);
+
         result.push(FullInterface {
             name: link.name,
             index: link.index,
@@ -109,6 +115,8 @@ pub fn merge_link_ethtool<'a>(
             oper_state: link.oper_state,
             carrier: link.carrier,
             master_index: link.master_index,
+            master_kind,
+            master_name,
             link_kind: link.link_kind,
             link_data: link.link_data,
             speed: eth.map(|e| e.speed),

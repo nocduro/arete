@@ -545,6 +545,7 @@ impl<'a> NewLink<'a, Bridge> {
 }
 
 /// Builder for RTM_SETLINK (modify existing interface) requests.
+#[derive(Debug)]
 pub struct SetLink {
     index: u32,
     up: Option<bool>,
