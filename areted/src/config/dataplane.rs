@@ -14,21 +14,23 @@ use std::fmt::Display;
 
 use crate::api::{bridge, htmx_ports, ports};
 
-use netlink::{Bump, SwitchManager};
+use netlink::{Bump, SwitchManager, types::BridgeVlanEntry};
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
+use tokio::time::Instant;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct DataplaneConfig {
-    bridge: BridgeConfig,
-    ports: Vec<PortConfig>,
-    vlans: Vec<VlanConfig>,
-    addresses: Vec<AddressConfig>,
-    routes: Vec<RouteConfig>,
+    pub bridge: BridgeConfig,
+    pub ports: Vec<PortConfig>,
+    pub addresses: Vec<AddressConfig>,
+    pub routes: Vec<RouteConfig>,
 }
 
 impl DataplaneConfig {
-    pub async fn apply_all(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    pub fn apply_all(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+        let start = Instant::now();
+
         let current_bridges = bridge::read_kernel(manager)?;
         bridge::reconcile(manager, &self.bridge, &current_bridges)?;
 
@@ -44,10 +46,39 @@ impl DataplaneConfig {
             .index;
 
         let mut current_ports = ports::read_kernel(manager)?;
-        ports::reconcile(manager, bridge_id, &mut self.ports, &mut current_ports)
+        ports::reconcile_all(manager, bridge_id, &mut self.ports, &mut current_ports)
             .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
 
-        todo!()
+        tracing::info!("applied config in {:?}", start.elapsed());
+        Ok(())
+    }
+}
+
+impl DataplaneConfig {
+    /// Apply `self` and, on any failure, re-apply `last_good` to restore the
+    /// previously-working state. Caller is responsible for persisting `self`
+    /// as the new last-known-good only when this returns `Ok(())`.
+    pub fn apply_or_revert(
+        &mut self,
+        last_good: &mut DataplaneConfig,
+        manager: &mut SwitchManager,
+    ) -> Result<(), ApplyError> {
+        match self.apply_all(manager) {
+            Ok(()) => Ok(()),
+            Err(primary) => {
+                tracing::error!(?primary, "apply failed; reverting to last-known-good");
+                match last_good.apply_all(manager) {
+                    Ok(()) => Err(ApplyError::Reverted { primary }),
+                    Err(revert) => {
+                        tracing::error!(
+                            ?revert,
+                            "revert to last-known-good failed; dataplane is inconsistent"
+                        );
+                        Err(ApplyError::RevertFailed { primary, revert })
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -61,6 +92,21 @@ pub enum DataplaneError {
 
     #[snafu(display("Failed to reconcile {} ports", errors.len()))]
     PortReconcile { errors: Vec<ports::PortsError> },
+}
+
+#[derive(Debug, Snafu)]
+pub enum ApplyError {
+    #[snafu(display("apply failed; reverted to last-known-good: {primary}"))]
+    Reverted { primary: DataplaneError },
+
+    #[snafu(display(
+        "apply failed AND revert to last-known-good failed; dataplane is inconsistent. \
+         primary: {primary}; revert: {revert}"
+    ))]
+    RevertFailed {
+        primary: DataplaneError,
+        revert: DataplaneError,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -237,8 +283,6 @@ impl std::fmt::Display for PortSpeed {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-pub struct VlanConfig;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct AddressConfig;
 #[derive(Serialize, Deserialize, Clone)]

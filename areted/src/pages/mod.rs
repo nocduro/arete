@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod debug;
 pub mod htmx;
 pub mod index;
 pub mod interfaces;

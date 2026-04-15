@@ -122,6 +122,8 @@ async fn main() {
         .push(Router::with_path("bridge/reconcile").post(pages::bridge::reconcile))
         .push(Router::with_path("bridge/delete").post(pages::bridge::delete))
         .push(Router::with_path("bridge/add_port").post(pages::bridge::add_port))
+        .push(Router::with_path("debug").get(pages::debug::html))
+        .push(Router::with_path("debug/reconcile_all").post(pages::debug::reconcile_all))
         .push(Router::with_path("logout").get(pages::login::logout))
         .push(port_api);
 

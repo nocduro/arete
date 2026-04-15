@@ -78,13 +78,6 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
                 }
             }
         }
-
-        section {
-            h2 { "Debug" }
-            form action="/interfaces/reconcile" method="POST" {
-                button type="submit" { "Reconcile" }
-            }
-        }
     };
     res.render(Page::new("Interfaces", content));
 }
@@ -102,7 +95,7 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
         .index;
 
     let mut actual_ports = api::ports::read_kernel(&mut manager).unwrap();
-    if let Err(e) = api::ports::reconcile(&mut manager, bridge_id, &mut [], &mut actual_ports) {
+    if let Err(e) = api::ports::reconcile_all(&mut manager, bridge_id, &mut [], &mut actual_ports) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e:?}"));
         return;

@@ -15,25 +15,6 @@ pub async fn html(depot: &mut Depot, res: &mut Response) {
         @for bridge in bridges.iter() {
             pre { (format!("{bridge:#?}")) }
         }
-        section{
-            h2 { "Debug" }
-            form action="/bridge/reconcile" method="POST" {
-                button post="/bridge/reconcile" {
-                    "Reconcile default bridge"
-                }
-            }
-            form action="/bridge/delete" method="POST" {
-                button post="/bridge/delete" {
-                    "Delete default bridge"
-                }
-            }
-            form action="/bridge/add_port" method="POST" {
-                label for="port_name" { "Port name:" }
-                input type="text" id="port_name" name="port_name";
-
-                button type="submit" { "Add" }
-            }
-        }
     };
     res.render(Page::new("Bridges", content));
 }
