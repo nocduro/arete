@@ -502,4 +502,63 @@ impl SwitchManager {
         let bridge_vlans = self.dump_bridge_vlans(arena)?;
         Ok(merge_link_ethtool(arena, &links, &ethtool, &bridge_vlans))
     }
+
+    /// Get a single FullInterface by name
+    pub fn get_full_interface_by_name<'a>(
+        &mut self,
+        arena: &'a Bump,
+        name: &str,
+    ) -> Result<Option<FullInterface<'a>>, TransportError> {
+        let link = match self.get_link_by_name(arena, name)? {
+            Some(l) => l,
+            None => return Ok(None),
+        };
+        let eth = self.get_ethtool_linkmodes_by_name(arena, name)?;
+
+        let master = link
+            .master_index
+            .and_then(|master_idx| self.get_link(arena, master_idx).ok())
+            .flatten();
+
+        let master_kind = master.as_ref().and_then(|m| m.link_kind);
+        let master_name = master.map(|m| m.name);
+
+        // Only query bridge VLANs for actual bridge ports. The single-get
+        // AF_BRIDGE path returns 8021q VLANs on the interface itself (e.g.
+        // the default VLAN 1), not bridge VLAN membership. The dump path
+        // only iterates bridge ports so it never returns these. Querying
+        // only bridge members keeps the two paths consistent.
+        let bridge_vlan = if master_kind == Some("bridge") {
+            self.get_bridge_vlans_by_name(arena, name)?
+        } else {
+            None
+        };
+
+        let vlans = bridge_vlan
+            .map(|entry| {
+                let slice = entry.vlans.as_slice();
+                arena.alloc_slice_copy(slice) as &[BridgeVlanEntry]
+            })
+            .unwrap_or(&[]);
+
+        Ok(Some(FullInterface {
+            name: link.name,
+            index: link.index,
+            flags: link.flags,
+            mtu: link.mtu,
+            mac: link.mac,
+            oper_state: link.oper_state,
+            carrier: link.carrier,
+            master_index: link.master_index,
+            master_kind,
+            master_name,
+            link_kind: link.link_kind,
+            link_data: link.link_data,
+            speed: eth.as_ref().map(|e| e.speed),
+            duplex: eth.as_ref().map(|e| e.duplex),
+            autoneg: eth.as_ref().map(|e| e.autoneg),
+            lanes: eth.as_ref().and_then(|e| e.lanes),
+            vlans,
+        }))
+    }
 }
