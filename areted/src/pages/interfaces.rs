@@ -82,17 +82,17 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
             None
         } else {
             match nv.parse::<u16>() {
-                Ok(v) if v < VLAN_MIN || v > VLAN_MAX => {
+                Ok(v) if !(VLAN_MIN..=VLAN_MAX).contains(&v) => {
                     errors.native_vlan =
                         Some(format!("VLAN {v} out of range ({VLAN_MIN}-{VLAN_MAX})"));
                     None
                 }
                 Ok(v) => {
-                    if let Some(ref allowed) = vlans {
-                        if !allowed.contains(&v) {
-                            errors.native_vlan =
-                                Some(format!("native VLAN {v} is not in the allowed VLAN list"));
-                        }
+                    if let Some(ref allowed) = vlans
+                        && !allowed.contains(&v)
+                    {
+                        errors.native_vlan =
+                            Some(format!("native VLAN {v} is not in the allowed VLAN list"));
                     }
                     Some(v)
                 }

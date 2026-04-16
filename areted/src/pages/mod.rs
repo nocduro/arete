@@ -15,7 +15,7 @@ pub(crate) const VLAN_MIN: u16 = 1;
 pub(crate) const VLAN_MAX: u16 = 4094;
 
 fn validate_vid(vid: u16) -> Result<(), String> {
-    if vid < VLAN_MIN || vid > VLAN_MAX {
+    if !(VLAN_MIN..=VLAN_MAX).contains(&vid) {
         return Err(format!(
             "VLAN ID {vid} out of range ({VLAN_MIN}-{VLAN_MAX})"
         ));

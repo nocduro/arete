@@ -337,10 +337,10 @@ fn diff_vlans(
     actual: &mut KernelPortState,
     controller_changed: bool,
 ) -> (Vec<u16>, Vec<BridgeVlanEntry>) {
-    if let Some(native) = desired.native_vlan {
-        if !desired.allowed_vlans.contains(&native) {
-            desired.allowed_vlans.push(native);
-        }
+    if let Some(native) = desired.native_vlan
+        && !desired.allowed_vlans.contains(&native)
+    {
+        desired.allowed_vlans.push(native);
     }
     desired.allowed_vlans.sort_unstable();
     desired.allowed_vlans.dedup();

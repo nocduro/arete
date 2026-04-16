@@ -67,12 +67,12 @@ pub async fn login_submit(req: &mut Request, depot: &mut Depot, res: &mut Respon
     let password: String = req.form("password").await.unwrap_or_default();
     let next: Option<String> = req.form("next").await;
 
-    if let Some(user) = state.find_user(&username) {
-        if auth::verify_password(&password, &user.password_hash) {
-            auth::set_session_cookie(res, &user.username, &state);
-            res.render(Redirect::other(safe_redirect(next.as_deref())));
-            return;
-        }
+    if let Some(user) = state.find_user(&username)
+        && auth::verify_password(&password, &user.password_hash)
+    {
+        auth::set_session_cookie(res, &user.username, &state);
+        res.render(Redirect::other(safe_redirect(next.as_deref())));
+        return;
     }
 
     res.render(login_page_content(

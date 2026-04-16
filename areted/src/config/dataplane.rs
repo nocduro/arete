@@ -250,7 +250,7 @@ impl PortSpeed {
         }
     }
 
-    pub fn to_kernel(&self) -> Option<u32> {
+    pub fn as_kernel(&self) -> Option<u32> {
         match self {
             Self::Auto => None,
             Self::S10M => Some(10),
