@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
 use itertools::Itertools;
-use maud::html;
-use netlink::Bump;
+use maud::{Markup, html};
+use netlink::{Bump, FullInterface};
 use salvo::prelude::*;
+use serde::Deserialize;
 
 use crate::{
     api,
@@ -11,8 +12,109 @@ use crate::{
         daemon::SharedSwitch,
         dataplane::{BridgeConfig, PortSpeed},
     },
-    page::Page,
+    page::{Fragment, Page},
+    pages::{VLAN_MAX, VLAN_MIN, parse_vlan_list},
 };
+
+#[derive(Debug, Deserialize, Extractible)]
+#[salvo(extract(default_source(from = "body")))]
+struct EditForm {
+    #[serde(default)]
+    enabled: String,
+    mtu: String,
+    #[serde(default)]
+    vlans: String,
+    #[serde(default)]
+    native_vlan: String,
+}
+
+#[derive(Default)]
+struct FieldErrors {
+    mtu: Option<String>,
+    vlans: Option<String>,
+    native_vlan: Option<String>,
+}
+
+impl FieldErrors {
+    fn has_errors(&self) -> bool {
+        self.mtu.is_some() || self.vlans.is_some() || self.native_vlan.is_some()
+    }
+}
+
+#[derive(Debug)]
+#[allow(unused)]
+struct ValidatedEdit {
+    enabled: bool,
+    mtu: u16,
+    vlans: Vec<u16>,
+    native_vlan: Option<u16>,
+}
+
+fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
+    let mut errors = FieldErrors::default();
+
+    let enabled = form.enabled == "on";
+
+    let mtu = match form.mtu.parse::<u16>() {
+        Ok(v) if v >= 1280 => Some(v),
+        Ok(_) => {
+            errors.mtu = Some("MTU must be at least 1280".into());
+            None
+        }
+        Err(_) => {
+            errors.mtu = Some("invalid MTU value".into());
+            None
+        }
+    };
+
+    let vlans = match parse_vlan_list(&form.vlans) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            errors.vlans = Some(e);
+            None
+        }
+    };
+
+    // Only validate native_vlan against the allowed list if vlans parsed successfully
+    let native_vlan = {
+        let nv = form.native_vlan.trim();
+        if nv.is_empty() {
+            None
+        } else {
+            match nv.parse::<u16>() {
+                Ok(v) if v < VLAN_MIN || v > VLAN_MAX => {
+                    errors.native_vlan =
+                        Some(format!("VLAN {v} out of range ({VLAN_MIN}-{VLAN_MAX})"));
+                    None
+                }
+                Ok(v) => {
+                    if let Some(ref allowed) = vlans {
+                        if !allowed.contains(&v) {
+                            errors.native_vlan =
+                                Some(format!("native VLAN {v} is not in the allowed VLAN list"));
+                        }
+                    }
+                    Some(v)
+                }
+                Err(_) => {
+                    errors.native_vlan = Some("invalid VLAN ID".into());
+                    None
+                }
+            }
+        }
+    };
+
+    if errors.has_errors() {
+        Err(errors)
+    } else {
+        Ok(ValidatedEdit {
+            enabled,
+            mtu: mtu.unwrap(),
+            vlans: vlans.unwrap(),
+            native_vlan,
+        })
+    }
+}
 
 fn nat_cmp(a: &str, b: &str) -> Ordering {
     fn nat_key(s: &str) -> (&str, u32) {
@@ -60,26 +162,135 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
                     th { "Allowed VLANs" }
                     th { "Native VLAN" }
                     th { "Controller" }
+                    th {}
                 }
             }
             tbody {
                 @for port in ports.iter() {
-                    @let native = port.vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
-                    tr {
-                        td { (port.name) }
-                        td { @if port.is_admin_up() { "enabled" } @else { "disabled" } }
-                        td { (port.oper_state) }
-                        td { (port.mtu) }
-                        td { (port.speed.and_then(|val| PortSpeed::from_kernel(val).map(|sp| sp.to_string())).unwrap_or_default()) }
-                        td { (port.vlans.iter().map(|v| v.vid).join(",")) }
-                        td { (native.map(|v| v.to_string()).unwrap_or_default()) }
-                        td { (port.master_name.unwrap_or("")) }
+                    (port_row(port))
+                }
+            }
+        }
+
+        // Close open dialogs when the server signals a successful edit
+        script { "document.addEventListener('closeDialog', () => document.querySelectorAll('dialog[open]').forEach(d => d.close()));" }
+    };
+    res.render(Page::new("Interfaces", content));
+}
+
+fn port_row(port: &FullInterface) -> Markup {
+    let native = port.vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
+    html! {
+        tr id=(format!("row-{}", port.name)) {
+            td { (port.name) }
+            td { @if port.is_admin_up() { "enabled" } @else { "disabled" } }
+            td { (port.oper_state) }
+            td { (port.mtu) }
+            td { (port.speed.and_then(|val| PortSpeed::from_kernel(val).map(|sp| sp.to_string())).unwrap_or_default()) }
+            td { (port.vlans.iter().map(|v| v.vid).join(",")) }
+            td { (native.map(|v| v.to_string()).unwrap_or_default()) }
+            td { (port.master_name.unwrap_or("")) }
+            td {
+                button.secondary
+                    onclick=(format!("document.getElementById('dialog-{}').showModal()", port.name))
+                    style="padding: 0.25rem 0.5rem"
+                {
+                    "🖊"
+                }
+                dialog id=(format!("dialog-{}", port.name)) {
+                    article {
+                        (edit_dialog_content(
+                            port.name,
+                            port.is_admin_up(),
+                            &port.mtu.to_string(),
+                            "",
+                            "",
+                            &FieldErrors::default(),
+                        ))
                     }
                 }
             }
         }
-    };
-    res.render(Page::new("Interfaces", content));
+    }
+}
+
+fn edit_dialog_content(
+    name: &str,
+    enabled: bool,
+    mtu: &str,
+    vlans: &str,
+    native_vlan: &str,
+    errors: &FieldErrors,
+) -> Markup {
+    html! {
+        h3 { "Edit " (name) }
+        form id=(format!("editform-{}", name)) {
+            fieldset {
+                label for="enabled" {
+                    input
+                        type="checkbox"
+                        id="enabled"
+                        name="enabled"
+                        value="on"
+                        role="switch"
+                        checked[enabled];
+                    "Admin up"
+                }
+            }
+
+            label for="mtu" {
+                "MTU"
+                input
+                    type="number"
+                    id="mtu"
+                    name="mtu"
+                    value=(mtu)
+                    aria-invalid=[errors.mtu.as_ref().map(|_| "true")];
+                @if let Some(err) = &errors.mtu {
+                    small { (err) }
+                }
+            }
+
+            label for="vlans" {
+                "Allowed VLANs"
+                input
+                    type="text"
+                    id="vlans"
+                    name="vlans"
+                    value=(vlans)
+                    placeholder="e.g. 1-100,200,300-400"
+                    aria-invalid=[errors.vlans.as_ref().map(|_| "true")];
+                @if let Some(err) = &errors.vlans {
+                    small { (err) }
+                }
+            }
+
+            label for="native_vlan" {
+                "Native VLAN"
+                input
+                    type="number"
+                    id="native_vlan"
+                    name="native_vlan"
+                    value=(native_vlan)
+                    aria-invalid=[errors.native_vlan.as_ref().map(|_| "true")];
+                @if let Some(err) = &errors.native_vlan {
+                    small { (err) }
+                }
+            }
+        }
+
+        footer {
+            button.secondary
+                onclick="this.closest('dialog').close()"
+            { "Cancel" }
+            button
+                hx-put=(format!("/interfaces/edit/{}", name))
+                hx-include=(format!("#editform-{}", name))
+                hx-target=(format!("#dialog-{} article", name))
+                hx-swap="innerHTML"
+            { "Submit" }
+        }
+    }
 }
 
 #[handler]
@@ -101,4 +312,62 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
         return;
     }
     res.render(Redirect::other("/interfaces"));
+}
+
+#[handler]
+pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Response) {
+    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
+    let mut manager = switch.lock().await;
+
+    let port_name: String = match req.param("name") {
+        Some(n) => n,
+        None => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render("missing path param: name");
+            return;
+        }
+    };
+
+    let form = match req.extract::<EditForm>(depot).await {
+        Ok(f) => f,
+        Err(e) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(format!("invalid form: {e}"));
+            return;
+        }
+    };
+
+    let validated = match validate_edit(&form) {
+        Ok(v) => v,
+        Err(errors) => {
+            res.render(Fragment(edit_dialog_content(
+                &port_name,
+                form.enabled == "on",
+                &form.mtu,
+                &form.vlans,
+                &form.native_vlan,
+                &errors,
+            )));
+            return;
+        }
+    };
+
+    tracing::info!("raw: {form:?}");
+    tracing::info!("validated: {validated:?}");
+
+    let arena = Bump::new();
+    let port = manager
+        .get_full_interface_by_name(&arena, &port_name)
+        .unwrap()
+        .unwrap();
+
+    res.headers_mut().insert(
+        "HX-Retarget",
+        format!("#row-{}", port_name).parse().unwrap(),
+    );
+    res.headers_mut()
+        .insert("HX-Reswap", "outerHTML".parse().unwrap());
+    res.headers_mut()
+        .insert("HX-Trigger", "closeDialog".parse().unwrap());
+    res.render(Fragment(port_row(&port)));
 }

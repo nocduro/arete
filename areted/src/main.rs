@@ -12,7 +12,6 @@ use salvo_compression::{Compression, CompressionLevel};
 mod api;
 mod auth;
 mod config;
-mod fragments;
 mod page;
 mod pages;
 mod tcp;
@@ -96,27 +95,13 @@ async fn main() {
                 .get(Static::get("favicon.png").unwrap().into_handler()),
         );
 
-    let port_api = Router::with_path("api/ports")
-        .get(api::htmx_ports::list_ports)
-        .push(
-            Router::with_path("{name}")
-                .get(api::htmx_ports::get_port)
-                .push(Router::with_path("enable").post(api::htmx_ports::enable_port))
-                .push(Router::with_path("disable").post(api::htmx_ports::disable_port))
-                .push(Router::with_path("description").put(api::htmx_ports::update_description))
-                .push(
-                    Router::with_path("edit-description")
-                        .get(api::htmx_ports::edit_description_form),
-                ),
-        );
-
     let protected = Router::new()
         .hoop(no_cache)
         .hoop(AuthGuard)
         .get(pages::index::index)
-        .push(Router::with_path("htmx").get(pages::htmx::htmx_page))
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
         .push(Router::with_path("interfaces/reconcile").post(pages::interfaces::reconcile))
+        .push(Router::with_path("interfaces/edit/{name}").put(pages::interfaces::edit_interface))
         .push(Router::with_path("routes").get(pages::routes::html))
         .push(Router::with_path("bridge").get(pages::bridge::html))
         .push(Router::with_path("bridge/reconcile").post(pages::bridge::reconcile))
@@ -124,8 +109,7 @@ async fn main() {
         .push(Router::with_path("bridge/add_port").post(pages::bridge::add_port))
         .push(Router::with_path("debug").get(pages::debug::html))
         .push(Router::with_path("debug/reconcile_all").post(pages::debug::reconcile_all))
-        .push(Router::with_path("logout").get(pages::login::logout))
-        .push(port_api);
+        .push(Router::with_path("logout").get(pages::login::logout));
 
     let router = Router::new()
         .hoop(compression)

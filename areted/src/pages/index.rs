@@ -25,7 +25,6 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
             }
         }
         ul {
-            li { a href="/htmx" { "htmx demo" } }
             li { a href="/interfaces" { "interfaces" } }
             li { a href="/routes" { "routes" } }
             li { a href="/bridge" { "bridge" } }

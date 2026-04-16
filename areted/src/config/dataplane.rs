@@ -12,7 +12,7 @@
 
 use std::fmt::Display;
 
-use crate::api::{bridge, htmx_ports, ports};
+use crate::api::{bridge, ports};
 
 use netlink::{Bump, SwitchManager, types::BridgeVlanEntry};
 use serde::{Deserialize, Serialize};
