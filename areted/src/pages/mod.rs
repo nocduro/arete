@@ -1,3 +1,5 @@
+use netlink::types::BridgeVlanEntry;
+
 pub mod bridge;
 pub mod debug;
 pub mod index;
@@ -21,6 +23,27 @@ fn validate_vid(vid: u16) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Create the VLAN list for editing in the web ui. Input slice must be sorted
+/// without duplicates.
+/// Collapse large port ranges 1,2,3,4 to 1-4, and add commas between items.
+pub(crate) fn format_vlan_list(vlans: &[BridgeVlanEntry]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for chunk in vlans.chunk_by(|a, b| b.vid.saturating_sub(1) == a.vid) {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        let first = chunk.first().unwrap().vid;
+        let last = chunk.last().unwrap().vid;
+        if first == last {
+            write!(out, "{first}").unwrap();
+        } else {
+            write!(out, "{first}-{last}").unwrap();
+        }
+    }
+    out
 }
 
 pub(crate) fn parse_vlan_list(s: &str) -> Result<Vec<u16>, String> {
@@ -192,5 +215,94 @@ mod tests {
     #[test]
     fn vlan_list_rejects_range_ending_above_max() {
         assert!(parse_vlan_list("4090-4095").is_err());
+    }
+
+    #[test]
+    fn create_vlan_list_one() {
+        let vlans = &[BridgeVlanEntry {
+            vid: 1000,
+            flags: 0,
+        }];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "1000")
+    }
+
+    #[test]
+    fn create_vlan_list_empty() {
+        let vlans = &[];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "")
+    }
+
+    #[test]
+    fn create_vlan_list_two() {
+        let vlans = &[
+            BridgeVlanEntry { vid: 1, flags: 0 },
+            BridgeVlanEntry { vid: 2, flags: 0 },
+        ];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "1-2")
+    }
+
+    #[test]
+    fn create_vlan_list_three() {
+        let vlans = &[
+            BridgeVlanEntry { vid: 1, flags: 0 },
+            BridgeVlanEntry { vid: 2, flags: 0 },
+            BridgeVlanEntry { vid: 3, flags: 0 },
+        ];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "1-3")
+    }
+
+    #[test]
+    fn create_vlan_list_mixed() {
+        let vlans = &[
+            BridgeVlanEntry { vid: 1, flags: 0 },
+            BridgeVlanEntry { vid: 2, flags: 0 },
+            BridgeVlanEntry { vid: 3, flags: 0 },
+            BridgeVlanEntry { vid: 4, flags: 0 },
+            BridgeVlanEntry { vid: 5, flags: 0 },
+            BridgeVlanEntry { vid: 7, flags: 0 },
+            BridgeVlanEntry { vid: 8, flags: 0 },
+            BridgeVlanEntry { vid: 9, flags: 0 },
+            BridgeVlanEntry { vid: 12, flags: 0 },
+            BridgeVlanEntry { vid: 500, flags: 0 },
+        ];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "1-5,7-9,12,500")
+    }
+
+    #[test]
+    fn create_vlan_list_mixed_end_range() {
+        let vlans = &[
+            BridgeVlanEntry { vid: 1, flags: 0 },
+            BridgeVlanEntry { vid: 2, flags: 0 },
+            BridgeVlanEntry { vid: 3, flags: 0 },
+            BridgeVlanEntry { vid: 4, flags: 0 },
+            BridgeVlanEntry { vid: 5, flags: 0 },
+            BridgeVlanEntry { vid: 7, flags: 0 },
+            BridgeVlanEntry { vid: 8, flags: 0 },
+            BridgeVlanEntry { vid: 9, flags: 0 },
+            BridgeVlanEntry { vid: 12, flags: 0 },
+            BridgeVlanEntry { vid: 500, flags: 0 },
+            BridgeVlanEntry { vid: 501, flags: 0 },
+            BridgeVlanEntry { vid: 502, flags: 0 },
+        ];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "1-5,7-9,12,500-502")
+    }
+
+    #[test]
+    fn create_vlan_list_no_ranges() {
+        let vlans = &[
+            BridgeVlanEntry { vid: 1, flags: 0 },
+            BridgeVlanEntry { vid: 3, flags: 0 },
+            BridgeVlanEntry { vid: 5, flags: 0 },
+            BridgeVlanEntry { vid: 7, flags: 0 },
+            BridgeVlanEntry { vid: 500, flags: 0 },
+        ];
+        let list = format_vlan_list(vlans);
+        assert_eq!(list, "1,3,5,7,500")
     }
 }

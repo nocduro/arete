@@ -13,7 +13,7 @@ use crate::{
         dataplane::{BridgeConfig, PortSpeed},
     },
     page::{Fragment, Page},
-    pages::{VLAN_MAX, VLAN_MIN, parse_vlan_list},
+    pages::{VLAN_MAX, VLAN_MIN, format_vlan_list, parse_vlan_list},
 };
 
 #[derive(Debug, Deserialize, Extractible)]
@@ -203,8 +203,8 @@ fn port_row(port: &FullInterface) -> Markup {
                             port.name,
                             port.is_admin_up(),
                             &port.mtu.to_string(),
-                            "",
-                            "",
+                            &format_vlan_list(port.vlans),
+                            &native.map(|vid| vid.to_string()).unwrap_or_default(),
                             &FieldErrors::default(),
                         ))
                     }
