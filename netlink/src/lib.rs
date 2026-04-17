@@ -29,9 +29,8 @@ use crate::protocol::rtnetlink::address::{
     AddrInfo, build_addr_dump_by_index_request, build_addr_dump_request, parse_addr_dump,
 };
 use crate::protocol::rtnetlink::bridge_vlan::{
-    BridgeVlanDump, BridgeVlanDumpEntry, build_bridge_vlan_dump_request,
-    build_bridge_vlan_get_by_name_request, build_bridge_vlan_get_request, build_vlan_add_request,
-    build_vlan_del_request, parse_bridge_vlan_dump, parse_bridge_vlan_get,
+    BridgeVlanDump, build_bridge_vlan_dump_request, build_vlan_add_request, build_vlan_del_request,
+    parse_bridge_vlan_dump,
 };
 use crate::protocol::rtnetlink::link::{
     IFF_UP, LinkDump, LinkInfo, SetLink, build_link_delete_request, build_link_dump_request,
@@ -309,34 +308,6 @@ impl SwitchManager {
         Ok(parse_bridge_vlan_dump(arena, response)?)
     }
 
-    /// Get bridge VLAN info for a single interface by index.
-    /// Returns `None` if the interface doesn't exist or has no VLAN entries.
-    pub fn get_bridge_vlans<'a>(
-        &mut self,
-        arena: &'a Bump,
-        index: u32,
-    ) -> Result<Option<BridgeVlanDumpEntry<'a>>, TransportError> {
-        let seq = self.route_socket.next_seq();
-        self.route_socket.send_buf.clear();
-        build_bridge_vlan_get_request(&mut self.route_socket.send_buf, seq, index);
-        let response = self.route_socket.execute()?;
-        Ok(parse_bridge_vlan_get(arena, response)?)
-    }
-
-    /// Get bridge VLAN info for a single interface by name.
-    /// Returns `None` if the interface doesn't exist or has no VLAN entries.
-    pub fn get_bridge_vlans_by_name<'a>(
-        &mut self,
-        arena: &'a Bump,
-        name: &str,
-    ) -> Result<Option<BridgeVlanDumpEntry<'a>>, TransportError> {
-        let seq = self.route_socket.next_seq();
-        self.route_socket.send_buf.clear();
-        build_bridge_vlan_get_by_name_request(&mut self.route_socket.send_buf, seq, name);
-        let response = self.route_socket.execute()?;
-        Ok(parse_bridge_vlan_get(arena, response)?)
-    }
-
     /// Add one or more VLANs to a bridge port in a single kernel message.
     ///
     /// Each entry's `flags` is a combination of `BridgeVlanEntry::PVID` and/or
@@ -523,23 +494,21 @@ impl SwitchManager {
         let master_kind = master.as_ref().and_then(|m| m.link_kind);
         let master_name = master.map(|m| m.name);
 
-        // Only query bridge VLANs for actual bridge ports. The single-get
-        // AF_BRIDGE path returns 8021q VLANs on the interface itself (e.g.
-        // the default VLAN 1), not bridge VLAN membership. The dump path
-        // only iterates bridge ports so it never returns these. Querying
-        // only bridge members keeps the two paths consistent.
-        let bridge_vlan = if master_kind == Some("bridge") {
-            self.get_bridge_vlans_by_name(arena, name)?
+        // Bridge VLAN membership is only returned by the dump path — the
+        // single-get RTM_GETLINK comes back as AF_UNSPEC with no bridge
+        // VLAN attributes, even when AF_BRIDGE is requested. So for bridge
+        // ports we dump and look up by index.
+        let vlans = if master_kind == Some("bridge") {
+            let dump = self.dump_bridge_vlans(arena)?;
+            dump.by_index(link.index)
+                .map(|entry| {
+                    let slice = entry.vlans.as_slice();
+                    arena.alloc_slice_copy(slice) as &[BridgeVlanEntry]
+                })
+                .unwrap_or(&[])
         } else {
-            None
+            &[]
         };
-
-        let vlans = bridge_vlan
-            .map(|entry| {
-                let slice = entry.vlans.as_slice();
-                arena.alloc_slice_copy(slice) as &[BridgeVlanEntry]
-            })
-            .unwrap_or(&[]);
 
         Ok(Some(FullInterface {
             name: link.name,

@@ -10,12 +10,10 @@
 // Writes to testdata/:
 //   link_single_<arg>.fixture
 //   ethtool_linkmodes_single_<arg>.fixture
-//   bridge_vlan_single_<arg>.fixture
 
 use netlink::Bump;
 use netlink::protocol::ethtool::link_mode::*;
 use netlink::protocol::genetlink::{build_resolve_family_request, parse_family_id};
-use netlink::protocol::rtnetlink::bridge_vlan::*;
 use netlink::protocol::rtnetlink::link::*;
 use netlink::transport::sync_socket::NetlinkSocket;
 
@@ -109,48 +107,9 @@ fn main() {
         }
     }
 
-    // --- Bridge VLAN get ---
-    // For bridge VLAN, prefer index if we resolved it from the link query
-    let seq = route_sock.next_seq();
-    route_sock.send_buf.clear();
-    if let Some(index) = by_index.or(link.as_ref().map(|l| l.index)) {
-        build_bridge_vlan_get_request(&mut route_sock.send_buf, seq, index);
-    } else {
-        build_bridge_vlan_get_by_name_request(&mut route_sock.send_buf, seq, &arg);
-    }
-    let response = route_sock.execute().expect("bridge vlan get failed");
-    let brvlan_bytes = response.to_vec();
-    let path = format!("testdata/bridge_vlan_single_{arg}.fixture");
-    std::fs::write(&path, &brvlan_bytes).unwrap();
-    eprintln!("{path}: {} bytes", brvlan_bytes.len());
-
-    let arena3 = Bump::new();
-    let bridge_vlans =
-        parse_bridge_vlan_get(&arena3, &brvlan_bytes).expect("bridge vlan parse failed");
-
-    match &bridge_vlans {
-        Some(entry) => {
-            eprintln!("  {} vlans:", entry.vlans.len());
-            for vlan in entry.vlans.iter() {
-                let mut flags = Vec::new();
-                if vlan.is_pvid() {
-                    flags.push("PVID");
-                }
-                if vlan.is_untagged() {
-                    flags.push("Untagged");
-                }
-                let flag_str = if flags.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", flags.join(", "))
-                };
-                eprintln!("    vid={}{}", vlan.vid, flag_str);
-            }
-        }
-        None => {
-            eprintln!("  not found (or no bridge VLAN entries)");
-        }
-    }
+    // No bridge VLAN single-get: the kernel responds with AF_UNSPEC and
+    // no IFLA_BRIDGE_VLAN_INFO attributes. Use the dump path
+    // (build_bridge_vlan_dump_request) for bridge VLAN data.
 
     eprintln!("\nall fixtures written to testdata/");
 }

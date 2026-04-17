@@ -16,7 +16,7 @@ use bumpalo::collections::Vec as BVec;
 use crate::error::ParseError;
 use crate::protocol::netlink::*;
 use crate::protocol::rtnetlink::link::{
-    IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_DELLINK, RTM_GETLINK, RTM_NEWLINK, RTM_SETLINK,
+    IFINFOMSG_SIZE, IfInfoMsg, RTM_DELLINK, RTM_GETLINK, RTM_NEWLINK, RTM_SETLINK,
 };
 use crate::sys::AF_BRIDGE;
 use crate::types::BridgeVlanEntry;
@@ -139,98 +139,7 @@ pub fn build_bridge_vlan_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
     buf.len() - start
 }
 
-/// Build a bridge VLAN request for a single interface by index.
-///
-/// Same as the dump request (AF_BRIDGE + RTEXT_FILTER_BRVLAN) but uses
-/// NLM_F_REQUEST without NLM_F_DUMP and sets IfInfoMsg.index to the
-/// target ifindex. The kernel returns a single RTM_NEWLINK with VLAN
-/// entries, or NLMSG_ERROR(-ENODEV) if the interface doesn't exist.
-pub fn build_bridge_vlan_get_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST, seq);
-
-    let ifinfo = IfInfoMsg {
-        family: AF_BRIDGE,
-        _pad: 0,
-        r#type: 0,
-        index: index as i32,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
-}
-
-/// Build a bridge VLAN request for a single interface by name.
-///
-/// Same as the by-index variant but leaves IfInfoMsg.index at 0 and adds
-/// an IFLA_IFNAME attribute. The kernel's rtnl_getlink handler supports
-/// name lookup regardless of address family (AF_BRIDGE here).
-pub fn build_bridge_vlan_get_by_name_request(buf: &mut Vec<u8>, seq: u32, name: &str) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST, seq);
-
-    let ifinfo = IfInfoMsg {
-        family: AF_BRIDGE,
-        _pad: 0,
-        r#type: 0,
-        index: 0,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    write_attr_str(buf, IFLA_IFNAME, name);
-    write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
-}
-
 // --- Parsing ---
-
-/// Parse a single-interface bridge VLAN response.
-///
-/// Returns `Ok(None)` if the kernel responded with ENODEV (-19),
-/// or if the interface has no VLAN entries.
-pub fn parse_bridge_vlan_get<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<Option<BridgeVlanDumpEntry<'a>>, ParseError> {
-    let mut result: Option<BridgeVlanDumpEntry<'a>> = None;
-
-    match for_each_message(data, |header, payload| {
-        if header.r#type != RTM_NEWLINK {
-            return Ok(());
-        }
-
-        let ifinfo = IfInfoMsg::read_from(payload)?;
-        if ifinfo.index <= 0 {
-            return Ok(());
-        }
-
-        let attr_data = &payload[IFINFOMSG_SIZE..];
-        let mut visitor = BridgeVlanAttrVisitor::new(arena);
-        walk_attributes(attr_data, &mut visitor)?;
-
-        if !visitor.vlans.is_empty() {
-            result = Some(BridgeVlanDumpEntry {
-                index: ifinfo.index as u32,
-                vlans: visitor.vlans,
-            });
-        }
-        Ok(())
-    }) {
-        Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
-        Err(ParseError::NetlinkError(-95)) => Ok(None), // EOPNOTSUPP
-        Err(e) => Err(e),
-    }
-}
 
 /// Parse a bridge VLAN dump response.
 pub fn parse_bridge_vlan_dump<'a>(
@@ -259,6 +168,7 @@ pub fn parse_bridge_vlan_dump<'a>(
             if index > max_index {
                 max_index = index;
             }
+            visitor.vlans.sort_unstable_by_key(|v| v.vid);
             entries.push(BridgeVlanDumpEntry {
                 index,
                 vlans: visitor.vlans,
