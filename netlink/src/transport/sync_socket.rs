@@ -89,51 +89,79 @@ impl NetlinkSocket {
 
     /// Receive a (possibly multipart) response from the kernel.
     /// Returns the slice of `recv_buf` containing all received data.
+    ///
+    /// Uses `recvmsg()` with `MSG_PEEK | MSG_TRUNC` to size each datagram
+    /// before consuming it, growing `recv_buf` up to `MAX_RECV_BUF_SIZE`
+    /// when a single skb from the kernel doesn't fit in the remaining
+    /// space. This avoids the silent truncation that plain `recv()` hits
+    /// on large dumps (e.g. adding thousands of bridge VLANs at once).
     pub fn receive(&mut self) -> Result<&[u8], TransportError> {
         let mut total = 0;
 
         loop {
-            if total >= self.recv_buf.len() {
-                return Err(TransportError::RecvOverflow);
+            // Peek to learn the size of the next datagram without consuming it.
+            let peeked = self.recvmsg_into(total, MSG_PEEK | MSG_TRUNC)?;
+            if peeked == 0 {
+                break;
             }
 
-            // SAFETY: recv() on a valid netlink socket fd. We pass a pointer
-            // into recv_buf at offset `total` with the remaining capacity.
-            // The buffer is pre-allocated and total < recv_buf.len().
-            let n = unsafe {
-                recv(
-                    self.fd.as_raw_fd(),
-                    self.recv_buf.as_mut_ptr().add(total),
-                    self.recv_buf.len() - total,
-                    0,
-                )
-            };
-            if n < 0 {
-                return Err(TransportError::Io(last_os_error()));
+            // Grow if the datagram wouldn't fit in remaining capacity.
+            let needed = total + peeked;
+            if needed > self.recv_buf.len() {
+                if needed > MAX_RECV_BUF_SIZE {
+                    return Err(TransportError::RecvOverflow);
+                }
+                let mut new_size = self.recv_buf.len();
+                while new_size < needed {
+                    new_size = (new_size * 2).min(MAX_RECV_BUF_SIZE);
+                }
+                self.recv_buf.resize(new_size, 0);
             }
+
+            // Real recv — buffer is now big enough to hold the whole datagram.
+            let n = self.recvmsg_into(total, 0)?;
             if n == 0 {
                 break;
             }
-
-            let n = n as usize;
             total += n;
 
-            // Check if we've received a NLMSG_DONE or a non-multipart message
             if self.is_complete(&self.recv_buf[total - n..total]) {
                 break;
-            }
-
-            // Grow buffer if needed for next recv, up to the hard cap
-            if total >= self.recv_buf.len() {
-                let new_size = self.recv_buf.len() * 2;
-                if new_size > MAX_RECV_BUF_SIZE {
-                    return Err(TransportError::RecvOverflow);
-                }
-                self.recv_buf.resize(new_size, 0);
             }
         }
 
         Ok(&self.recv_buf[..total])
+    }
+
+    /// Call `recvmsg()` into `recv_buf` starting at `offset`, filling the
+    /// rest of the buffer. With `MSG_PEEK | MSG_TRUNC` flags, the return
+    /// value is the full datagram size (even if larger than the buffer)
+    /// and the data is left on the socket queue.
+    fn recvmsg_into(&mut self, offset: usize, flags: i32) -> Result<usize, TransportError> {
+        let mut iov = Iovec {
+            // SAFETY: offset <= recv_buf.len() is maintained by the caller
+            // (callers only advance offset by the prior return value, which
+            // is bounded by remaining capacity). The pointer is valid for
+            // the buffer's full capacity; recv only writes into iov_len bytes.
+            iov_base: unsafe { self.recv_buf.as_mut_ptr().add(offset) },
+            iov_len: self.recv_buf.len() - offset,
+        };
+        let mut msg = Msghdr {
+            msg_name: core::ptr::null_mut(),
+            msg_namelen: 0,
+            msg_iov: &raw mut iov,
+            msg_iovlen: 1,
+            msg_control: core::ptr::null_mut(),
+            msg_controllen: 0,
+            msg_flags: 0,
+        };
+        // SAFETY: valid netlink fd, msg points at a correctly-initialized
+        // Msghdr with a single Iovec covering writable space in recv_buf.
+        let n = unsafe { recvmsg(self.fd.as_raw_fd(), &raw mut msg, flags) };
+        if n < 0 {
+            return Err(TransportError::Io(last_os_error()));
+        }
+        Ok(n as usize)
     }
 
     /// Check if the last chunk of received data contains NLMSG_DONE
