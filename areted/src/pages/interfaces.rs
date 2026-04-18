@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
 
-use itertools::Itertools;
 use maud::{Markup, html};
 use netlink::{Bump, FullInterface};
 use salvo::prelude::*;
@@ -10,7 +9,7 @@ use crate::{
     api,
     config::{
         daemon::SharedSwitch,
-        dataplane::{BridgeConfig, PortSpeed},
+        dataplane::{BridgeConfig, PortConfig, PortFec, PortSpeed},
     },
     page::{Fragment, Page},
     pages::{VLAN_MAX, VLAN_MIN, format_vlan_list, parse_vlan_list},
@@ -180,6 +179,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
 
 fn port_row(port: &FullInterface) -> Markup {
     let native = port.vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
+    let vlan_list = format_vlan_list(port.vlans);
     html! {
         tr id=(format!("row-{}", port.name)) {
             td { (port.name) }
@@ -187,7 +187,7 @@ fn port_row(port: &FullInterface) -> Markup {
             td { (port.oper_state) }
             td { (port.mtu) }
             td { (port.speed.and_then(|val| PortSpeed::from_kernel(val).map(|sp| sp.to_string())).unwrap_or_default()) }
-            td { (port.vlans.iter().map(|v| v.vid).join(",")) }
+            td { (vlan_list) }
             td { (native.map(|v| v.to_string()).unwrap_or_default()) }
             td { (port.master_name.unwrap_or("")) }
             td {
@@ -203,7 +203,7 @@ fn port_row(port: &FullInterface) -> Markup {
                             port.name,
                             port.is_admin_up(),
                             &port.mtu.to_string(),
-                            &format_vlan_list(port.vlans),
+                            &vlan_list,
                             &native.map(|vid| vid.to_string()).unwrap_or_default(),
                             &FieldErrors::default(),
                         ))
@@ -288,7 +288,11 @@ fn edit_dialog_content(
                 hx-include=(format!("#editform-{}", name))
                 hx-target=(format!("#dialog-{} article", name))
                 hx-swap="innerHTML"
-            { "Submit" }
+                hx-disabled-elt="this, previous button"
+            {
+                span.htmx-indicator aria-busy="true" {}
+                span.htmx-label { "Submit" }
+            }
         }
     }
 }
@@ -352,14 +356,60 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
 
-    tracing::info!("raw: {form:?}");
-    tracing::info!("validated: {validated:?}");
+    let mut actual_ports = match api::ports::read_kernel(&mut manager) {
+        Ok(p) => p,
+        Err(e) => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(format!("read kernel: {e}"));
+            return;
+        }
+    };
+
+    let actual = match actual_ports.iter_mut().find(|p| p.name == port_name) {
+        Some(a) => a,
+        None => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(format!("port not found: {port_name}"));
+            return;
+        }
+    };
+
+    let mut desired = PortConfig {
+        name: actual.name.clone(),
+        description: String::new(),
+        admin_up: validated.enabled,
+        mtu: validated.mtu as u32,
+        speed: actual.speed.unwrap_or(PortSpeed::Auto),
+        fec: actual.fec.unwrap_or(PortFec::Auto),
+        allowed_vlans: validated.vlans,
+        native_vlan: validated.native_vlan,
+        controller: actual.controller,
+        breakout: actual.breakout,
+    };
+
+    let plan = api::ports::plan_port(&mut desired, actual);
+    tracing::info!(%plan);
+
+    if let Err(e) = api::ports::apply_plan(&mut manager, &plan) {
+        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+        res.render(format!("apply: {e}"));
+        return;
+    }
 
     let arena = Bump::new();
-    let port = manager
-        .get_full_interface_by_name(&arena, &port_name)
-        .unwrap()
-        .unwrap();
+    let port = match manager.get_full_interface_by_name(&arena, &port_name) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            res.status_code(StatusCode::NOT_FOUND);
+            res.render(format!("port disappeared after apply: {port_name}"));
+            return;
+        }
+        Err(e) => {
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            res.render(format!("re-read: {e}"));
+            return;
+        }
+    };
 
     res.headers_mut().insert(
         "HX-Retarget",

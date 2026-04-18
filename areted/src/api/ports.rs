@@ -220,7 +220,7 @@ fn execute_op(manager: &mut SwitchManager, op: &PortOp) -> Result<(), TransportE
     }
 }
 
-fn apply_plan(manager: &mut SwitchManager, plan: &PortPlan) -> Result<(), PortsError> {
+pub fn apply_plan(manager: &mut SwitchManager, plan: &PortPlan) -> Result<(), PortsError> {
     for op in &plan.ops {
         tracing::debug!(port = %plan.port_name, %op, "applying");
         execute_op(manager, op).context(ApplySnafu {

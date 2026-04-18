@@ -37,6 +37,16 @@ impl Page {
                               display: flex;
                               flex-direction: column-reverse;
                         }
+                        .htmx-indicator { display: none; }
+                        .htmx-request { position: relative; }
+                        .htmx-request .htmx-indicator {
+                          display: inline-block;
+                          position: absolute;
+                          top: 50%;
+                          left: 50%;
+                          transform: translate(-50%, -50%);
+                        }
+                        .htmx-request .htmx-label { visibility: hidden; }
                         "
                     }
                     @if let Some(extra) = &self.head_extra {
