@@ -118,6 +118,7 @@ pub struct LinkInfo<'a> {
     pub master_index: Option<u32>,
     pub link_kind: Option<&'a str>,
     pub link_data: Option<LinkData>,
+    pub stats: Option<LinkStats>,
 }
 
 /// Result of a full link dump, with O(1) index lookup.
@@ -155,6 +156,7 @@ struct LinkInfoBuilder<'a> {
     master_index: Option<u32>,
     link_kind: Option<&'a str>,
     link_data: Option<LinkData>,
+    stats: Option<LinkStats>,
 }
 
 impl<'a> LinkInfoBuilder<'a> {
@@ -170,6 +172,7 @@ impl<'a> LinkInfoBuilder<'a> {
             master_index: self.master_index,
             link_kind: self.link_kind,
             link_data: self.link_data,
+            stats: self.stats,
         })
     }
 }
@@ -211,6 +214,9 @@ impl<'a> AttributeVisitor for LinkAttrVisitor<'a> {
             }
             IFLA_MASTER => {
                 self.builder.master_index = Some(attr_u32(data)?);
+            }
+            IFLA_STATS64 => {
+                self.builder.stats = parse_link_stats64(data);
             }
             IFLA_LINKINFO => {
                 let mut visitor = LinkInfoAttrVisitor::new(self.arena);
@@ -340,6 +346,30 @@ impl AttributeVisitor for VlanDataVisitor {
         }
         Ok(())
     }
+}
+
+/// Parse an IFLA_STATS64 payload. Fields are native-endian u64s laid out in
+/// the order of `struct rtnl_link_stats64`. The struct has grown over kernel
+/// versions, so we bounds-check before each read and return None if truncated.
+fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
+    // We read the first 10 u64s (80 bytes). Every kernel since stats64 was
+    // introduced has at least this many fields.
+    if data.len() < 80 {
+        return None;
+    }
+    let read = |off: usize| u64::from_ne_bytes(data[off..off + 8].try_into().unwrap());
+    Some(LinkStats {
+        rx_packets: read(0),
+        tx_packets: read(8),
+        rx_bytes: read(16),
+        tx_bytes: read(24),
+        rx_errors: read(32),
+        tx_errors: read(40),
+        rx_dropped: read(48),
+        tx_dropped: read(56),
+        multicast: read(64),
+        collisions: read(72),
+    })
 }
 
 // --- Request building ---

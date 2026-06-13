@@ -71,6 +71,39 @@ pub struct VlanData {
     pub protocol: u16,
 }
 
+/// Subset of the kernel's `rtnl_link_stats64`. Field order matches the kernel
+/// struct so offsets line up with the wire format.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct LinkStats {
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_errors: u64,
+    pub tx_errors: u64,
+    pub rx_dropped: u64,
+    pub tx_dropped: u64,
+    pub multicast: u64,
+    pub collisions: u64,
+    // --- Not yet parsed; add when needed ---
+    // pub rx_length_errors: u64,
+    // pub rx_over_errors: u64,
+    // pub rx_crc_errors: u64,
+    // pub rx_frame_errors: u64,
+    // pub rx_fifo_errors: u64,
+    // pub rx_missed_errors: u64,
+    // pub tx_aborted_errors: u64,
+    // pub tx_carrier_errors: u64,
+    // pub tx_fifo_errors: u64,
+    // pub tx_heartbeat_errors: u64,
+    // pub tx_window_errors: u64,
+    // pub rx_compressed: u64,
+    // pub tx_compressed: u64,
+    // pub rx_nohandler: u64,
+    // pub rx_otherhost_dropped: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum LinkData {
