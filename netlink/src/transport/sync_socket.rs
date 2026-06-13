@@ -18,6 +18,11 @@ pub struct NetlinkSocket {
     fd: OwnedFd,
     pub send_buf: Vec<u8>,
     recv_buf: Vec<u8>,
+    /// Upper bound on how large `recv_buf` may grow while accumulating a single
+    /// multipart response. Defaults to [`MAX_RECV_BUF_SIZE`]; raise it with
+    /// [`set_max_recv_buf`](NetlinkSocket::set_max_recv_buf) for very large
+    /// dumps (e.g. a full BGP route table).
+    max_recv_buf: usize,
     seq: u32,
 }
 
@@ -64,8 +69,20 @@ impl NetlinkSocket {
             fd,
             send_buf: Vec::with_capacity(512),
             recv_buf: vec![0u8; RECV_BUF_SIZE],
+            max_recv_buf: MAX_RECV_BUF_SIZE,
             seq: 1,
         })
+    }
+
+    /// Set the maximum size `recv_buf` may grow to while accumulating a single
+    /// multipart response. A response that would exceed this fails with
+    /// [`TransportError::RecvOverflow`].
+    ///
+    /// The default ([`MAX_RECV_BUF_SIZE`], 16 MiB) is ample for link, address,
+    /// neighbour, and bridge-VLAN dumps. Raise it before dumping a very large
+    /// table — e.g. a full-table BGP router's routes can run to tens of MiB.
+    pub fn set_max_recv_buf(&mut self, bytes: usize) {
+        self.max_recv_buf = bytes;
     }
 
     /// Get the next sequence number and increment.
@@ -108,12 +125,12 @@ impl NetlinkSocket {
             // Grow if the datagram wouldn't fit in remaining capacity.
             let needed = total + peeked;
             if needed > self.recv_buf.len() {
-                if needed > MAX_RECV_BUF_SIZE {
+                if needed > self.max_recv_buf {
                     return Err(TransportError::RecvOverflow);
                 }
                 let mut new_size = self.recv_buf.len();
                 while new_size < needed {
-                    new_size = (new_size * 2).min(MAX_RECV_BUF_SIZE);
+                    new_size = (new_size * 2).min(self.max_recv_buf);
                 }
                 self.recv_buf.resize(new_size, 0);
             }

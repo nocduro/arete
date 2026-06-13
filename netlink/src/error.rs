@@ -15,8 +15,6 @@ pub enum ParseError {
     MissingFamilyId,
     /// A required attribute was missing from a netlink response.
     MissingAttribute(&'static str),
-    /// An interface index or allocation size exceeded safe limits.
-    IndexOutOfRange(u32),
 }
 
 impl fmt::Display for ParseError {
@@ -33,7 +31,6 @@ impl fmt::Display for ParseError {
             Self::TruncatedMessage => write!(f, "truncated netlink message"),
             Self::NetlinkError(code) => write!(f, "netlink error {code}"),
             Self::MissingFamilyId => write!(f, "missing generic netlink family ID"),
-            Self::IndexOutOfRange(idx) => write!(f, "interface index {idx} out of range"),
             Self::MissingAttribute(name) => write!(f, "missing required attribute: {name}"),
         }
     }

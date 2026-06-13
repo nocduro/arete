@@ -251,8 +251,17 @@ pub fn patch_length(buf: &mut [u8], header_offset: usize) {
 }
 
 /// Write a netlink attribute header + raw data.
+///
+/// # Panics
+/// The netlink wire format stores `nla_len` as a `u16`, so an attribute
+/// (header + data) cannot exceed 65535 bytes. Building one larger is a
+/// programmer error and panics rather than silently truncating the length.
 pub fn write_attr(buf: &mut Vec<u8>, nla_type: u16, data: &[u8]) {
     let total_len = NL_ATTR_HEADER_SIZE + data.len();
+    assert!(
+        total_len <= u16::MAX as usize,
+        "netlink attribute length {total_len} exceeds u16::MAX"
+    );
     let hdr = NlAttrHeader {
         len: total_len as u16,
         r#type: nla_type,
@@ -280,8 +289,16 @@ pub fn write_attr_u32(buf: &mut Vec<u8>, nla_type: u16, val: u32) {
 }
 
 /// Write a null-terminated string attribute.
+///
+/// # Panics
+/// Panics if the attribute (header + string + NUL) exceeds 65535 bytes, the
+/// maximum a `u16` `nla_len` can encode. See [`write_attr`].
 pub fn write_attr_str(buf: &mut Vec<u8>, nla_type: u16, s: &str) {
     let total_len = NL_ATTR_HEADER_SIZE + s.len() + 1; // +1 for null
+    assert!(
+        total_len <= u16::MAX as usize,
+        "netlink string attribute length {total_len} exceeds u16::MAX"
+    );
     let hdr = NlAttrHeader {
         len: total_len as u16,
         r#type: nla_type,
@@ -306,8 +323,17 @@ pub fn begin_nested(buf: &mut Vec<u8>, nla_type: u16) -> usize {
 }
 
 /// Finish a nested attribute by patching its length.
+///
+/// # Panics
+/// Panics if the nested attribute spans more than 65535 bytes, the maximum a
+/// `u16` `nla_len` can encode. See [`write_attr`].
 pub fn finish_nested(buf: &mut [u8], nested_offset: usize, current_len: usize) {
-    let len = (current_len - nested_offset) as u16;
+    let span = current_len - nested_offset;
+    assert!(
+        span <= u16::MAX as usize,
+        "nested netlink attribute length {span} exceeds u16::MAX"
+    );
+    let len = span as u16;
     buf[nested_offset..nested_offset + 2].copy_from_slice(&len.to_ne_bytes());
 }
 

@@ -63,11 +63,6 @@ pub const RTM_GETLINK: u16 = 18;
 
 pub const IFF_UP: u32 = 1 << 0;
 
-/// Maximum interface index we'll accept. Linux ifindex values are positive i32,
-/// but in practice even large switches have < 10,000 interfaces. This cap
-/// prevents a malformed index from causing a multi-GB lookup table allocation.
-pub const MAX_IFINDEX: u32 = 100_000;
-
 // --- IFLA attribute constants ---
 
 pub const IFLA_ADDRESS: u16 = 1;
@@ -121,20 +116,19 @@ pub struct LinkInfo<'a> {
     pub stats: Option<LinkStats>,
 }
 
-/// Result of a full link dump, with O(1) index lookup.
+/// Result of a full link dump. `interfaces` is sorted by interface index, so
+/// [`by_index`](LinkDump::by_index) is an O(log n) binary search.
 pub struct LinkDump<'a> {
     pub interfaces: BVec<'a, LinkInfo<'a>>,
-    /// Maps ifindex -> position in `interfaces`. u16::MAX means absent.
-    index_to_pos: &'a [u16],
 }
 
 impl<'a> LinkDump<'a> {
     pub fn by_index(&self, index: u32) -> Option<&LinkInfo<'a>> {
-        let pos = *self.index_to_pos.get(index as usize)?;
-        if pos == u16::MAX {
-            return None;
-        }
-        self.interfaces.get(pos as usize)
+        let pos = self
+            .interfaces
+            .binary_search_by_key(&index, |i| i.index)
+            .ok()?;
+        self.interfaces.get(pos)
     }
 
     pub fn master_of(&self, iface: &LinkInfo<'a>) -> Option<&LinkInfo<'a>> {
@@ -352,23 +346,26 @@ impl AttributeVisitor for VlanDataVisitor {
 /// the order of `struct rtnl_link_stats64`. The struct has grown over kernel
 /// versions, so we bounds-check before each read and return None if truncated.
 fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
-    // We read the first 10 u64s (80 bytes). Every kernel since stats64 was
-    // introduced has at least this many fields.
-    if data.len() < 80 {
-        return None;
-    }
-    let read = |off: usize| u64::from_ne_bytes(data[off..off + 8].try_into().unwrap());
+    // We read the first 10 u64s. Every kernel since stats64 was introduced has
+    // at least this many fields, but the struct has grown over versions, so we
+    // bounds-check the 80 bytes up front and return None on a truncated attr
+    // rather than panicking. chunks_exact then yields exactly-8-byte slices,
+    // so the try_into can't fail and the unwrap is infallible by construction.
+    let mut it = data
+        .get(..80)?
+        .chunks_exact(8)
+        .map(|c| u64::from_ne_bytes(c.try_into().unwrap()));
     Some(LinkStats {
-        rx_packets: read(0),
-        tx_packets: read(8),
-        rx_bytes: read(16),
-        tx_bytes: read(24),
-        rx_errors: read(32),
-        tx_errors: read(40),
-        rx_dropped: read(48),
-        tx_dropped: read(56),
-        multicast: read(64),
-        collisions: read(72),
+        rx_packets: it.next()?,
+        tx_packets: it.next()?,
+        rx_bytes: it.next()?,
+        tx_bytes: it.next()?,
+        rx_errors: it.next()?,
+        tx_errors: it.next()?,
+        rx_dropped: it.next()?,
+        tx_dropped: it.next()?,
+        multicast: it.next()?,
+        collisions: it.next()?,
     })
 }
 
@@ -701,8 +698,9 @@ pub fn parse_link_get<'a>(
         let ifinfo = IfInfoMsg::read_from(payload)?;
         let attr_data = &payload[IFINFOMSG_SIZE..];
 
-        if ifinfo.index <= 0 || ifinfo.index as u32 > MAX_IFINDEX {
-            return Err(ParseError::IndexOutOfRange(ifinfo.index as u32));
+        // Valid indices are always positive; a non-positive value is malformed.
+        if ifinfo.index <= 0 {
+            return Ok(());
         }
 
         let mut visitor = LinkAttrVisitor::new(arena);
@@ -722,7 +720,6 @@ pub fn parse_link_get<'a>(
 /// Parse a link dump response from the receive buffer.
 pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>, ParseError> {
     let mut interfaces = BVec::new_in(arena);
-    let mut max_index: u32 = 0;
 
     for_each_message(data, |header, payload| {
         if header.r#type != RTM_NEWLINK {
@@ -732,11 +729,10 @@ pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>,
         let ifinfo = IfInfoMsg::read_from(payload)?;
         let attr_data = &payload[IFINFOMSG_SIZE..];
 
-        // Wire format is i32 but valid indices are always positive. Reject
-        // negative values (which wrap to huge u32) and anything beyond our
-        // cap to prevent multi-GB lookup table allocations.
-        if ifinfo.index <= 0 || ifinfo.index as u32 > MAX_IFINDEX {
-            return Err(ParseError::IndexOutOfRange(ifinfo.index as u32));
+        // Wire format is i32 but valid indices are always positive; a
+        // non-positive value (which would wrap to a huge u32) is malformed.
+        if ifinfo.index <= 0 {
+            return Ok(());
         }
 
         let mut visitor = LinkAttrVisitor::new(arena);
@@ -744,26 +740,14 @@ pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>,
         visitor.builder.flags = ifinfo.flags;
 
         walk_attributes(attr_data, &mut visitor)?;
-        let info = visitor.builder.finish()?;
-
-        if info.index > max_index {
-            max_index = info.index;
-        }
-        interfaces.push(info);
+        interfaces.push(visitor.builder.finish()?);
         Ok(())
     })?;
 
-    // Build index lookup table
-    let table_size = max_index as usize + 1;
-    let table = arena.alloc_slice_fill_copy(table_size, u16::MAX);
-    for (pos, iface) in interfaces.iter().enumerate() {
-        if (iface.index as usize) < table_size {
-            table[iface.index as usize] = pos as u16;
-        }
-    }
+    // Sort by index so by_index can binary-search. The kernel usually dumps in
+    // ascending index order already, making this close to a no-op, but we don't
+    // rely on that. Memory is O(interfaces), independent of the index values.
+    interfaces.sort_unstable_by_key(|i| i.index);
 
-    Ok(LinkDump {
-        interfaces,
-        index_to_pos: table,
-    })
+    Ok(LinkDump { interfaces })
 }

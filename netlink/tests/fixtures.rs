@@ -178,8 +178,18 @@ fn single_link_by_index_and_name_match() {
         return;
     };
     let arena = Bump::new();
-    let a = parse_link_get(&arena, &by_idx).unwrap().expect("by index");
-    let b = parse_link_get(&arena, &by_name).unwrap().expect("by name");
+    let mut a = parse_link_get(&arena, &by_idx).unwrap().expect("by index");
+    let mut b = parse_link_get(&arena, &by_name).unwrap().expect("by name");
+    // The two fixtures were captured moments apart, so the live IFLA_STATS64
+    // counters differ. Confirm both parsed stats, then exclude them from the
+    // identity comparison — this test is about by-index vs by-name returning
+    // the same interface, not about matching volatile counters.
+    assert!(
+        a.stats.is_some() && b.stats.is_some(),
+        "expected IFLA_STATS64 in both fixtures"
+    );
+    a.stats = None;
+    b.stats = None;
     assert_eq!(a, b);
 }
 

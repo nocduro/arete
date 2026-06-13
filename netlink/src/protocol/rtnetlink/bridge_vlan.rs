@@ -45,20 +45,19 @@ pub struct BridgeVlanDumpEntry<'a> {
     pub vlans: BVec<'a, BridgeVlanEntry>,
 }
 
-/// Result of a bridge VLAN dump, with O(1) index lookup.
+/// Result of a bridge VLAN dump. `entries` is sorted by interface index, so
+/// [`by_index`](BridgeVlanDump::by_index) is an O(log n) binary search.
 pub struct BridgeVlanDump<'a> {
     pub entries: BVec<'a, BridgeVlanDumpEntry<'a>>,
-    /// Maps ifindex -> position in `entries`. u16::MAX means absent.
-    index_to_pos: &'a [u16],
 }
 
 impl<'a> BridgeVlanDump<'a> {
     pub fn by_index(&self, index: u32) -> Option<&BridgeVlanDumpEntry<'a>> {
-        let pos = *self.index_to_pos.get(index as usize)?;
-        if pos == u16::MAX {
-            return None;
-        }
-        self.entries.get(pos as usize)
+        let pos = self
+            .entries
+            .binary_search_by_key(&index, |e| e.index)
+            .ok()?;
+        self.entries.get(pos)
     }
 }
 
@@ -147,7 +146,6 @@ pub fn parse_bridge_vlan_dump<'a>(
     data: &[u8],
 ) -> Result<BridgeVlanDump<'a>, ParseError> {
     let mut entries = BVec::new_in(arena);
-    let mut max_index: u32 = 0;
 
     for_each_message(data, |header, payload| {
         if header.r#type != RTM_NEWLINK {
@@ -165,9 +163,6 @@ pub fn parse_bridge_vlan_dump<'a>(
         walk_attributes(attr_data, &mut visitor)?;
 
         if !visitor.vlans.is_empty() {
-            if index > max_index {
-                max_index = index;
-            }
             visitor.vlans.sort_unstable_by_key(|v| v.vid);
             entries.push(BridgeVlanDumpEntry {
                 index,
@@ -177,23 +172,11 @@ pub fn parse_bridge_vlan_dump<'a>(
         Ok(())
     })?;
 
-    // Build index lookup table
-    let table_size = if entries.is_empty() {
-        0
-    } else {
-        max_index as usize + 1
-    };
-    let table = arena.alloc_slice_fill_copy(table_size, u16::MAX);
-    for (pos, entry) in entries.iter().enumerate() {
-        if (entry.index as usize) < table_size {
-            table[entry.index as usize] = pos as u16;
-        }
-    }
+    // Sort by index so by_index can binary-search. Memory is O(entries),
+    // independent of how large the index values are.
+    entries.sort_unstable_by_key(|e| e.index);
 
-    Ok(BridgeVlanDump {
-        entries,
-        index_to_pos: table,
-    })
+    Ok(BridgeVlanDump { entries })
 }
 
 // --- Write support: add/remove VLANs on bridge ports ---

@@ -34,20 +34,20 @@ pub const ETHTOOL_A_HEADER_FLAGS: u16 = 3;
 
 // --- Output type ---
 
-/// Result of a full ethtool linkmodes dump, with O(1) index lookup.
+/// Result of a full ethtool linkmodes dump. `modes` is sorted by interface
+/// index, so [`by_index`](EthtoolLinkModeDump::by_index) is an O(log n) binary
+/// search.
 pub struct EthtoolLinkModeDump<'a> {
     pub modes: BVec<'a, EthtoolLinkMode<'a>>,
-    /// Maps ifindex -> position in `modes`. u16::MAX means absent.
-    index_to_pos: &'a [u16],
 }
 
 impl<'a> EthtoolLinkModeDump<'a> {
     pub fn by_index(&self, index: u32) -> Option<&EthtoolLinkMode<'a>> {
-        let pos = *self.index_to_pos.get(index as usize)?;
-        if pos == u16::MAX {
-            return None;
-        }
-        self.modes.get(pos as usize)
+        let pos = self
+            .modes
+            .binary_search_by_key(&index, |m| m.dev_index)
+            .ok()?;
+        self.modes.get(pos)
     }
 }
 
@@ -288,7 +288,6 @@ pub fn parse_linkmodes_dump<'a>(
     data: &[u8],
 ) -> Result<EthtoolLinkModeDump<'a>, ParseError> {
     let mut modes = BVec::new_in(arena);
-    let mut max_index: u32 = 0;
 
     for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
@@ -298,24 +297,13 @@ pub fn parse_linkmodes_dump<'a>(
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];
         let mut visitor = LinkModeVisitor::new(arena);
         walk_attributes(attr_data, &mut visitor)?;
-        let mode = visitor.builder.finish()?;
-        max_index = max_index.max(mode.dev_index);
-        modes.push(mode);
+        modes.push(visitor.builder.finish()?);
         Ok(())
     })?;
 
-    // Build index lookup table
-    let table_size = max_index as usize + 1;
-    let table = arena.alloc_slice_fill_copy(table_size, u16::MAX);
-    for (pos, mode) in modes.iter().enumerate() {
-        let idx = mode.dev_index as usize;
-        if idx < table_size {
-            table[idx] = pos as u16;
-        }
-    }
+    // Sort by index so by_index can binary-search. Memory is O(modes),
+    // independent of how large the dev_index values are.
+    modes.sort_unstable_by_key(|m| m.dev_index);
 
-    Ok(EthtoolLinkModeDump {
-        modes,
-        index_to_pos: table,
-    })
+    Ok(EthtoolLinkModeDump { modes })
 }

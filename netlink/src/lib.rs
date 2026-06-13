@@ -2,6 +2,17 @@
 //!
 //! Replaces rtnetlink + ethtool crates with arena-allocated, visitor-based
 //! parsing that minimizes heap allocations on the hot path.
+//!
+//! # Platform support
+//!
+//! This crate is **little-endian Linux only**. It speaks the kernel netlink
+//! ABI directly and assumes native (little-endian) byte order for host-endian
+//! fields, and the raw syscall layer in [`sys`] is built around the Linux
+//! `AF_NETLINK` socket interface. Building for any other target is a hard
+//! compile error rather than a silent runtime misbehavior.
+
+#[cfg(not(all(target_os = "linux", target_endian = "little")))]
+compile_error!("the netlink_arena crate supports little-endian Linux targets only");
 
 pub mod error;
 pub mod protocol;
@@ -81,7 +92,7 @@ impl<'a> FullInterface<'a> {
 }
 
 /// Merge rtnetlink link dump with ethtool link mode and bridge VLAN data.
-/// All lookups are O(1) by interface index.
+/// Lookups are O(log n) binary searches by interface index.
 pub fn merge_link_ethtool<'a>(
     arena: &'a Bump,
     links: &LinkDump<'a>,
