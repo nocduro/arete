@@ -4,7 +4,7 @@
 # remote process and returns you to this shell.
 set -eu
 
-SWITCH=root@192.168.0.56
+SWITCH=root@192.168.0.127
 DEST=/root/areted
 
 cd "$(dirname "$0")"

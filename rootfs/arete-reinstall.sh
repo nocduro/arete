@@ -5,7 +5,7 @@
 # Usage:
 #   1. Copy a new installer to the switch:
 #      scp onie-installer.bin root@switch:/mnt/config/
-#   2. Run this script:
+#   2. Run this script on the switch:
 #      arete-reinstall
 #
 # What happens:

@@ -67,6 +67,12 @@ picocom -b 115200 --logfile /tmp/switch-log.txt /dev/ttyUSB0
 
 Exit picocom with: Ctrl-a Ctrl-x
 
+### Connecting over SSH
+
+Copy your SSH key to the switch `ssh-copy-id root@192.168.0.127`
+
+Then SSH without entering password: `ssh root@192.168.0.127`
+
 ## Reinstalling OS from a shell on the switch
 
 During development we may want to fully reinstall the OS.
