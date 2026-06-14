@@ -6,6 +6,7 @@ pub mod index;
 pub mod interfaces;
 pub mod login;
 pub mod routes;
+pub mod stats;
 
 const DEFAULT_REDIRECT: &str = "/";
 

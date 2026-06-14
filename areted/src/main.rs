@@ -14,8 +14,10 @@ mod auth;
 mod config;
 mod page;
 mod pages;
+mod stats;
 mod tcp;
 mod tls;
+mod util;
 
 #[derive(RustEmbed)]
 #[folder = "static"]
@@ -73,7 +75,32 @@ async fn main() {
     let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(
         netlink::SwitchManager::new().expect("netlink init"),
     ));
-    let inject = InjectState { state, switch };
+
+    // Throughput sampler: a dedicated blocking thread with its own netlink
+    // socket, broadcasting per-port rates to SSE subscribers. It parks while no
+    // one is watching the stats page.
+    let (broadcaster, sample) = stats::sample_channel(16);
+    {
+        let socket =
+            netlink::transport::sync_socket::NetlinkSocket::new(netlink::sys::NETLINK_ROUTE)
+                .expect("stats netlink socket");
+        std::thread::Builder::new()
+            .name("stats-sampler".into())
+            .spawn(move || {
+                broadcaster.worker(
+                    socket,
+                    std::time::Duration::from_millis(500), // broadcast cadence
+                    std::time::Duration::from_millis(250), // sample window
+                )
+            })
+            .expect("spawn stats sampler");
+    }
+
+    let inject = InjectState {
+        state,
+        switch,
+        sample,
+    };
 
     let compression = Compression::new()
         .disable_all()
@@ -103,6 +130,8 @@ async fn main() {
         .push(Router::with_path("interfaces/reconcile").post(pages::interfaces::reconcile))
         .push(Router::with_path("interfaces/edit/{name}").put(pages::interfaces::edit_interface))
         .push(Router::with_path("routes").get(pages::routes::html))
+        .push(Router::with_path("stats").get(pages::stats::stats))
+        .push(Router::with_path("stats/stream").get(pages::stats::stream))
         .push(Router::with_path("bridge").get(pages::bridge::html))
         .push(Router::with_path("bridge/reconcile").post(pages::bridge::reconcile))
         .push(Router::with_path("bridge/delete").post(pages::bridge::delete))

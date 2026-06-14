@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use maud::{Markup, html};
 use netlink::{Bump, FullInterface};
 use salvo::prelude::*;
@@ -13,6 +11,7 @@ use crate::{
     },
     page::{Fragment, Page},
     pages::{VLAN_MAX, VLAN_MIN, format_vlan_list, parse_vlan_list},
+    util::nat_cmp,
 };
 
 #[derive(Debug, Deserialize, Extractible)]
@@ -113,14 +112,6 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
             native_vlan,
         })
     }
-}
-
-fn nat_cmp(a: &str, b: &str) -> Ordering {
-    fn nat_key(s: &str) -> (&str, u32) {
-        let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
-        (&s[..i], s[i..].parse().unwrap_or(0))
-    }
-    nat_key(a).cmp(&nat_key(b))
 }
 
 #[handler]

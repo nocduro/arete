@@ -93,6 +93,7 @@ dependencies = [
  "rustls",
  "salvo",
  "salvo-compression",
+ "salvo_extra",
  "serde",
  "serde_json",
  "sha2",
@@ -2281,6 +2282,21 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "salvo_extra"
+version = "0.89.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4929b192e8563f228f4f0686b3bf33a33752cfc8e5b03ed409859504c4b2ce2"
+dependencies = [
+ "futures-util",
+ "pin-project",
+ "salvo_core",
+ "serde",
+ "serde_json",
+ "tokio",
  "tracing",
 ]
 

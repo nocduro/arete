@@ -76,6 +76,7 @@ pub type SharedSwitch = Arc<tokio::sync::Mutex<netlink::SwitchManager>>;
 pub struct InjectState {
     pub state: SharedState,
     pub switch: SharedSwitch,
+    pub sample: crate::stats::SampleSubscriber,
 }
 
 #[handler]
@@ -89,6 +90,7 @@ impl InjectState {
     ) {
         depot.inject(self.state.clone());
         depot.inject(self.switch.clone());
+        depot.inject(self.sample.clone());
         ctrl.call_next(req, depot, res).await;
     }
 }
