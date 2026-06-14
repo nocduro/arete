@@ -14,9 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use netlink::Bump;
-use netlink::protocol::rtnetlink::link::{LinkDump, build_link_dump_request, parse_link_dump};
-use netlink::transport::sync_socket::NetlinkSocket;
+use netlink::{Bump, NetlinkRouteSocket};
 
 /// One interface's throughput over the most recent sample window.
 #[derive(Clone)]
@@ -72,7 +70,7 @@ pub struct SampleBroadcaster {
 impl SampleBroadcaster {
     pub fn worker(
         self,
-        mut socket: NetlinkSocket,
+        mut socket: NetlinkRouteSocket,
         broadcast_interval: Duration,
         sample_interval: Duration,
     ) {
@@ -104,25 +102,25 @@ impl SampleBroadcaster {
 
 /// Dump links twice `sample_interval` apart and compute per-port Mbps from the
 /// byte-counter delta. Switch ports (`swp*`) and management (`eth*`) only.
-fn collect(socket: &mut NetlinkSocket, sample_interval: Duration) -> Sample {
-    // One arena holds both dumps: the second `execute()` overwrites the socket
-    // recv buffer, but `parse_link_dump` copies everything it needs (names) into
-    // the arena, so `first` stays valid after the second dump.
+fn collect(socket: &mut NetlinkRouteSocket, sample_interval: Duration) -> Sample {
+    // One arena holds both dumps: the second dump overwrites the socket recv
+    // buffer, but `dump_links` copies everything it needs (names) into the
+    // arena, so `first` stays valid after the second dump.
     let arena = Bump::new();
 
-    let first = match dump(socket, &arena) {
+    let first = match socket.dump_links(&arena) {
         Ok(d) => d,
         Err(e) => {
-            tracing::warn!("stats: first link dump failed: {e}");
+            tracing::warn!("stats: first link dump failed: {e:?}");
             return Sample::empty();
         }
     };
     let t0 = Instant::now();
     std::thread::sleep(sample_interval);
-    let second = match dump(socket, &arena) {
+    let second = match socket.dump_links(&arena) {
         Ok(d) => d,
         Err(e) => {
-            tracing::warn!("stats: second link dump failed: {e}");
+            tracing::warn!("stats: second link dump failed: {e:?}");
             return Sample::empty();
         }
     };
@@ -161,14 +159,6 @@ fn to_mbps(bytes: u64, secs: f64) -> f64 {
         return 0.0;
     }
     (bytes as f64 * 8.0) / secs / 1_000_000.0
-}
-
-fn dump<'a>(socket: &mut NetlinkSocket, arena: &'a Bump) -> Result<LinkDump<'a>, String> {
-    let seq = socket.next_seq();
-    socket.send_buf.clear();
-    build_link_dump_request(&mut socket.send_buf, seq);
-    let raw = socket.execute().map_err(|e| format!("{e:?}"))?;
-    parse_link_dump(arena, raw).map_err(|e| format!("{e:?}"))
 }
 
 pub fn sample_channel(capacity: usize) -> (SampleBroadcaster, SampleSubscriber) {

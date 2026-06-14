@@ -81,9 +81,7 @@ async fn main() {
     // one is watching the stats page.
     let (broadcaster, sample) = stats::sample_channel(16);
     {
-        let socket =
-            netlink::transport::sync_socket::NetlinkSocket::new(netlink::sys::NETLINK_ROUTE)
-                .expect("stats netlink socket");
+        let socket = netlink::NetlinkRouteSocket::new().expect("stats netlink socket");
         std::thread::Builder::new()
             .name("stats-sampler".into())
             .spawn(move || {
