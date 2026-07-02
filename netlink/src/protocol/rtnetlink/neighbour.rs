@@ -144,7 +144,7 @@ impl AttributeVisitor for NeighAttrVisitor {
     fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
         match attr_type {
             NDA_DST => {
-                self.builder.dst = Some(attr_ip(self.family, data)?);
+                self.builder.dst = attr_ip_opt(self.family, data)?;
             }
             NDA_LLADDR => {
                 if data.len() >= 6 {

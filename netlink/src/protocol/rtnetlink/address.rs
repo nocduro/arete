@@ -149,13 +149,13 @@ impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
     fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
         match attr_type {
             IFA_ADDRESS => {
-                self.builder.address = Some(attr_ip(self.family, data)?);
+                self.builder.address = attr_ip_opt(self.family, data)?;
             }
             IFA_LOCAL => {
-                self.builder.local = Some(attr_ip(self.family, data)?);
+                self.builder.local = attr_ip_opt(self.family, data)?;
             }
             IFA_BROADCAST => {
-                self.builder.broadcast = Some(attr_ip(self.family, data)?);
+                self.builder.broadcast = attr_ip_opt(self.family, data)?;
             }
             IFA_LABEL => {
                 self.builder.label = Some(attr_str_arena(self.arena, data)?);

@@ -169,7 +169,17 @@ pub fn attr_ip(family: u8, data: &[u8]) -> Result<std::net::IpAddr, ParseError> 
             bytes.copy_from_slice(&data[..16]);
             Ok(IpAddr::V6(Ipv6Addr::from(bytes)))
         }
-        _ => Err(ParseError::TruncatedMessage),
+        _ => Err(ParseError::UnsupportedFamily(family)),
+    }
+}
+
+/// Like [`attr_ip`], but returns `Ok(None)` for address families other than
+/// AF_INET/AF_INET6 (e.g. AF_MPLS) instead of an error, so one exotic entry
+/// doesn't abort an entire dump.
+pub fn attr_ip_opt(family: u8, data: &[u8]) -> Result<Option<std::net::IpAddr>, ParseError> {
+    match family {
+        2 | 10 => attr_ip(family, data).map(Some),
+        _ => Ok(None),
     }
 }
 

@@ -170,6 +170,14 @@ fn build_vlan_add_tagged() {
     let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
     assert_eq!(ifinfo.family, 7); // AF_BRIDGE
     assert_eq!(ifinfo.index, 5);
+
+    // vlan_info entry: af_spec nest (4) + attr header (4), then flags, vid.
+    // Flags must pass through as given — no forced BRIDGE_VLAN_INFO_MASTER.
+    let entry = NLMSG_HEADER_SIZE + IFINFOMSG_SIZE + 8;
+    let flags = u16::from_ne_bytes([buf[entry], buf[entry + 1]]);
+    let vid = u16::from_ne_bytes([buf[entry + 2], buf[entry + 3]]);
+    assert_eq!(flags, 0);
+    assert_eq!(vid, 100);
 }
 
 #[test]
@@ -202,4 +210,11 @@ fn build_vlan_del_request_valid() {
     let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
     assert_eq!(ifinfo.family, 7); // AF_BRIDGE
     assert_eq!(ifinfo.index, 7);
+
+    // Deletes must target the port only: no BRIDGE_VLAN_INFO_MASTER.
+    let entry = NLMSG_HEADER_SIZE + IFINFOMSG_SIZE + 8;
+    let flags = u16::from_ne_bytes([buf[entry], buf[entry + 1]]);
+    let vid = u16::from_ne_bytes([buf[entry + 2], buf[entry + 3]]);
+    assert_eq!(flags, 0);
+    assert_eq!(vid, 200);
 }

@@ -131,13 +131,43 @@ fn parse_synthetic_link_dump() {
     assert_eq!(iface.name, "eth0");
     assert_eq!(iface.index, 3);
     assert_eq!(iface.mtu, 1500);
-    assert_eq!(iface.mac, Mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]));
+    assert_eq!(iface.mac, Some(Mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])));
     assert_eq!(iface.oper_state, netlink::types::OperState::Up);
 
     // Index lookup
     assert!(dump.by_index(3).is_some());
     assert_eq!(dump.by_index(3).unwrap().name, "eth0");
     assert!(dump.by_index(99).is_none());
+}
+
+#[test]
+fn parse_link_without_address_attr() {
+    // addr_len == 0 devices (WireGuard, tun) have no IFLA_ADDRESS; the
+    // dump must still parse with mac = None rather than failing.
+    let mut buf = Vec::new();
+    let msg_offset = write_header(&mut buf, RTM_NEWLINK, 0, 1);
+    let ifinfo = IfInfoMsg {
+        family: 0,
+        _pad: 0,
+        r#type: 0,
+        index: 9,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(&mut buf);
+    write_attr_str(&mut buf, IFLA_IFNAME, "wg0");
+    write_attr_u32(&mut buf, IFLA_MTU, 1420);
+    write_attr_u8(&mut buf, IFLA_OPERSTATE, 0);
+    patch_length(&mut buf, msg_offset);
+    let buf = with_done(buf);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+
+    assert_eq!(dump.interfaces.len(), 1);
+    let iface = &dump.interfaces[0];
+    assert_eq!(iface.name, "wg0");
+    assert_eq!(iface.mac, None);
 }
 
 #[test]
@@ -292,7 +322,7 @@ fn parse_link_get_single_interface() {
     assert_eq!(iface.name, "swp1");
     assert_eq!(iface.index, 5);
     assert_eq!(iface.mtu, 9216);
-    assert_eq!(iface.mac, Mac([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]));
+    assert_eq!(iface.mac, Some(Mac([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01])));
     assert_eq!(iface.flags & IFF_UP, IFF_UP);
     assert_eq!(iface.oper_state, netlink::types::OperState::Up);
 }

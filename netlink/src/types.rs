@@ -121,6 +121,12 @@ pub struct BridgeVlanEntry {
 }
 
 impl BridgeVlanEntry {
+    /// Also apply the operation to the bridge device itself, not just the
+    /// port (kernel `BRIDGE_VLAN_INFO_MASTER`). Rarely what you want: to
+    /// manage the bridge's own VLAN entries, target the bridge's ifindex
+    /// directly instead. Note that *deleting* with this flag removes the
+    /// VLAN from the bridge device even if other ports still use it.
+    pub const MASTER: u16 = 1 << 0;
     pub const PVID: u16 = 1 << 1;
     pub const UNTAGGED: u16 = 1 << 2;
 
@@ -155,8 +161,18 @@ impl BridgeVlanEntry {
 }
 
 /// Wrapper for displaying a MAC address as "aa:bb:cc:dd:ee:ff".
+///
+/// With the `serde` feature, serializes as that display string rather than
+/// a byte array — JSON consumers want "78:55:36:00:85:90", not `[120, ...]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mac(pub [u8; 6]);
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Mac {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
 
 impl std::fmt::Display for Mac {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -329,7 +329,9 @@ pub fn build_fec_set_request(
     config: FecConfig,
 ) -> usize {
     let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
+    // NLM_F_ACK is required: the kernel only replies to a successful SET when
+    // an ACK is requested, so without it receive() would block forever.
+    let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_ACK, seq);
 
     let genlhdr = GeNlMsgHeader {
         cmd: ETHTOOL_MSG_FEC_SET,

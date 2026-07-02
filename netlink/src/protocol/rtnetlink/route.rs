@@ -190,13 +190,13 @@ impl AttributeVisitor for RouteAttrVisitor {
     fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
         match attr_type {
             RTA_DST => {
-                self.builder.dst = Some(attr_ip(self.family, data)?);
+                self.builder.dst = attr_ip_opt(self.family, data)?;
             }
             RTA_GATEWAY => {
-                self.builder.gateway = Some(attr_ip(self.family, data)?);
+                self.builder.gateway = attr_ip_opt(self.family, data)?;
             }
             RTA_PREFSRC => {
-                self.builder.prefsrc = Some(attr_ip(self.family, data)?);
+                self.builder.prefsrc = attr_ip_opt(self.family, data)?;
             }
             RTA_OIF => {
                 self.builder.oif = Some(attr_u32(data)?);

@@ -107,7 +107,9 @@ pub struct LinkInfo<'a> {
     pub index: u32,
     pub flags: u32,
     pub mtu: u32,
-    pub mac: Mac,
+    /// Hardware address. `None` for interfaces without one (`addr_len == 0`
+    /// devices such as WireGuard and tun — the kernel omits IFLA_ADDRESS).
+    pub mac: Option<Mac>,
     pub oper_state: OperState,
     pub carrier: Option<u8>,
     pub master_index: Option<u32>,
@@ -160,7 +162,7 @@ impl<'a> LinkInfoBuilder<'a> {
             index: self.index.ok_or(ParseError::MissingIndex)?,
             flags: self.flags,
             mtu: self.mtu.ok_or(ParseError::MissingMtu)?,
-            mac: Mac(self.mac.ok_or(ParseError::MissingMac)?),
+            mac: self.mac.map(Mac),
             oper_state: OperState::from(self.oper_state.ok_or(ParseError::MissingOperState)?),
             carrier: self.carrier,
             master_index: self.master_index,

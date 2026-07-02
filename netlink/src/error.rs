@@ -6,13 +6,14 @@ pub enum ParseError {
     MissingIfName,
     MissingIndex,
     MissingMtu,
-    MissingMac,
     MissingOperState,
     InvalidUtf8,
     UnexpectedMessageType(u16),
     TruncatedMessage,
     NetlinkError(i32),
     MissingFamilyId,
+    /// An address attribute used a family other than AF_INET/AF_INET6.
+    UnsupportedFamily(u8),
     /// A required attribute was missing from a netlink response.
     MissingAttribute(&'static str),
 }
@@ -24,13 +25,15 @@ impl fmt::Display for ParseError {
             Self::MissingIfName => write!(f, "missing IFLA_IFNAME"),
             Self::MissingIndex => write!(f, "missing interface index"),
             Self::MissingMtu => write!(f, "missing IFLA_MTU"),
-            Self::MissingMac => write!(f, "missing IFLA_ADDRESS"),
             Self::MissingOperState => write!(f, "missing IFLA_OPERSTATE"),
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 in attribute"),
             Self::UnexpectedMessageType(t) => write!(f, "unexpected message type {t}"),
             Self::TruncatedMessage => write!(f, "truncated netlink message"),
             Self::NetlinkError(code) => write!(f, "netlink error {code}"),
             Self::MissingFamilyId => write!(f, "missing generic netlink family ID"),
+            Self::UnsupportedFamily(family) => {
+                write!(f, "unsupported address family {family}")
+            }
             Self::MissingAttribute(name) => write!(f, "missing required attribute: {name}"),
         }
     }

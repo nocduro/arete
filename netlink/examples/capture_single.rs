@@ -56,9 +56,16 @@ fn main() {
             } else {
                 "down"
             };
+            let mac = info.mac.map(|m| m.to_string());
             eprintln!(
                 "  {} (index={}) admin={} mtu={} mac={} oper={:?} kind={:?}",
-                info.name, info.index, admin, info.mtu, info.mac, info.oper_state, info.link_kind,
+                info.name,
+                info.index,
+                admin,
+                info.mtu,
+                mac.as_deref().unwrap_or("none"),
+                info.oper_state,
+                info.link_kind,
             );
         }
         None => {

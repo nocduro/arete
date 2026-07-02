@@ -48,7 +48,7 @@ fn link_dump_loopback() {
     assert_eq!(lo.name, "lo");
     assert_eq!(lo.index, 1);
     assert_eq!(lo.mtu, 65536);
-    assert_eq!(lo.mac, Mac([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]));
+    assert_eq!(lo.mac, Some(Mac([0x00, 0x00, 0x00, 0x00, 0x00, 0x00])));
     assert_eq!(lo.oper_state, OperState::Unknown); // loopback reports UNKNOWN
     assert!(lo.master_index.is_none());
     assert!(lo.link_kind.is_none());
@@ -66,7 +66,7 @@ fn link_dump_eth0() {
     assert_eq!(eth0.name, "eth0");
     assert_eq!(eth0.index, 2);
     assert_eq!(eth0.mtu, 1500);
-    assert_eq!(eth0.mac, Mac([0x78, 0x55, 0x36, 0x00, 0x85, 0x90]));
+    assert_eq!(eth0.mac, Some(Mac([0x78, 0x55, 0x36, 0x00, 0x85, 0x90])));
     assert_eq!(eth0.oper_state, OperState::Up);
     assert!(eth0.master_index.is_none());
 }
@@ -83,7 +83,7 @@ fn link_dump_wlan0() {
     assert_eq!(wlan0.name, "wlan0");
     assert_eq!(wlan0.index, 3);
     assert_eq!(wlan0.mtu, 1500);
-    assert_eq!(wlan0.mac, Mac([0x68, 0xc6, 0xac, 0x15, 0xec, 0x30]));
+    assert_eq!(wlan0.mac, Some(Mac([0x68, 0xc6, 0xac, 0x15, 0xec, 0x30])));
     assert_eq!(wlan0.oper_state, OperState::Down);
     assert!(wlan0.master_index.is_none());
 }
@@ -208,7 +208,7 @@ fn link_single_lo_by_index() {
     assert_eq!(info.name, "lo");
     assert_eq!(info.index, 1);
     assert_eq!(info.mtu, 65536);
-    assert_eq!(info.mac, Mac([0; 6]));
+    assert_eq!(info.mac, Some(Mac([0; 6])));
     assert_eq!(info.oper_state, OperState::Unknown);
     assert!(info.link_kind.is_none());
 }
@@ -226,7 +226,7 @@ fn link_single_eth0_by_index() {
     assert_eq!(info.name, "eth0");
     assert_eq!(info.index, 2);
     assert_eq!(info.mtu, 1500);
-    assert_eq!(info.mac, Mac([0x78, 0x55, 0x36, 0x00, 0x85, 0x90]));
+    assert_eq!(info.mac, Some(Mac([0x78, 0x55, 0x36, 0x00, 0x85, 0x90])));
     assert_eq!(info.oper_state, OperState::Up);
 }
 
@@ -245,7 +245,7 @@ fn link_single_eth0_by_name() {
     assert_eq!(info.name, "eth0");
     assert_eq!(info.index, 2);
     assert_eq!(info.mtu, 1500);
-    assert_eq!(info.mac, Mac([0x78, 0x55, 0x36, 0x00, 0x85, 0x90]));
+    assert_eq!(info.mac, Some(Mac([0x78, 0x55, 0x36, 0x00, 0x85, 0x90])));
     assert_eq!(info.oper_state, OperState::Up);
 }
 

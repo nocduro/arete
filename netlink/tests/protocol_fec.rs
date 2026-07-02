@@ -440,7 +440,9 @@ fn build_fec_set_manual_rs() {
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
-    assert_eq!(hdr.flags, NLM_F_REQUEST);
+    // NLM_F_ACK must be set or the kernel sends no reply on success and
+    // receive() blocks forever.
+    assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_ACK);
     assert_eq!(buf[NLMSG_HEADER_SIZE], ETHTOOL_MSG_FEC_SET);
 }
 
@@ -453,7 +455,7 @@ fn build_fec_set_auto() {
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
-    assert_eq!(hdr.flags, NLM_F_REQUEST);
+    assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_ACK);
     assert_eq!(buf[NLMSG_HEADER_SIZE], ETHTOOL_MSG_FEC_SET);
 }
 

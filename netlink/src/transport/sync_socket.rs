@@ -24,6 +24,13 @@ pub struct NetlinkSocket {
     /// dumps (e.g. a full BGP route table).
     max_recv_buf: usize,
     seq: u32,
+    /// Kernel-assigned port id for this socket (from `getsockname`). Unicast
+    /// replies carry it in `nlmsg_pid`; used to reject foreign datagrams.
+    portid: u32,
+    /// Sequence number of the outstanding request. Datagrams with any other
+    /// seq are stale (e.g. the tail of a dump abandoned after an error) and
+    /// are discarded rather than parsed as the current response.
+    pending_seq: u32,
 }
 
 impl NetlinkSocket {
@@ -61,8 +68,9 @@ impl NetlinkSocket {
         // SAFETY: getsockname() reads the kernel-assigned port ID back into addr.
         // We provide a correctly-sized SockaddrNl buffer and its length.
         let mut addrlen = size_of::<SockaddrNl>() as u32;
-        unsafe {
-            getsockname(fd.as_raw_fd(), &raw mut addr, &raw mut addrlen);
+        let ret = unsafe { getsockname(fd.as_raw_fd(), &raw mut addr, &raw mut addrlen) };
+        if ret < 0 {
+            return Err(TransportError::Io(last_os_error()));
         }
 
         Ok(Self {
@@ -71,6 +79,8 @@ impl NetlinkSocket {
             recv_buf: vec![0u8; RECV_BUF_SIZE],
             max_recv_buf: MAX_RECV_BUF_SIZE,
             seq: 1,
+            portid: addr.pid,
+            pending_seq: 0,
         })
     }
 
@@ -85,10 +95,12 @@ impl NetlinkSocket {
         self.max_recv_buf = bytes;
     }
 
-    /// Get the next sequence number and increment.
+    /// Get the next sequence number and increment. Also records it as the
+    /// outstanding request's seq, which `receive` validates replies against.
     pub fn next_seq(&mut self) -> u32 {
         let s = self.seq;
         self.seq = self.seq.wrapping_add(1);
+        self.pending_seq = s;
         s
     }
 
@@ -140,6 +152,15 @@ impl NetlinkSocket {
             if n == 0 {
                 break;
             }
+
+            // Discard datagrams that aren't replies to the outstanding
+            // request — e.g. the tail of a dump abandoned after an earlier
+            // error. Unicast replies always carry our portid and the
+            // request's seq; anything else would otherwise be parsed as the
+            // current response.
+            if !self.matches_pending(&self.recv_buf[total..total + n]) {
+                continue;
+            }
             total += n;
 
             if self.is_complete(&self.recv_buf[total - n..total]) {
@@ -179,6 +200,15 @@ impl NetlinkSocket {
             return Err(TransportError::Io(last_os_error()));
         }
         Ok(n as usize)
+    }
+
+    /// Check whether a received datagram belongs to the outstanding request.
+    /// A datagram too short to hold a header is not a valid reply either.
+    fn matches_pending(&self, datagram: &[u8]) -> bool {
+        match NlMsgHeader::read_from(datagram) {
+            Ok(hdr) => hdr.seq == self.pending_seq && hdr.pid == self.portid,
+            Err(_) => false,
+        }
     }
 
     /// Check if the last chunk of received data contains NLMSG_DONE

@@ -64,7 +64,8 @@ pub struct FullInterface<'a> {
     pub index: u32,
     pub flags: u32,
     pub mtu: u32,
-    pub mac: Mac,
+    /// Hardware address. `None` for interfaces without one (e.g. WireGuard, tun).
+    pub mac: Option<Mac>,
     pub oper_state: OperState,
     pub carrier: Option<u8>,
     pub master_index: Option<u32>,
@@ -245,7 +246,9 @@ impl NetlinkRouteSocket {
     /// Add one or more VLANs to a bridge port in a single kernel message.
     ///
     /// Each entry's `flags` is a combination of `BridgeVlanEntry::PVID` and/or
-    /// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN.
+    /// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN. Applies to
+    /// the given interface only; OR in `BridgeVlanEntry::MASTER` to also
+    /// apply to the bridge device itself.
     pub fn add_bridge_vlans(
         &mut self,
         index: u32,

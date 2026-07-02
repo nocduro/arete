@@ -350,6 +350,52 @@ fn parse_empty_route_dump() {
 }
 
 #[test]
+fn parse_dump_with_unknown_family_route() {
+    // An AF_MPLS (28) route in the dump must not abort parsing; its address
+    // attributes come back as None and later routes still parse.
+    let mut mpls = Vec::new();
+    let msg_offset = write_header(&mut mpls, RTM_NEWROUTE, 0, 1);
+    let rtmsg = RtMsg {
+        family: 28, // AF_MPLS
+        dst_len: 20,
+        src_len: 0,
+        tos: 0,
+        table: RT_TABLE_MAIN as u8,
+        protocol: RTPROT_STATIC,
+        scope: RT_SCOPE_UNIVERSE,
+        route_type: RTN_UNICAST,
+        flags: 0,
+    };
+    rtmsg.write_to(&mut mpls);
+    write_attr(&mut mpls, RTA_DST, &[0x00, 0x01, 0x00, 0x00]); // MPLS label stack entry
+    write_attr_u32(&mut mpls, RTA_OIF, 3);
+    patch_length(&mut mpls, msg_offset);
+
+    let mut buf = mpls;
+    buf.extend(build_newroute_v4(
+        Some([10, 0, 0, 0]),
+        24,
+        Some([192, 168, 1, 1]),
+        Some(2),
+        RT_TABLE_MAIN as u8,
+        RTPROT_STATIC,
+        RT_SCOPE_UNIVERSE,
+        RTN_UNICAST,
+        None,
+    ));
+    let buf = with_done(buf);
+
+    let arena = bumpalo::Bump::new();
+    let routes = parse_route_dump(&arena, &buf).unwrap();
+
+    assert_eq!(routes.len(), 2);
+    assert_eq!(routes[0].family, 28);
+    assert_eq!(routes[0].dst, None);
+    assert_eq!(routes[0].oif, Some(3));
+    assert_eq!(routes[1].dst, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0))));
+}
+
+#[test]
 fn parse_route_with_extended_table() {
     // Route with RTA_TABLE attribute (for table IDs > 255)
     let mut buf = Vec::new();

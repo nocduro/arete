@@ -13,7 +13,8 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
         .get_link_by_name(&arena, "eth0")
         .ok()
         .flatten()
-        .map(|i| i.mac.to_string())
+        .and_then(|i| i.mac)
+        .map(|m| m.to_string())
         .unwrap_or_else(|| "not found".to_string());
 
     let body = html! {

@@ -7,6 +7,9 @@ edition = "2024"
 bumpalo = { version = "3", features = ["collections"] }
 serde = { version = "1", features = ["derive"], optional = true }
 
+[dev-dependencies]
+serde_json = "1"
+
 
 [features]
 default = []
