@@ -27,6 +27,8 @@ pub const MAX_RECV_BUF_SIZE: usize = 16 * 1024 * 1024;
 pub const MSG_PEEK: i32 = 0x2;
 pub const MSG_TRUNC: i32 = 0x20;
 
+pub const EINTR: i32 = 4;
+
 #[repr(C)]
 pub struct SockaddrNl {
     pub family: u16,

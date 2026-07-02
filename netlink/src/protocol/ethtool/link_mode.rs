@@ -32,6 +32,10 @@ pub const ETHTOOL_A_HEADER_DEV_INDEX: u16 = 1;
 pub const ETHTOOL_A_HEADER_DEV_NAME: u16 = 2;
 pub const ETHTOOL_A_HEADER_FLAGS: u16 = 3;
 
+/// Sentinel the kernel reports when the link speed is not known
+/// (e.g. link down) — `SPEED_UNKNOWN` in `<linux/ethtool.h>`, (u32)-1.
+pub const SPEED_UNKNOWN: u32 = u32::MAX;
+
 // --- Output type ---
 
 /// Result of a full ethtool linkmodes dump. `modes` is sorted by interface
@@ -56,7 +60,9 @@ impl<'a> EthtoolLinkModeDump<'a> {
 pub struct EthtoolLinkMode<'a> {
     pub dev_name: &'a str,
     pub dev_index: u32,
-    pub speed: u32,
+    /// Link speed in Mb/s. `None` when the kernel reports [`SPEED_UNKNOWN`]
+    /// (e.g. link down) or omits the attribute.
+    pub speed: Option<u32>,
     pub duplex: Duplex,
     pub autoneg: bool,
     pub lanes: Option<u32>,
@@ -83,7 +89,7 @@ impl<'a> EthtoolLinkModeBuilder<'a> {
             dev_index: self
                 .dev_index
                 .ok_or(ParseError::MissingAttribute("dev_index"))?,
-            speed: self.speed.ok_or(ParseError::MissingAttribute("speed"))?,
+            speed: self.speed.filter(|&s| s != SPEED_UNKNOWN),
             duplex: Duplex::from(self.duplex.ok_or(ParseError::MissingAttribute("duplex"))?),
             autoneg: self
                 .autoneg

@@ -3,7 +3,7 @@
 // provides a builder that receives attributes one at a time.
 
 use crate::error::ParseError;
-use crate::protocol::netlink::{NL_ATTR_HEADER_SIZE, NlAttrHeader, nl_align};
+use crate::protocol::netlink::{NL_ATTR_HEADER_SIZE, NLA_TYPE_MASK, NlAttrHeader, nl_align};
 
 /// Trait for types that process netlink attributes one at a time.
 /// The visitor receives the attribute type and a slice of exactly
@@ -36,8 +36,9 @@ pub fn walk_attributes<V: AttributeVisitor>(
             return Err(ParseError::TruncatedMessage);
         }
 
-        // Strip the NLA_F_NESTED flag so visitors see the raw type number
-        let attr_type = hdr.r#type & !0x8000;
+        // Strip the NLA_F_NESTED / NLA_F_NET_BYTEORDER flag bits so visitors
+        // see the raw type number
+        let attr_type = hdr.r#type & NLA_TYPE_MASK;
         visitor.visit_attr(attr_type, &data[data_start..data_end])?;
 
         offset += nl_align(nla_len);

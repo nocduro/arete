@@ -299,7 +299,10 @@ fn parse_missing_ifname_fails() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_link_dump(&arena, &buf);
-    assert!(matches!(result, Err(ParseError::MissingIfName)));
+    assert!(matches!(
+        result,
+        Err(ParseError::MissingAttribute("IFLA_IFNAME"))
+    ));
 }
 
 // ---- Parse single-interface get tests ----

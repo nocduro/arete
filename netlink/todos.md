@@ -81,20 +81,27 @@ Tests pass (fixture-based), clippy clean. Core design is sound; findings below.
 
 ### Robustness (smaller)
 
-- No `EINTR` retry, no optional read timeout in `sync_socket.rs` (a timeout
+- ~~No `EINTR` retry in `sync_socket.rs`~~ ✓ fixed 2026-07-01 (`send` and
+  `recvmsg` retry on EINTR). Optional read timeout still open (a timeout
   knob would also have surfaced bug 1).
 - `send()` doesn't check for short writes — fine for netlink datagrams, but
   assert/document it.
-- Attribute type mask incomplete: `visitor.rs:40` strips only `NLA_F_NESTED`
-  (bit 15); correct mask is `& 0x3FFF` (`NLA_F_NET_BYTEORDER` is bit 14).
-- `for_each_message` reads the NLMSG_ERROR code unbounded — can read past
-  `msg_len` into the next message on malformed input. Slice to the boundary.
-- `SPEED_UNKNOWN` (0xFFFFFFFF) leaks through `EthtoolLinkMode::speed`;
-  normalize to `Option`.
-- `NewLink::<Generic>::build` emits a kind-less RTM_NEWLINK the kernel
-  rejects; drop `build` from the `Generic` typestate.
-- Collapse legacy `ParseError::MissingIfName`/`MissingMtu`/… into
-  `MissingAttribute(&'static str)` before the enum becomes public API.
+- ~~Attribute type mask incomplete~~ ✓ fixed 2026-07-01. `walk_attributes`
+  now masks with `NLA_TYPE_MASK` (0x3FFF), stripping `NLA_F_NET_BYTEORDER`
+  too; both flag constants exported from `protocol::netlink`.
+- ~~`for_each_message` reads the NLMSG_ERROR code unbounded~~ ✓ fixed
+  2026-07-01. Error code read is sliced to `msg_len`; a short error message
+  fails as `TruncatedMessage` instead of reading the next message's bytes.
+- ~~`SPEED_UNKNOWN` leaks through `EthtoolLinkMode::speed`~~ ✓ fixed
+  2026-07-01. `speed` is now `Option<u32>`; `SPEED_UNKNOWN` (0xFFFFFFFF)
+  and a missing SPEED attribute both normalize to `None`.
+- ~~`NewLink::<Generic>::build` emits a kind-less RTM_NEWLINK~~ ✓ fixed
+  2026-07-01. `build` removed from the `Generic` typestate; a kind
+  transition (`.bridge()`) is required before building.
+- ~~Collapse legacy `ParseError` variants~~ ✓ fixed 2026-07-01.
+  `MissingIfName`/`MissingIndex`/`MissingMtu`/`MissingOperState`/
+  `MissingFamilyId` are gone; all callers use `MissingAttribute(&'static str)`
+  named after the missing attribute (or `"ifindex"` for the ifinfomsg field).
 
 ### Feature gaps (for a published crate)
 

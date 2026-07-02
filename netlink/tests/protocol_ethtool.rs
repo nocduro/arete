@@ -132,7 +132,7 @@ fn parse_linkmodes_dump_single() {
     assert_eq!(results.modes.len(), 1);
     assert_eq!(results.modes[0].dev_name, "eth0");
     assert_eq!(results.modes[0].dev_index, 2);
-    assert_eq!(results.modes[0].speed, 1000);
+    assert_eq!(results.modes[0].speed, Some(1000));
     assert_eq!(results.modes[0].duplex, Duplex::Full);
     assert_eq!(results.modes[0].autoneg, true);
 }
@@ -163,9 +163,9 @@ fn parse_linkmodes_dump_multiple() {
 
     assert_eq!(results.modes.len(), 2);
     assert_eq!(results.modes[0].dev_name, "eth0");
-    assert_eq!(results.modes[0].speed, 1000);
+    assert_eq!(results.modes[0].speed, Some(1000));
     assert_eq!(results.modes[1].dev_name, "swp1");
-    assert_eq!(results.modes[1].speed, 25000);
+    assert_eq!(results.modes[1].speed, Some(25000));
     assert_eq!(results.modes[1].autoneg, false);
 }
 
@@ -181,9 +181,22 @@ fn parse_linkmodes_get_single() {
     let mode = result.expect("expected Some(EthtoolLinkMode)");
     assert_eq!(mode.dev_name, "swp1");
     assert_eq!(mode.dev_index, 5);
-    assert_eq!(mode.speed, 10000);
+    assert_eq!(mode.speed, Some(10000));
     assert_eq!(mode.duplex, Duplex::Full);
     assert_eq!(mode.autoneg, false);
+}
+
+#[test]
+fn parse_linkmodes_speed_unknown_is_none() {
+    // Link-down interfaces report SPEED_UNKNOWN ((u32)-1); it must
+    // normalize to None rather than leak through as 4294967295.
+    let buf = build_linkmodes_response(FAKE_FAMILY_ID, "swp2", 6, SPEED_UNKNOWN, 1, 1);
+
+    let arena = bumpalo::Bump::new();
+    let mode = parse_linkmodes_get(&arena, &buf)
+        .unwrap()
+        .expect("expected Some(EthtoolLinkMode)");
+    assert_eq!(mode.speed, None);
 }
 
 #[test]

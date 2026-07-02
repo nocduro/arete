@@ -293,6 +293,17 @@ fn walk_attributes_strips_nested_flag() {
 }
 
 #[test]
+fn walk_attributes_strips_net_byteorder_flag() {
+    let mut buf = Vec::new();
+    write_attr_u16(&mut buf, 5 | NLA_F_NET_BYTEORDER, 0x8100);
+
+    let mut visitor = CollectingVisitor { attrs: vec![] };
+    walk_attributes(&buf, &mut visitor).unwrap();
+
+    assert_eq!(visitor.attrs[0].0, 5);
+}
+
+#[test]
 fn walk_attributes_empty() {
     let mut visitor = CollectingVisitor { attrs: vec![] };
     walk_attributes(&[], &mut visitor).unwrap();
@@ -330,6 +341,31 @@ fn parse_nlmsg_error_nonzero() {
     assert!(matches!(
         parse_link_dump(&arena, &buf),
         Err(ParseError::NetlinkError(-2))
+    ));
+}
+
+#[test]
+fn parse_nlmsg_error_short_payload_does_not_read_next_message() {
+    // An NLMSG_ERROR whose nlmsg_len covers only the header, immediately
+    // followed by another message. The error code must not be read from the
+    // next message's bytes — it should fail as truncated instead.
+    let mut buf = Vec::new();
+    let hdr = NlMsgHeader {
+        len: NLMSG_HEADER_SIZE as u32, // no room for the i32 error code
+        r#type: NLMSG_ERROR,
+        flags: 0,
+        seq: 1,
+        pid: 0,
+    };
+    hdr.write_to(&mut buf);
+
+    let done_offset = write_header(&mut buf, NLMSG_DONE, 0, 1);
+    patch_length(&mut buf, done_offset);
+
+    let arena = bumpalo::Bump::new();
+    assert!(matches!(
+        parse_link_dump(&arena, &buf),
+        Err(ParseError::TruncatedMessage)
     ));
 }
 

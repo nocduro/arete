@@ -141,7 +141,7 @@ fn ethtool_linkmodes_eth0() {
         .expect("eth0 not found in ethtool linkmodes dump");
 
     assert_eq!(eth0.dev_index, 2);
-    assert_eq!(eth0.speed, 1000); // 1000Mb/s
+    assert_eq!(eth0.speed, Some(1000)); // 1000Mb/s
     assert_eq!(eth0.duplex, Duplex::Full);
     assert_eq!(eth0.autoneg, true);
 }
@@ -274,7 +274,7 @@ fn ethtool_single_eth0_by_index() {
 
     assert_eq!(mode.dev_name, "eth0");
     assert_eq!(mode.dev_index, 2);
-    assert_eq!(mode.speed, 1000);
+    assert_eq!(mode.speed, Some(1000));
     assert_eq!(mode.duplex, Duplex::Full);
     assert_eq!(mode.autoneg, true);
 }
@@ -291,7 +291,7 @@ fn ethtool_single_eth0_by_name() {
 
     assert_eq!(mode.dev_name, "eth0");
     assert_eq!(mode.dev_index, 2);
-    assert_eq!(mode.speed, 1000);
+    assert_eq!(mode.speed, Some(1000));
     assert_eq!(mode.duplex, Duplex::Full);
     assert_eq!(mode.autoneg, true);
 }

@@ -78,7 +78,7 @@ pub fn parse_family_id(data: &[u8]) -> Result<u16, ParseError> {
         Ok(())
     })?;
 
-    family_id.ok_or(ParseError::MissingFamilyId)
+    family_id.ok_or(ParseError::MissingAttribute("CTRL_ATTR_FAMILY_ID"))
 }
 
 struct FamilyIdVisitor {

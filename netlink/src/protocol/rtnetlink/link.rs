@@ -158,12 +158,17 @@ struct LinkInfoBuilder<'a> {
 impl<'a> LinkInfoBuilder<'a> {
     fn finish(self) -> Result<LinkInfo<'a>, ParseError> {
         Ok(LinkInfo {
-            name: self.name.ok_or(ParseError::MissingIfName)?,
-            index: self.index.ok_or(ParseError::MissingIndex)?,
+            name: self
+                .name
+                .ok_or(ParseError::MissingAttribute("IFLA_IFNAME"))?,
+            index: self.index.ok_or(ParseError::MissingAttribute("ifindex"))?,
             flags: self.flags,
-            mtu: self.mtu.ok_or(ParseError::MissingMtu)?,
+            mtu: self.mtu.ok_or(ParseError::MissingAttribute("IFLA_MTU"))?,
             mac: self.mac.map(Mac),
-            oper_state: OperState::from(self.oper_state.ok_or(ParseError::MissingOperState)?),
+            oper_state: OperState::from(
+                self.oper_state
+                    .ok_or(ParseError::MissingAttribute("IFLA_OPERSTATE"))?,
+            ),
             carrier: self.carrier,
             master_index: self.master_index,
             link_kind: self.link_kind,
@@ -446,7 +451,9 @@ pub fn build_link_get_by_name_request(buf: &mut Vec<u8>, seq: u32, name: &str) -
 
 // --- NewLink typestate kinds ---
 
-/// No specific link kind. `NewLink::new()` starts here.
+/// No specific link kind. `NewLink::new()` starts here. There is no `build`
+/// in this state: the kernel rejects an RTM_NEWLINK without IFLA_INFO_KIND,
+/// so a kind transition (e.g. `.bridge()`) is required first.
 pub struct Generic;
 
 /// Bridge link kind. Obtained via `.bridge()`, exposes `vlan_filtering()`.
@@ -534,13 +541,6 @@ impl<'a> NewLink<'a, Generic> {
                 vlan_filtering: None,
             },
         }
-    }
-
-    /// Serialize an RTM_NEWLINK message (no IFLA_LINKINFO). Returns message length.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
-        let (start, header_offset) = self.begin_msg(buf, seq);
-        patch_length(buf, header_offset);
-        buf.len() - start
     }
 }
 

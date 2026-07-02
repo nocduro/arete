@@ -107,13 +107,19 @@ impl NetlinkSocket {
     /// Send the contents of `send_buf` to the kernel.
     pub fn send(&mut self) -> Result<(), TransportError> {
         let len = self.send_buf.len();
-        // SAFETY: send() on a valid netlink socket fd. send_buf is a valid
-        // byte buffer and len is its exact length. flags=0 for blocking send.
-        let sent = unsafe { send(self.fd.as_raw_fd(), self.send_buf.as_ptr(), len, 0) };
-        if sent < 0 {
-            return Err(TransportError::Io(last_os_error()));
+        loop {
+            // SAFETY: send() on a valid netlink socket fd. send_buf is a valid
+            // byte buffer and len is its exact length. flags=0 for blocking send.
+            let sent = unsafe { send(self.fd.as_raw_fd(), self.send_buf.as_ptr(), len, 0) };
+            if sent < 0 {
+                let err = last_os_error();
+                if err.raw_os_error() == Some(EINTR) {
+                    continue;
+                }
+                return Err(TransportError::Io(err));
+            }
+            return Ok(());
         }
-        Ok(())
     }
 
     /// Receive a (possibly multipart) response from the kernel.
@@ -193,13 +199,19 @@ impl NetlinkSocket {
             msg_controllen: 0,
             msg_flags: 0,
         };
-        // SAFETY: valid netlink fd, msg points at a correctly-initialized
-        // Msghdr with a single Iovec covering writable space in recv_buf.
-        let n = unsafe { recvmsg(self.fd.as_raw_fd(), &raw mut msg, flags) };
-        if n < 0 {
-            return Err(TransportError::Io(last_os_error()));
+        loop {
+            // SAFETY: valid netlink fd, msg points at a correctly-initialized
+            // Msghdr with a single Iovec covering writable space in recv_buf.
+            let n = unsafe { recvmsg(self.fd.as_raw_fd(), &raw mut msg, flags) };
+            if n < 0 {
+                let err = last_os_error();
+                if err.raw_os_error() == Some(EINTR) {
+                    continue;
+                }
+                return Err(TransportError::Io(err));
+            }
+            return Ok(n as usize);
         }
-        Ok(n as usize)
     }
 
     /// Check whether a received datagram belongs to the outstanding request.

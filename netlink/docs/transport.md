@@ -41,6 +41,13 @@ patch the length field), then handed to `send()`. Netlink datagrams are
 all-or-nothing, so there's no partial-write handling. The buffer is reused
 across requests to avoid churn.
 
+A signal landing mid-syscall (`EINTR`) is retried transparently, on both
+send and receive — whether a signal aborts or restarts a blocking syscall
+depends on how the signal's handler was installed, which is outside this
+crate's control, so the retry loop is the only robust answer. It also
+future-proofs the planned read-timeout option: a socket with `SO_RCVTIMEO`
+is never auto-restarted after a signal.
+
 ## Receiving: the peek-then-read loop
 
 The interesting problem: a reply datagram must be read in one `recvmsg`
@@ -108,8 +115,6 @@ family.
 
 - Blocking I/O, no read timeout. A kernel that never replies means a stuck
   thread (mitigated by always requesting ACKs on writes).
-- `EINTR` is not retried; a signal during a blocking read surfaces as an
-  I/O error.
 - The full multipart response is accumulated in memory before parsing.
   A streaming receive (parse each datagram, then discard it) would make
   peak memory one datagram regardless of dump size — see `todos.md`.

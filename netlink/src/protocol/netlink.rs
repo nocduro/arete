@@ -91,6 +91,12 @@ pub const NLM_F_APPEND: u16 = 0x800;
 /// Netlink nested attribute flag — set in nla_type to indicate nesting.
 pub const NLA_F_NESTED: u16 = 1 << 15;
 
+/// Netlink attribute flag — payload is stored in network byte order.
+pub const NLA_F_NET_BYTEORDER: u16 = 1 << 14;
+
+/// Mask selecting the attribute type bits of nla_type (strips both flag bits).
+pub const NLA_TYPE_MASK: u16 = !(NLA_F_NESTED | NLA_F_NET_BYTEORDER);
+
 // --- Alignment ---
 
 /// Align to 4-byte boundary (NLMSG_ALIGN / NLA_ALIGN).
@@ -219,7 +225,9 @@ where
         }
 
         if header.r#type == NLMSG_ERROR {
-            let code = attr_i32(&data[offset + NLMSG_HEADER_SIZE..])?;
+            // Slice to the message boundary so a short nlmsg_len can't read
+            // the error code out of the next message's bytes.
+            let code = attr_i32(&data[offset + NLMSG_HEADER_SIZE..offset + msg_len])?;
             if code != 0 {
                 return Err(ParseError::NetlinkError(code));
             }

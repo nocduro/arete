@@ -38,8 +38,10 @@ impl<'a> IfEntryBuilder<'a> {
     /// This is where you enforce which fields are required.
     fn finish(self) -> Result<IfEntry<'a>, ParseError> {
         Ok(IfEntry {
-            name: self.name.ok_or(ParseError::MissingIfName)?,
-            index: self.index.ok_or(ParseError::MissingIndex)?,
+            name: self
+                .name
+                .ok_or(ParseError::MissingAttribute("IFLA_IFNAME"))?,
+            index: self.index.ok_or(ParseError::MissingAttribute("ifindex"))?,
         })
     }
 }
