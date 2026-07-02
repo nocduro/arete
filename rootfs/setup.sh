@@ -1,0 +1,97 @@
+#!/bin/sh
+
+# Arete rootfs setup — executed by alpine-make-rootfs *inside the
+# chroot* (--script-chroot), after packages are installed and the
+# overlay/ files are copied in.
+#
+# Static file content belongs in overlay/, not here. This script is
+# only for steps that need logic or a live chroot: installing grub
+# without its triggers, generating the initramfs, enabling services,
+# and setting the root password.
+#
+# Arguments (passed by build-rootfs.sh):
+#   $1 — root password hash (crypt format, generated on the host)
+#   $2 — Alpine mirror base URL (e.g. http://.../alpine/v3.23)
+
+set -eu
+
+root_hash="$1"
+alpine_mirror="$2"
+
+# --- APK repositories for the running system ---
+# The package phase used a repositories file that includes the
+# build machine's local repo path; replace it with just the Alpine
+# mirrors so the shipped image has working repos.
+cat > /etc/apk/repositories << EOF
+${alpine_mirror}/main
+${alpine_mirror}/community
+EOF
+echo "  APK repos: Alpine mirrors only"
+
+# --- GRUB ---
+# Installed with --no-scripts because grub's trigger runs grub-probe,
+# which needs a real block device. The ONIE installer runs
+# grub-install on the switch instead.
+apk add --no-cache --no-scripts grub grub-bios
+echo "  GRUB installed (no scripts)"
+
+# --- Initramfs ---
+# The mkinitfs trigger already ran during the package phase, but in
+# a minimal environment (no /proc, /sys, /dev). Regenerate here in
+# the full chroot to be certain it's complete.
+kernel_ver="$(ls /lib/modules 2>/dev/null | head -1)"
+if [ -z "$kernel_ver" ]; then
+    echo "ERROR: no kernel in /lib/modules — linux-arete not installed?" >&2
+    exit 1
+fi
+mkinitfs "$kernel_ver"
+
+# The installer's grub.cfg expects these exact names (flavor-based,
+# stable across kernel upgrades).
+for f in /boot/vmlinuz-arete /boot/initramfs-arete; do
+    if [ ! -f "$f" ]; then
+        echo "ERROR: $f missing after build" >&2
+        ls -la /boot >&2
+        exit 1
+    fi
+done
+echo "  Initramfs: initramfs-arete ($kernel_ver)"
+
+# Kernel debug files not needed on the switch
+rm -f /boot/System.map-* /boot/config-*
+
+# --- Root password ---
+# Default "arete". Override via arete-config.txt on USB at install.
+sed -i "s|^root:[^:]*:|root:${root_hash}:|" /etc/shadow
+echo "  Root password set"
+
+# --- Services ---
+#
+# Runlevels:
+#   sysinit — very early: /dev, /proc, module loading
+#   boot    — filesystem, clock, networking basics
+#   default — user services: sshd, areted
+#
+# dhcpcd is NOT enabled as a standalone service — it would run DHCP
+# on every interface including switch ports. DHCP on eth0 comes from
+# the networking service via /etc/network/interfaces, which the ONIE
+# installer writes.
+for svc in devfs dmesg hwdrivers mdev; do
+    rc-update -q add "$svc" sysinit || true
+done
+for svc in arete-ports bootmisc hostname modules networking sysctl syslog; do
+    rc-update -q add "$svc" boot || true
+done
+for svc in sshd arete-status areted; do
+    rc-update -q add "$svc" default || true
+done
+echo "  Services enabled: sshd, networking, arete-ports, arete-status, areted"
+
+# --- SSH ---
+# Delete host keys so each switch generates unique keys on first
+# boot, and allow root login for initial setup.
+rm -f /etc/ssh/ssh_host_*
+if [ -f /etc/ssh/sshd_config ]; then
+    sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+fi
+echo "  SSH: host keys on first boot, root login enabled"
