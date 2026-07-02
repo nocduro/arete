@@ -6,6 +6,10 @@
 #   make rootfs      — build the Alpine rootfs tarball (needs doas)
 #   make installer   — wrap the rootfs into an ONIE installer .bin
 #
+# Maintenance:
+#   make kernel-sync             — pull kernel APKBUILD/patches from aports
+#   make alpine-make-rootfs-sync — re-fetch the vendored rootfs tool
+#
 # `make` / `make all` builds the installer, building the rootfs
 # first if the tarball is missing. Packages are built separately
 # because the kernel takes hours and rarely changes.
@@ -23,7 +27,13 @@ DOAS           ?= doas
 # build-rootfs.sh expects this same path (LOCAL_REPO).
 REPODEST := $(HOME)/packages/v$(ALPINE_VERSION)
 
-.PHONY: all kernel packages rootfs installer clean
+# Pinned release of the vendored rootfs/alpine-make-rootfs tool.
+# To upgrade: bump this tag, run `make alpine-make-rootfs-sync`,
+# test `make rootfs`, and commit both.
+AMR_VERSION := v0.8.1
+
+.PHONY: all kernel packages rootfs installer clean \
+	kernel-sync alpine-make-rootfs-sync
 
 all: installer
 
@@ -49,3 +59,28 @@ installer: $(ROOTFS_TARBALL)
 
 clean:
 	rm -f $(ROOTFS_TARBALL) onie/onie-installer-arete-x86_64-*.bin
+
+# Sync the kernel APKBUILD + patches from upstream aports (branch
+# from the ALPINE_VERSION file) and refresh checksums, which
+# downloads the new kernel source tarball. The remaining steps are
+# interactive by design: reviewing the diff and answering new
+# kernel config options.
+kernel-sync:
+	cd packages/linux-arete-lts && ./sync-upstream.sh
+	cd packages/linux-arete-lts && FLAVOR=arete abuild checksum
+	@echo ""
+	@echo "Next steps:"
+	@echo "  1. Review the changes:  git diff packages/linux-arete-lts"
+	@echo "  2. Answer new kernel config options:"
+	@echo "     cd packages/linux-arete-lts && FLAVOR=arete abuild updateconfigs"
+	@echo "  3. Rebuild: make kernel"
+
+# Re-fetch the vendored alpine-make-rootfs at the pinned AMR_VERSION.
+# Downloads to a temp name first so a failed fetch can't truncate
+# the working copy.
+alpine-make-rootfs-sync:
+	curl -sfL https://raw.githubusercontent.com/alpinelinux/alpine-make-rootfs/$(AMR_VERSION)/alpine-make-rootfs \
+		-o rootfs/alpine-make-rootfs.new
+	chmod 755 rootfs/alpine-make-rootfs.new
+	mv rootfs/alpine-make-rootfs.new rootfs/alpine-make-rootfs
+	@rootfs/alpine-make-rootfs --version

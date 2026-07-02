@@ -6,9 +6,9 @@ Prefer `make kernel` from the repo root — it sets `REPODEST` so the package la
 
 Updating the kernel:
 
-Download the new APKBUILD and patches from Alpine: `./sync-upstream.sh`
+Run `make kernel-sync` from the repo root — it downloads the new APKBUILD and patches from Alpine (`./sync-upstream.sh`) and refreshes checksums.
 
-Check the changes, then run `FLAVOR=arete abuild -r`
+Then review the diff, run `FLAVOR=arete abuild updateconfigs` here to answer any new kernel config options, and rebuild with `make kernel`.
 
 The -K flag (abuild -r -K) keeps src/ and pkg/ around after the build — normally they get cleaned up.
 
