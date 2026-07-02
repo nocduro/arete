@@ -1,11 +1,11 @@
 #!/bin/sh
 # Sync APKBUILD and patches from Alpine's upstream linux-lts package.
 #
-# The Alpine release version (e.g. 3.23) is derived from the parent
-# directory name, which maps to an aports branch.
+# The Alpine release version (e.g. 3.23) is read from the
+# ALPINE_VERSION file at the repo root, which maps to an aports branch.
 #
 # Usage:
-#   cd packages/3.23/linux-arete-lts
+#   cd packages/linux-arete-lts
 #   ./sync-upstream.sh
 #
 # After syncing, review changes and rebuild with:
@@ -16,7 +16,11 @@
 set -eu
 
 PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
-RELEASE="$(basename "$(dirname "$PKG_DIR")")"
+RELEASE="$(cat "$PKG_DIR/../../ALPINE_VERSION" 2>/dev/null || true)"
+if [ -z "$RELEASE" ]; then
+    echo "ERROR: Could not read ALPINE_VERSION file at repo root." >&2
+    exit 1
+fi
 
 APORTS_BRANCH="${RELEASE}-stable"
 APORTS_BASE="https://gitlab.alpinelinux.org/alpine/aports/-/raw/${APORTS_BRANCH}/main/linux-lts"

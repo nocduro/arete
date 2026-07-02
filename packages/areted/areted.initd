@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+
+# Arete web management daemon.
+#
+# Runs from /etc/areted because the daemon loads config.json from
+# its working directory. supervise-daemon restarts it if it crashes.
+#
+# Default login: admin / arete — change it with:
+#   cd /etc/areted && areted-gen-users admin <new-password>
+
+description="Arete web management daemon"
+
+directory="/etc/areted"
+command="/usr/sbin/areted"
+supervisor=supervise-daemon
+respawn_delay=5
+output_log=/var/log/areted.log
+error_log=/var/log/areted.log
+
+depend() {
+    need net
+    after arete-ports
+}

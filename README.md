@@ -8,6 +8,12 @@ Based on [Alpine](https://alpinelinux.org) for the operating system, and a rust 
 
 ## Usage
 
+After installation the switch runs the `areted` web UI on the management
+interface (HTTPS on 443, HTTP redirects). Default logins:
+
+* Web UI: `admin` / `arete` — change with `cd /etc/areted && areted-gen-users admin <new-password>`
+* SSH/serial: `root` / `arete` — change with `passwd`
+
 ## Project structure
 
 * `areted` daemon for managing configuration, and running the webserver written in rust
@@ -16,45 +22,35 @@ Based on [Alpine](https://alpinelinux.org) for the operating system, and a rust 
 
 ## Building
 
-* (Optional) If building your own kernel and/or `areted`, build the packages first. Otherwise, you can use the pre-built packages on https://apk.shadowinter.net (available over IPv6 only)
+Build on an Alpine machine. One-time setup:
 
 ```sh
-# this will generate a ~/packages folder on your machine with the APK repository
 apk add alpine-sdk openssl
 
-# Generate signing keys (only needed once):
+# Generate package signing keys (only needed once):
 abuild-keygen -a -i
-
-# change to the Alpine version you want to build packages for. e.g., 3.23
-cd packages/3.23
-
-# build the kernel, see linux-arete-lts/README.md for other kernel build information
-cd linux-arete-lts
-FLAVOR=arete abuild -r
-
-# build areted package 
-cd ../areted
-abuild -r
 ```
 
-* Build the rootfs
+The build is driven by the top-level Makefile:
 
 ```sh
-cd rootfs
-doas ./build-rootfs.sh
-# outputs arete-rootfs-YYYYMMDD.tar.gz in the rootfs directory
-```
+# (Optional) Build the packages. They land in ~/packages/v<release>/packages.
+# Skip this to use the pre-built packages on https://apk.shadowinter.net
+# (available over IPv6 only). See packages/linux-arete-lts/README.md
+# for kernel build details.
+make kernel      # custom kernel package (takes a while)
+make packages    # other arete packages
 
-* Package our rootfs into an ONIE installer
+# Build the rootfs tarball and wrap it into an ONIE installer.
+# rootfs needs root (invokes doas).
+make installer
+# produces rootfs/arete-rootfs.tar.gz, then
+# onie/onie-installer-arete-x86_64-YYYYMMDD.bin
 
-```sh
-cd onie
-# replace arete-rootfs-20260330.tar.gz with the filename of the built rootfs
-./build-installer.sh ../rootfs/arete-rootfs-20260330.tar.gz
-
-# produces onie-installer-arete-x86_64-YYYYMMDD.bin in the onie directory.
 # rename to a standard ONIE name so it is automatically installed
-mv onie-installer-arete-x86_64-YYYYMMDD.bin onie-installer-x86_64
+mv onie/onie-installer-arete-x86_64-YYYYMMDD.bin onie-installer-x86_64
 
 # copy the installer to a USB drive and select ONIE Install in GRUB
 ```
+
+`make installer` reuses an existing `rootfs/arete-rootfs.tar.gz` if present; run `make rootfs` to force a rebuild after changing rootfs inputs.

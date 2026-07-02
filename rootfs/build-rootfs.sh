@@ -11,7 +11,7 @@
 #   doas ./build-rootfs.sh
 #
 # Output:
-#   arete-rootfs-YYYYMMDD.tar.gz
+#   arete-rootfs.tar.gz
 #
 # Build strategy:
 #   Phase 1: Install alpine-base with --no-scripts into a bare
@@ -68,14 +68,22 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 # APK_KEYS_DIR: directory with the public keys that verify
 #   package signatures. Both Alpine's keys and yours.
 
-ALPINE_VERSION="3.23"
+# The Alpine release comes from the ALPINE_VERSION file at the
+# repo root — the single place the version is defined.
+ALPINE_VERSION="$(cat "$script_dir/../ALPINE_VERSION" 2>/dev/null || true)"
+if [ -z "$ALPINE_VERSION" ]; then
+    echo "ERROR: Could not read ALPINE_VERSION file at repo root." >&2
+    exit 1
+fi
 ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 # When run with doas, $HOME is /root. Use the real user's home instead.
 REAL_HOME="$HOME"
 if [ -n "${DOAS_USER:-}" ]; then
     REAL_HOME=$(getent passwd "$DOAS_USER" | cut -d: -f6)
 fi
-LOCAL_REPO="$REAL_HOME/packages/${ALPINE_VERSION}"
+# Must match REPODEST in the top-level Makefile: abuild outputs
+# to $REPODEST/packages/<arch> ("packages" = the source parent dir).
+LOCAL_REPO="$REAL_HOME/packages/v${ALPINE_VERSION}/packages"
 APK_KEYS_DIR="/etc/apk/keys"
 
 # The kernel package name — custom kernel built with FLAVOR=arete.
@@ -104,23 +112,27 @@ KERNEL_PKG="linux-arete"
 #   e2fsprogs    — ext4 tools (fsck.ext4 at boot)
 #   libgcc       — used by some rust programs compiled on Alpine
 #
+# Arete:
+#   areted       — web management daemon
+#
 BASE_PKGS="alpine-base"
 BOOT_PKGS="$KERNEL_PKG mkinitfs intel-ucode"
 NET_PKGS="ifupdown-ng dhcpcd openssh iproute2 iproute2-rdma mtr ethtool"
 UTIL_PKGS="nano libgcc e2fsprogs"
+ARETE_PKGS="areted"
 
 # Packages whose post-install scripts/triggers fail in a chroot.
 # Installed after all other packages with --no-scripts.
 # grub's trigger runs grub-probe which needs a real block device.
 NOSCRIPT_PKGS="grub grub-bios"
 
-CHROOT_PKGS="$BASE_PKGS $BOOT_PKGS $NET_PKGS $UTIL_PKGS"
+CHROOT_PKGS="$BASE_PKGS $BOOT_PKGS $NET_PKGS $UTIL_PKGS $ARETE_PKGS"
 ALL_PKGS="$CHROOT_PKGS $NOSCRIPT_PKGS"
 
 # Check that the local repo exists and has an index
 if [ ! -f "$LOCAL_REPO/x86_64/APKINDEX.tar.gz" ]; then
     echo "ERROR: Local package repo not found: $LOCAL_REPO" >&2
-    echo "Build the kernel first: cd packages/${ALPINE_VERSION}/linux-arete-lts && FLAVOR=arete abuild -r" >&2
+    echo "Build the kernel first: make kernel" >&2
     exit 1
 fi
 
@@ -135,8 +147,9 @@ fi
 # Setup
 # =========================================================
 
-date_stamp=$(date -u '+%Y%m%d')
-output_name="arete-rootfs-${date_stamp}.tar.gz"
+# Fixed name — the intermediate tarball is reproducible and
+# gitignored; only the final installer .bin gets a date stamp.
+output_name="arete-rootfs.tar.gz"
 
 rootfs=$(mktemp -d /tmp/arete-rootfs.XXXXXX)
 
@@ -387,11 +400,11 @@ done
 # run DHCP on every interface including switch ports. Instead,
 # DHCP is handled by the networking service via /etc/network/interfaces
 # which only targets eth0 (management port).
-for svc in sshd arete-status; do
+for svc in sshd arete-status areted; do
     ln -sf /etc/init.d/$svc "$rootfs/etc/runlevels/default/$svc" 2>/dev/null || true
 done
 
-echo "  Services enabled: sshd, networking, arete-ports, arete-status"
+echo "  Services enabled: sshd, networking, arete-ports, arete-status, areted"
 
 # --- SSH ---
 # Delete host keys so each switch generates unique keys on
@@ -443,6 +456,5 @@ echo ""
 echo "Build complete: $output_name (${output_mb}MB)"
 echo ""
 echo "Next steps:"
-echo "  1. Build the ONIE installer:"
-echo "     cd ../onie && ./build-installer.sh ../rootfs/$output_name"
+echo "  1. Build the ONIE installer: make installer"
 echo "  2. Copy the .bin to a USB drive and install on the switch"

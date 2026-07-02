@@ -2,6 +2,8 @@ This folder copies the APKBUILD and patches of the upstream `linux-lts` package:
 
 We use the `flavor` mechanism to supply a custom kernel config by prefixing `abuild` commands with `FLAVOR=arete abuild -r`. This produces the `linux-arete` APK package.
 
+Prefer `make kernel` from the repo root — it sets `REPODEST` so the package lands where `build-rootfs.sh` expects it (`~/packages/v<release>/packages`). If running `abuild -r` directly, prefix it with the same `REPODEST=~/packages/v<release>` or the output goes to abuild's default location instead.
+
 Updating the kernel:
 
 Download the new APKBUILD and patches from Alpine: `./sync-upstream.sh`

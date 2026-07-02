@@ -14,7 +14,7 @@
 # === Workflow for modifying the kernel config ===
 #
 # Work in the APKBUILD directory:
-#   cd packages/3.23/linux-arete-lts
+#   cd packages/linux-arete-lts
 #
 # Fetch and unpack the kernel source:
 #   FLAVOR=arete abuild fetch unpack prepare

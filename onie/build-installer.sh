@@ -16,7 +16,7 @@
 #   ./build-installer.sh <rootfs-tarball>
 #
 # Example:
-#   ./build-installer.sh ../rootfs/arete-rootfs-20260330.tar.gz
+#   ./build-installer.sh ../rootfs/arete-rootfs.tar.gz
 #
 # Output:
 #   onie-installer-arete-x86_64-YYYYMMDD.bin
@@ -50,7 +50,7 @@ set -eu
 if [ $# -lt 1 ]; then
     echo "Usage: $0 <rootfs-tarball>" >&2
     echo "" >&2
-    echo "Example: $0 ../rootfs/arete-rootfs-20260330.tar.gz" >&2
+    echo "Example: $0 ../rootfs/arete-rootfs.tar.gz" >&2
     exit 1
 fi
 

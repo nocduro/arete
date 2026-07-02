@@ -1,0 +1,51 @@
+# Arete web management daemon
+#
+# Unlike a normal aports package, this builds from the areted source
+# tree in this repository (../../areted) rather than from a source=
+# tarball — the daemon and its packaging live in the same repo and
+# are always built from the same checkout.
+#
+# options="net" because cargo downloads crate dependencies during
+# the build. Build via `make packages` from the repo root so
+# REPODEST is set correctly.
+
+pkgname=areted
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="Arete web management daemon"
+url="https://github.com/shadowinternet/arete"
+arch="x86_64"
+license="GPL-2.0"
+depends="libgcc"
+makedepends="cargo"
+options="!check net"
+source="areted.initd default-config.json"
+
+_srctree="$startdir/../../areted"
+
+build() {
+	cargo build --locked --profile release-lto \
+		--manifest-path "$_srctree/Cargo.toml"
+}
+
+package() {
+	install -Dm755 "$_srctree/target/release-lto/areted" \
+		"$pkgdir/usr/sbin/areted"
+
+	# Credential tool. It edits config.json in the current working
+	# directory, so run it from /etc/areted on the switch.
+	install -Dm755 "$_srctree/target/release-lto/gen_users" \
+		"$pkgdir/usr/sbin/areted-gen-users"
+
+	install -Dm755 "$srcdir/areted.initd" "$pkgdir/etc/init.d/areted"
+
+	# Default config with admin/arete credentials (matches the OS
+	# default root password). Contains the password hash, so 600.
+	install -Dm600 "$srcdir/default-config.json" \
+		"$pkgdir/etc/areted/config.json"
+}
+
+sha512sums="
+7cf5ec8893c7b5b8fd79d1c01fd1f341699b44c26c8166b473c0849916a1eea606c8da967ef41c89368640e85c796d693c37cbe78bb2bbfbc0333a3fb0676842  areted.initd
+3ecbb3aee8a3a7270ae0db05eda41824271896a7c9f0023d31b17ba208c2b71d1f890d0b4dde4d58e4977b7bd268b36f97dcd27ffda9891a2d979f4a4141890f  default-config.json
+"
