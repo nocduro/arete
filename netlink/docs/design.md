@@ -1,0 +1,134 @@
+# Design: arenas, visitors, and the crate's architecture
+
+Why this crate exists and how it's shaped. The original pre-implementation
+plan lives in `NETLINK_CRATE_DESIGN.md` at the repo root; this document
+describes what was actually built, which diverges from that plan in a few
+deliberate ways (noted at the end).
+
+## The problem
+
+The mainstream `rtnetlink` + `ethtool` crates allocate heavily while
+parsing: every string, every unknown attribute, every nested list becomes
+its own heap allocation — roughly 20–45 per interface for a link dump. On
+a switch with hundreds of ports and a weak management CPU, refreshing the
+interface table costs thousands of allocations, plus the overhead of the
+rtnetlink connection/task architecture and a required tokio runtime.
+
+This crate's answer: parse into a caller-provided **arena**, visit
+attributes **in place** instead of collecting them, and keep the transport
+a plain blocking socket. A full dump costs a handful of arena chunk
+allocations regardless of interface count.
+
+## The three layers
+
+```
+protocol/    Pure functions. Build request bytes into a Vec, parse
+             response bytes out of a slice into arena-backed structs.
+             No I/O, no socket, no async — trivially testable against
+             captured fixtures.
+
+transport/   One type: a blocking AF_NETLINK socket owning its fd and
+             its send/receive buffers. All unsafe code lives here.
+             (See transport.md.)
+
+lib.rs       Typed wrappers that pair the two: NetlinkRouteSocket and
+             NetlinkGenericSocket bind protocol functions to a socket,
+             and SwitchManager composes both plus the resolved ethtool
+             family id, exposing dump_interfaces() and friends.
+```
+
+The load-bearing property is that the protocol layer is sans-IO: every
+parser takes `(&'a Bump, &[u8])` and every builder takes `&mut Vec<u8>`.
+The test suite exercises the interesting logic — framing, nested
+attributes, malformed input — with byte fixtures captured from real
+machines, no netlink access or root required.
+
+## The arena model
+
+All parsed output borrows from a `bumpalo::Bump` the *caller* creates:
+
+```rust
+let arena = Bump::new();
+let dump = mgr.dump_links(&arena)?;   // LinkDump<'_> borrows the arena
+// ... use, serialize, render ...
+// arena drops: everything freed in one shot
+```
+
+Consequences of that choice:
+
+- **Allocation cost is near-zero and independent of dump size.** Strings
+  (`&'a str`), lists (`bumpalo::collections::Vec`), and nested slices all
+  bump-allocate; freeing is one operation when the arena drops.
+- **Lifetimes enforce the usage pattern.** Results can't outlive the
+  arena, which matches the intended shape: create an arena per request
+  (e.g. per HTTP request in areted), parse, serialize, drop. Long-lived
+  caching of parsed results is deliberately not the design; copy out what
+  you need to keep.
+- **Serde works directly on arena data** behind the `serde` feature —
+  `&'a str` and bumpalo collections serialize like their std counterparts,
+  so a web handler can go dump → JSON without intermediate owned types.
+
+## The visitor pattern
+
+Netlink messages are a header followed by a list of TLV attributes,
+possibly nested. Instead of parsing attributes into a `Vec<Attribute>`
+and pattern-matching afterwards (the allocation source in the mainstream
+crates), each message type implements a small visitor:
+
+- `walk_attributes(data, &mut visitor)` iterates the TLVs in place,
+  handing each one to `visit_attr(attr_type, data: &[u8])` as a borrowed
+  slice of the receive buffer.
+- The visitor is a **builder** with `Option` fields; it copies into the
+  arena only the pieces it actually keeps (a name string, a VLAN list)
+  and ignores everything else at zero cost.
+- `finish()` converts the builder into the public output struct,
+  enforcing which fields are required and which are genuinely optional.
+- Nested attributes (link info inside a link message, bitsets inside an
+  ethtool reply) are handled by constructing an inner visitor on the
+  stack and recursing — nesting depth is code structure, not allocation.
+
+One subtlety the pattern absorbs: attributes can arrive in any order.
+Where one attribute is needed to interpret another (the link *kind*
+decides how to parse the kind-specific data blob), the visitor stashes
+the raw bytes in the arena until the deciding attribute shows up.
+
+## Parsing safety
+
+The parse path contains **no unsafe code**. Wire structs are declared
+`repr(C)` purely as documentation of the kernel layout; actual reading is
+field-by-field `from_ne_bytes` with explicit bounds checks, and malformed
+lengths surface as errors rather than UB. The only unsafe in the crate is
+the five syscall wrappers in the transport (no std API exists for
+AF_NETLINK). Errors are plain enums — no `format!` on the hot path.
+
+The crate is little-endian-Linux-only, enforced by a `compile_error!`:
+netlink is a native-endian ABI and this crate speaks it directly.
+
+## Lookups and merging
+
+Dumps that get cross-referenced (links, ethtool link modes, bridge VLANs)
+are sorted by interface index after parsing, and `by_index()` is a binary
+search. Merging rtnetlink + ethtool + bridge VLAN data into
+`FullInterface` joins on the index. Master resolution (which bridge does
+this port belong to) is answered from the same link dump — masters are
+interfaces too — so a full merged dump is three kernel round-trips total.
+
+## Deliberate divergences from the original plan
+
+- **No async transport.** The planned `AsyncNetlinkSocket` (tokio
+  `AsyncFd` wrapper) was never needed: management-plane calls are
+  request/reply and fast. If async integration is ever wanted, exposing
+  the raw fd is the likely route, not a parallel transport.
+- **Binary search instead of dense index tables.** The plan's
+  O(1) `index_to_pos` array was implemented and then replaced: memory
+  proportional to the largest ifindex is a bad trade against O(log n) on
+  a few hundred entries.
+- **No pointer-cast struct reading.** The plan (following nlrs) suggested
+  `repr(C, packed)` + `MaybeUninit` casts; field-by-field reads turned out
+  just as fast and keep the parser fully safe.
+- **Merging by index, not by name.** Ethtool replies carry both; the
+  index is what everything else keys on.
+- **Scope grew where the switch needed it** — bridge VLAN read/write,
+  ethtool FEC get/set, typestate builders for link create/modify — and
+  stayed unbuilt where it didn't (VXLAN parsing, address/route/neighbour
+  writes, async).

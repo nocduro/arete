@@ -10,8 +10,10 @@
 - ~~Set port controller/master~~ ✓ (`SetLink::new(port).controller(bridge)`)
 
 ### Bridge VLAN write (RTM_SETLINK with AF_SPEC_BRIDGE)
-- Add/remove VLAN on a bridge port
-- Set PVID (native VLAN) on a bridge port
+- ~~Add/remove VLAN on a bridge port~~ ✓ (`add_bridge_vlans` / `del_bridge_vlans`)
+- ~~Set PVID (native VLAN) on a bridge port~~ ✓ (`BridgeVlanEntry::PVID` flag, `BridgeVlanEntry::access()`)
+- Flags pass through as given; `BridgeVlanEntry::MASTER` opts into the
+  bridge-device side effect (see audit finding 5)
 
 ### Ethtool SET operations
 - ~~FEC SET~~ ✓
@@ -39,3 +41,86 @@
   fallback for the rare kernel/interface that emits only 32-bit stats.
 - **`attr_str` interior NUL.** Strips only a trailing NUL; could truncate at
   the first NUL (CStr-style) for defensiveness against malformed attrs.
+
+## Fable 5 audit 2026-07-01
+
+Full-crate read-through ahead of splitting into its own repo and publishing.
+Tests pass (fixture-based), clippy clean. Core design is sound; findings below.
+
+### Bugs (ranked)
+
+1. ~~**`set_fec` hangs forever on success.**~~ ✓ fixed 2026-07-01.
+   `build_fec_set_request` sent `NLM_F_REQUEST` without `NLM_F_ACK`, but the
+   kernel only ACKs when the flag is set (or on failure) — so a successful
+   set got no reply and `receive()` blocked in `recvmsg` indefinitely. Now
+   sends `NLM_F_REQUEST | NLM_F_ACK`; tests updated.
+2. ~~**`dump_links` fails outright on MAC-less interfaces.**~~ ✓ fixed
+   2026-07-01. The kernel omits `IFLA_ADDRESS` for `addr_len == 0` devices
+   (WireGuard, tun) and the whole dump failed with `MissingMac`.
+   `LinkInfo.mac` / `FullInterface.mac` are now `Option<Mac>`; the
+   `MissingMac` error variant is gone.
+3. ~~**Unknown address family aborts whole dumps.**~~ ✓ fixed 2026-07-01.
+   One MPLS route killed `dump_routes`. Address/route/neighbour visitors now
+   use `attr_ip_opt` (unknown family → `None`); `attr_ip` itself returns a
+   proper `UnsupportedFamily` error instead of `TruncatedMessage`.
+4. ~~**No seq/pid validation → silent desync.**~~ ✓ fixed 2026-07-01. If a
+   read aborted partway (e.g. `RecvOverflow` mid-multipart), leftover queued
+   messages were parsed as the next request's response. `receive()` now
+   discards datagrams whose first header doesn't match the outstanding seq
+   and our kernel-assigned portid (getsockname result was previously
+   ignored — its return value is now checked too). Verified against a live
+   kernel. Streaming receive would shrink the overflow window further.
+5. ~~**`del_bridge_vlans` silently forces `BRIDGE_VLAN_INFO_MASTER`**~~
+   ✓ fixed 2026-07-01. Deleting a VLAN from one port also removed the bridge
+   device's own VLAN entry. Both write builders now pass entry flags through
+   unmodified (matching `bridge vlan add/del` semantics); callers who want
+   the bridge-device side effect can OR in the new `BridgeVlanEntry::MASTER`
+   const. **Behavior change for areted:** port VLAN adds no longer create
+   bridge-self entries — if SVIs are added later, manage `br0`'s own VLANs
+   by targeting the bridge ifindex.
+
+### Robustness (smaller)
+
+- No `EINTR` retry, no optional read timeout in `sync_socket.rs` (a timeout
+  knob would also have surfaced bug 1).
+- `send()` doesn't check for short writes — fine for netlink datagrams, but
+  assert/document it.
+- Attribute type mask incomplete: `visitor.rs:40` strips only `NLA_F_NESTED`
+  (bit 15); correct mask is `& 0x3FFF` (`NLA_F_NET_BYTEORDER` is bit 14).
+- `for_each_message` reads the NLMSG_ERROR code unbounded — can read past
+  `msg_len` into the next message on malformed input. Slice to the boundary.
+- `SPEED_UNKNOWN` (0xFFFFFFFF) leaks through `EthtoolLinkMode::speed`;
+  normalize to `Option`.
+- `NewLink::<Generic>::build` emits a kind-less RTM_NEWLINK the kernel
+  rejects; drop `build` from the `Generic` typestate.
+- Collapse legacy `ParseError::MissingIfName`/`MissingMtu`/… into
+  `MissingAttribute(&'static str)` before the enum becomes public API.
+
+### Feature gaps (for a published crate)
+
+1. Event monitoring (multicast groups: RTNLGRP_LINK etc.) — most-requested
+   netlink capability; `groups` is hardcoded 0. Decide if the socket design
+   accommodates it, even if it doesn't ship in 0.1.
+2. Extended ACK (`NETLINK_EXT_ACK` + `NLMSGERR_ATTR_MSG`) — turns
+   "netlink error -22" into the kernel's actual reason. Cheap; do for 0.1.
+3. Expose `AsRawFd` (+ optional nonblocking) so async users can wrap in
+   `AsyncFd` themselves.
+4. `RTA_MULTIPATH` (ECMP) not parsed — multipath routes lose gateway/oif.
+   Defer but document.
+
+### Publishing checklist
+
+- Cargo.toml: rename (`netlink` is taken on crates.io → `netlink_arena`),
+  add description, license (MIT OR Apache-2.0), repository, keywords,
+  categories, rust-version.
+- README (mine `NETLINK_CRATE_DESIGN.md` / `allocations.md`; state
+  little-endian-Linux-only up front) + LICENSE files.
+- CI: test + clippy + fmt on x86_64 and aarch64 (fixture tests need no
+  netlink access). **Must build the feature matrix** — at minimum
+  `--no-default-features` and `--features serde`. The serde feature was
+  broken for its entire life (`Mac` had no `Serialize` impl; fixed
+  2026-07-01 with a display-string impl + `tests/serde.rs`) and nobody
+  noticed because nothing enabled it.
+- Small `cargo-fuzz` target over `parse_link_dump`/`walk_attributes`.
+- History split: `git filter-repo --subdirectory-filter netlink` (or
+  `git subtree split -P netlink`).
