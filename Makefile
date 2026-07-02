@@ -27,6 +27,12 @@ DOAS           ?= doas
 # build-rootfs.sh expects this same path (LOCAL_REPO).
 REPODEST := $(HOME)/packages/v$(ALPINE_VERSION)
 
+# Source-download fallback for abuild. kernel.org removed the
+# pre-generated patch-x.y.z.xz files it used to host; Alpine's
+# distfiles mirror still carries everything (stored under abuild's
+# local filename), so abuild tries here first.
+DISTFILES_MIRROR := https://distfiles.alpinelinux.org/distfiles/v$(ALPINE_VERSION)
+
 # Pinned release of the vendored rootfs/alpine-make-rootfs tool.
 # To upgrade: bump this tag, run `make alpine-make-rootfs-sync`,
 # test `make rootfs`, and commit both.
@@ -38,7 +44,8 @@ AMR_VERSION := v0.8.1
 all: installer
 
 kernel:
-	cd packages/linux-arete-lts && REPODEST=$(REPODEST) FLAVOR=arete abuild -r
+	cd packages/linux-arete-lts && REPODEST=$(REPODEST) \
+		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild -r
 
 # arete-fwcheck is excluded until it's ready — build it manually
 # with: cd packages/arete-fwcheck && REPODEST=$(REPODEST) abuild -r
@@ -67,7 +74,8 @@ clean:
 # kernel config options.
 kernel-sync:
 	cd packages/linux-arete-lts && ./sync-upstream.sh
-	cd packages/linux-arete-lts && FLAVOR=arete abuild checksum
+	cd packages/linux-arete-lts && \
+		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild checksum
 	@echo ""
 	@echo "Next steps:"
 	@echo "  1. Review the changes:  git diff packages/linux-arete-lts"

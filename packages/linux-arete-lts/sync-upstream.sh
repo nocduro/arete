@@ -91,13 +91,9 @@ sed -i 's/linux-firmware-any/linux-firmware-mellanox/' APKBUILD.upstream
 # Install the patched APKBUILD
 mv APKBUILD.upstream APKBUILD
 
-# Show what the upstream version is now
+# Show what the upstream version is now. The remaining update
+# steps (checksums, config review, build) are driven by
+# `make kernel-sync` at the repo root.
 new_pkgver=$(sed -n 's/^pkgver=//p' APKBUILD)
 echo ""
 echo "Synced to linux-lts $new_pkgver"
-echo ""
-echo "Next steps:"
-echo "  1. Review changes:  git diff"
-echo "  2. Update checksums: FLAVOR=arete abuild checksum"
-echo "  3. Handle new kconfig options: FLAVOR=arete abuild updateconfigs"
-echo "  4. Build: FLAVOR=arete abuild -r"
