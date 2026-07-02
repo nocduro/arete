@@ -81,7 +81,9 @@ kernel-sync:
 	@echo "  1. Review the changes:  git diff packages/linux-arete-lts"
 	@echo "  2. Answer new kernel config options:"
 	@echo "     cd packages/linux-arete-lts && FLAVOR=arete abuild updateconfigs"
-	@echo "  3. Rebuild: make kernel"
+	@echo "  3. Re-checksum the modified config:"
+	@echo "     cd packages/linux-arete-lts && FLAVOR=arete abuild checksum"
+	@echo "  4. Rebuild: make kernel"
 
 # Re-fetch the vendored alpine-make-rootfs at the pinned AMR_VERSION.
 # Downloads to a temp name first so a failed fetch can't truncate

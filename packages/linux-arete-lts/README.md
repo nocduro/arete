@@ -8,7 +8,7 @@ Updating the kernel:
 
 Run `make kernel-sync` from the repo root — it downloads the new APKBUILD and patches from Alpine (`./sync-upstream.sh`) and refreshes checksums.
 
-Then review the diff, run `FLAVOR=arete abuild updateconfigs` here to answer any new kernel config options, and rebuild with `make kernel`.
+Then review the diff, run `FLAVOR=arete abuild updateconfigs` here to answer any new kernel config options, re-run `FLAVOR=arete abuild checksum` (updateconfigs modifies `arete.x86_64.config`, so its recorded checksum goes stale), and rebuild with `make kernel`.
 
 The -K flag (abuild -r -K) keeps src/ and pkg/ around after the build — normally they get cleaned up.
 
