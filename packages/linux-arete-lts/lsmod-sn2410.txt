@@ -1,0 +1,65 @@
+Module                  Size  Used by
+ledtrig_heartbeat      12288  0
+8021q                  40960  0
+mrp                    20480  1 8021q
+af_packet              69632  2
+iTCO_wdt               12288  0
+iTCO_vendor_support    12288  1 iTCO_wdt
+gpio_ich               16384  0
+lpc_ich                28672  0
+mfd_core               12288  1 lpc_ich
+e1000e                368640  0
+mlxsw_spectrum        913408  0
+mlxsw_pci              49152  1 mlxsw_spectrum
+mlxsw_core            258048  2 mlxsw_pci,mlxsw_spectrum
+mlxfw                  36864  1 mlxsw_core
+ip6_tunnel             53248  1 mlxsw_spectrum
+tunnel6                12288  1 ip6_tunnel
+objagg                 61440  1 mlxsw_spectrum
+pmbus                  12288  0
+pmbus_core             57344  1 pmbus
+psample                16384  1 mlxsw_spectrum
+parman                 12288  1 mlxsw_spectrum
+ptp                    53248  2 mlxsw_spectrum,e1000e
+i2c_mux_reg            16384  0
+jc42                   12288  0
+mlx_wdt                12288  0
+leds_mlxreg            12288  0
+i2c_mux                12288  6 i2c_mux_reg
+mlxreg_io              12288  0
+pps_core               24576  1 ptp
+mlxreg_hotplug         16384  0
+at24                   28672  0
+i2c_mlxcpld            12288  2
+regmap_i2c             12288  2 at24,jc42
+mlx_platform          151552  0
+intel_rapl_msr         20480  0
+coretemp               16384  0
+intel_rapl_common      53248  1 intel_rapl_msr
+iosf_mbi               20480  1 intel_rapl_common
+x86_pkg_temp_thermal    16384  0
+ghash_clmulni_intel    12288  0
+rapl                   24576  0
+intel_cstate           24576  0
+fan                    24576  0
+hwmon                  45056  7 coretemp,pmbus_core,mlxreg_hotplug,mlxsw_core,jc42,mlxreg_io,fan
+thermal                28672  0
+button                 24576  0
+sd_mod                 65536  2
+ehci_pci               16384  0
+ehci_hcd              110592  1 ehci_pci
+usbcore               409600  2 ehci_pci,ehci_hcd
+usb_common             16384  2 usbcore,ehci_hcd
+i2c_i801               32768  0
+i2c_smbus              20480  1 i2c_i801
+i2c_core              131072  13 i2c_mux,pmbus_core,at24,mlxreg_hotplug,mlx_platform,i2c_smbus,i2c_mlxcpld,jc42,i2c_i801,regmap_i2c,hwmon,i2c_mux_reg,pmbus
+ahci                   49152  2
+libahci                61440  1 ahci
+libata                466944  2 libahci,ahci
+scsi_mod              270336  2 sd_mod,libata
+scsi_common            16384  3 scsi_mod,sd_mod,libata
+loop                   45056  0
+ext4                 1150976  2
+crc16                  12288  1 ext4
+mbcache                20480  1 ext4
+jbd2                  196608  1 ext4

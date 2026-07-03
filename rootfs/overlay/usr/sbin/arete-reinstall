@@ -3,12 +3,15 @@
 # Reinstall Arete NOS via ONIE without a USB drive.
 #
 # Usage:
-#   1. Copy a new installer to the switch:
-#      scp onie-installer.bin root@switch:/mnt/config/
+#   1. Copy a new installer to the switch (any onie*.bin name):
+#      scp onie-installer-arete-x86_64-<date>.bin root@switch:/mnt/config/
 #   2. Run this script on the switch:
 #      arete-reinstall
 #
 # What happens:
+#   - The installer is renamed to onie-installer.bin — ONIE's
+#     local discovery only picks up well-known names, not our
+#     date-stamped build names
 #   - ONIE's boot mode is set to "install"
 #   - GRUB is pointed at ONIE for the next boot
 #   - The switch reboots into ONIE
@@ -54,6 +57,19 @@ if [ "$answer" != "reinstall" ]; then
 fi
 
 echo ""
+
+# --- Rename to a name ONIE discovery recognizes ---
+# ONIE's local discovery searches for well-known filenames
+# (onie-installer.bin and platform variants). Our builds are
+# date-stamped, so rename to the generic discoverable name.
+
+TARGET="/mnt/config/onie-installer.bin"
+if [ "$INSTALLER" != "$TARGET" ]; then
+    mv "$INSTALLER" "$TARGET"
+    INSTALLER="$TARGET"
+    echo "Renamed installer to onie-installer.bin (ONIE discovery name)"
+    echo ""
+fi
 
 # --- Set ONIE install mode ---
 
