@@ -33,6 +33,12 @@ REPODEST := $(HOME)/packages/v$(ALPINE_VERSION)
 # local filename), so abuild tries here first.
 DISTFILES_MIRROR := https://distfiles.alpinelinux.org/distfiles/v$(ALPINE_VERSION)
 
+# Parallelize with all cores. make exports MAKEFLAGS (with the -j
+# jobserver) into every recipe's environment, and the kernel's own
+# make inherits it — without this, `make kernel` builds with -j1.
+# Same effect as running `make kernel -j$(nproc)` by hand.
+MAKEFLAGS += --jobs=$(shell nproc)
+
 # Pinned release of the vendored rootfs/alpine-make-rootfs tool.
 # To upgrade: bump this tag, run `make alpine-make-rootfs-sync`,
 # test `make rootfs`, and commit both.
