@@ -1,8 +1,8 @@
 // Tests for netlink message framing: headers, attributes, alignment, visitors.
 
-use netlink::error::ParseError;
-use netlink::protocol::netlink::*;
-use netlink::protocol::rtnetlink::link::*;
+use netlink_arena::error::ParseError;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::protocol::rtnetlink::link::*;
 
 // ---- Header roundtrip tests ----
 
@@ -62,7 +62,7 @@ fn ifinfomsg_roundtrip() {
 
 #[test]
 fn genlmsg_header_write() {
-    use netlink::protocol::genetlink::*;
+    use netlink_arena::protocol::genetlink::*;
 
     let hdr = GeNlMsgHeader {
         cmd: CTRL_CMD_GETFAMILY,
@@ -245,7 +245,7 @@ fn nested_attr_roundtrip() {
 
 // ---- Visitor / walk_attributes ----
 
-use netlink::visitor::{AttributeVisitor, walk_attributes};
+use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 struct CollectingVisitor {
     attrs: Vec<(u16, Vec<u8>)>,

@@ -87,7 +87,7 @@ dependencies = [
  "hmac",
  "itertools",
  "maud",
- "netlink",
+ "netlink_arena",
  "rcgen",
  "rust-embed",
  "rustls",
@@ -1427,7 +1427,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "netlink"
+name = "netlink_arena"
 version = "0.1.0"
 dependencies = [
  "bumpalo",

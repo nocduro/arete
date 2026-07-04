@@ -1,9 +1,9 @@
 // Tests for bridge VLAN request building and parsing.
 
-use netlink::protocol::netlink::*;
-use netlink::protocol::rtnetlink::bridge_vlan::*;
-use netlink::protocol::rtnetlink::link::*;
-use netlink::types::BridgeVlanEntry;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::protocol::rtnetlink::bridge_vlan::*;
+use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::types::BridgeVlanEntry;
 
 // ---- Helper to build a synthetic bridge VLAN response message ----
 

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use netlink::{Bump, NetlinkRouteSocket};
+use netlink_arena::{Bump, NetlinkRouteSocket};
 
 /// One interface's throughput over the most recent sample window.
 #[derive(Clone)]

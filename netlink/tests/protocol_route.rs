@@ -2,8 +2,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use netlink::protocol::netlink::*;
-use netlink::protocol::rtnetlink::route::*;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::protocol::rtnetlink::route::*;
 
 // ---- Helpers ----
 

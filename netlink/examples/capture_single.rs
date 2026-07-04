@@ -11,11 +11,11 @@
 //   link_single_<arg>.fixture
 //   ethtool_linkmodes_single_<arg>.fixture
 
-use netlink::Bump;
-use netlink::protocol::ethtool::link_mode::*;
-use netlink::protocol::genetlink::{build_resolve_family_request, parse_family_id};
-use netlink::protocol::rtnetlink::link::*;
-use netlink::transport::sync_socket::NetlinkSocket;
+use netlink_arena::Bump;
+use netlink_arena::protocol::ethtool::link_mode::*;
+use netlink_arena::protocol::genetlink::{build_resolve_family_request, parse_family_id};
+use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::transport::sync_socket::NetlinkSocket;
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| {
@@ -29,7 +29,7 @@ fn main() {
     let by_index = arg.parse::<u32>().ok();
 
     // --- Route socket (link + bridge VLAN) ---
-    let mut route_sock = NetlinkSocket::new(netlink::sys::NETLINK_ROUTE)
+    let mut route_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
         .expect("failed to create route socket (need root?)");
 
     // --- Link get ---
@@ -74,7 +74,7 @@ fn main() {
     }
 
     // --- Generic netlink socket (ethtool) ---
-    let mut genl_sock = NetlinkSocket::new(netlink::sys::NETLINK_GENERIC)
+    let mut genl_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_GENERIC)
         .expect("failed to create generic netlink socket");
 
     // Resolve ethtool family ID

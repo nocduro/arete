@@ -1,9 +1,9 @@
 // Tests for ethtool FEC request building and parsing.
 
-use netlink::error::ParseError;
-use netlink::protocol::ethtool::fec::*;
-use netlink::protocol::genetlink::*;
-use netlink::protocol::netlink::*;
+use netlink_arena::error::ParseError;
+use netlink_arena::protocol::ethtool::fec::*;
+use netlink_arena::protocol::genetlink::*;
+use netlink_arena::protocol::netlink::*;
 
 /// Fake ethtool family ID for tests.
 const FAKE_FAMILY_ID: u16 = 0x15;

@@ -1,9 +1,9 @@
 // Tests for RTM_GETLINK request building and link dump/get parsing.
 
-use netlink::error::ParseError;
-use netlink::protocol::netlink::*;
-use netlink::protocol::rtnetlink::link::*;
-use netlink::types::Mac;
+use netlink_arena::error::ParseError;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::types::Mac;
 
 // ---- Helper to build a single RTM_NEWLINK message ----
 
@@ -132,7 +132,7 @@ fn parse_synthetic_link_dump() {
     assert_eq!(iface.index, 3);
     assert_eq!(iface.mtu, 1500);
     assert_eq!(iface.mac, Some(Mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])));
-    assert_eq!(iface.oper_state, netlink::types::OperState::Up);
+    assert_eq!(iface.oper_state, netlink_arena::types::OperState::Up);
 
     // Index lookup
     assert!(dump.by_index(3).is_some());
@@ -266,7 +266,7 @@ fn parse_synthetic_bridge_linkinfo() {
     assert_eq!(br.link_kind, Some("bridge"));
 
     match br.link_data {
-        Some(netlink::types::LinkData::Bridge(ref data)) => {
+        Some(netlink_arena::types::LinkData::Bridge(ref data)) => {
             assert!(data.vlan_filtering);
             assert_eq!(data.vlan_protocol, 0x8100);
         }
@@ -327,7 +327,7 @@ fn parse_link_get_single_interface() {
     assert_eq!(iface.mtu, 9216);
     assert_eq!(iface.mac, Some(Mac([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01])));
     assert_eq!(iface.flags & IFF_UP, IFF_UP);
-    assert_eq!(iface.oper_state, netlink::types::OperState::Up);
+    assert_eq!(iface.oper_state, netlink_arena::types::OperState::Up);
 }
 
 #[test]
@@ -474,7 +474,7 @@ fn parse_link_ack_error_propagates() {
 
 #[test]
 fn build_resolve_family_request_valid() {
-    use netlink::protocol::genetlink::*;
+    use netlink_arena::protocol::genetlink::*;
 
     let mut buf = Vec::new();
     let len = build_resolve_family_request(&mut buf, 5, "ethtool");

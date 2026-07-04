@@ -1,10 +1,10 @@
 // Tests for ethtool linkmodes request building and parsing.
 
-use netlink::error::ParseError;
-use netlink::protocol::ethtool::link_mode::*;
-use netlink::protocol::genetlink::*;
-use netlink::protocol::netlink::*;
-use netlink::types::Duplex;
+use netlink_arena::error::ParseError;
+use netlink_arena::protocol::ethtool::link_mode::*;
+use netlink_arena::protocol::genetlink::*;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::types::Duplex;
 
 /// Fake ethtool family ID for tests (real value is resolved at runtime).
 const FAKE_FAMILY_ID: u16 = 0x15;

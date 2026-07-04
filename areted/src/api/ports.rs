@@ -13,10 +13,10 @@
 //! re-applying the last-known-good config; see `DataplaneConfig::apply_or_revert`.
 
 use itertools::{EitherOrBoth, Itertools};
-use netlink::error::TransportError;
-use netlink::protocol::rtnetlink::link::SetLink;
-use netlink::types::BridgeVlanEntry;
-use netlink::{Bump, SwitchManager};
+use netlink_arena::error::TransportError;
+use netlink_arena::protocol::rtnetlink::link::SetLink;
+use netlink_arena::types::BridgeVlanEntry;
+use netlink_arena::{Bump, SwitchManager};
 use snafu::prelude::*;
 
 use crate::config::dataplane::{ControllerId, KernelPortState, PortConfig, PortSpeed};

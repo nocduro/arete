@@ -19,13 +19,13 @@ use std::time::{Duration, Instant};
 
 use bumpalo::Bump;
 
-use netlink::error::ParseError;
-use netlink::protocol::netlink::*;
-use netlink::protocol::rtnetlink::link::{
+use netlink_arena::error::ParseError;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::protocol::rtnetlink::link::{
     IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK, build_link_dump_request,
 };
-use netlink::transport::sync_socket::NetlinkSocket;
-use netlink::visitor::{AttributeVisitor, walk_attributes};
+use netlink_arena::transport::sync_socket::NetlinkSocket;
+use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 const INTERVAL: Duration = Duration::from_millis(250);
 
@@ -107,7 +107,7 @@ fn dump_and_parse<'a>(sock: &mut NetlinkSocket, arena: &'a Bump) -> Vec<Sample<'
 }
 
 fn main() {
-    let mut sock = NetlinkSocket::new(netlink::sys::NETLINK_ROUTE)
+    let mut sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
         .expect("failed to create socket (need root?)");
 
     // Prior sample keyed by name. Owned String so it outlives the arena,

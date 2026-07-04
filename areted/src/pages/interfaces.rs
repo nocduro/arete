@@ -1,5 +1,5 @@
 use maud::{Markup, html};
-use netlink::{Bump, FullInterface};
+use netlink_arena::{Bump, FullInterface};
 use salvo::prelude::*;
 use serde::Deserialize;
 

@@ -14,7 +14,7 @@ use std::fmt::Display;
 
 use crate::api::{bridge, ports};
 
-use netlink::{Bump, SwitchManager, types::BridgeVlanEntry};
+use netlink_arena::{Bump, SwitchManager, types::BridgeVlanEntry};
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 use tokio::time::Instant;

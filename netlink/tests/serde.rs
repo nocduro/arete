@@ -6,7 +6,7 @@
 
 #![cfg(feature = "serde")]
 
-use netlink::types::{BridgeVlanEntry, Mac, OperState};
+use netlink_arena::types::{BridgeVlanEntry, Mac, OperState};
 
 #[test]
 fn mac_serializes_as_display_string() {

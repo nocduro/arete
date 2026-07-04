@@ -8,10 +8,10 @@
 
 use bumpalo::Bump;
 
-use netlink::protocol::ethtool::link_mode::{parse_linkmodes_dump, parse_linkmodes_get};
-use netlink::protocol::genetlink::parse_family_id;
-use netlink::protocol::rtnetlink::link::{parse_link_dump, parse_link_get};
-use netlink::types::{Duplex, Mac, OperState};
+use netlink_arena::protocol::ethtool::link_mode::{parse_linkmodes_dump, parse_linkmodes_get};
+use netlink_arena::protocol::genetlink::parse_family_id;
+use netlink_arena::protocol::rtnetlink::link::{parse_link_dump, parse_link_get};
+use netlink_arena::types::{Duplex, Mac, OperState};
 
 fn fixture(name: &str) -> Option<Vec<u8>> {
     let path = format!("testdata/{name}");

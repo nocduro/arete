@@ -117,11 +117,12 @@ Tests pass (fixture-based), clippy clean. Core design is sound; findings below.
 
 ### Publishing checklist
 
-- Cargo.toml: rename (`netlink` is taken on crates.io → `netlink_arena`),
-  add description, license (MIT OR Apache-2.0), repository, keywords,
-  categories, rust-version.
+- ~~Cargo.toml: rename (`netlink` is taken on crates.io → `netlink_arena`),
+  license (MIT OR Apache-2.0)~~ ✓ done 2026-07-03 (LICENSE-MIT /
+  LICENSE-APACHE files added; areted updated). Still to add: description,
+  repository, keywords, categories, rust-version.
 - README (mine `NETLINK_CRATE_DESIGN.md` / `allocations.md`; state
-  little-endian-Linux-only up front) + LICENSE files.
+  little-endian-Linux-only up front).
 - CI: test + clippy + fmt on x86_64 and aarch64 (fixture tests need no
   netlink access). **Must build the feature matrix** — at minimum
   `--no-default-features` and `--features serde`. The serde feature was

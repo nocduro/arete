@@ -71,7 +71,7 @@ impl AppState {
 }
 
 pub type SharedState = Arc<ArcSwap<AppState>>;
-pub type SharedSwitch = Arc<tokio::sync::Mutex<netlink::SwitchManager>>;
+pub type SharedSwitch = Arc<tokio::sync::Mutex<netlink_arena::SwitchManager>>;
 
 pub struct InjectState {
     pub state: SharedState,

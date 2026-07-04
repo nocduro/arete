@@ -9,10 +9,12 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use netlink::error::ParseError;
-use netlink::protocol::netlink::*;
-use netlink::protocol::rtnetlink::link::{IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_NEWLINK};
-use netlink::visitor::{AttributeVisitor, walk_attributes};
+use netlink_arena::error::ParseError;
+use netlink_arena::protocol::netlink::*;
+use netlink_arena::protocol::rtnetlink::link::{
+    IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_NEWLINK,
+};
+use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 // ---- Step 1: Define your output type ----
 
@@ -112,10 +114,10 @@ fn parse_if_entries<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, IfEntry
 // ---- Step 5: Use it ----
 
 fn main() {
-    use netlink::protocol::rtnetlink::link::build_link_dump_request;
-    use netlink::transport::sync_socket::NetlinkSocket;
+    use netlink_arena::protocol::rtnetlink::link::build_link_dump_request;
+    use netlink_arena::transport::sync_socket::NetlinkSocket;
 
-    let mut sock = NetlinkSocket::new(netlink::sys::NETLINK_ROUTE)
+    let mut sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
         .expect("failed to create socket (need root?)");
 
     let seq = sock.next_seq();

@@ -1,5 +1,5 @@
 use maud::html;
-use netlink::Bump;
+use netlink_arena::Bump;
 use salvo::{Depot, Response, handler};
 
 use crate::{config::daemon::SharedSwitch, page::Page};

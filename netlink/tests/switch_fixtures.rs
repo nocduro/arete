@@ -80,11 +80,11 @@
 
 use bumpalo::Bump;
 
-use netlink::protocol::ethtool::link_mode::parse_linkmodes_dump;
-use netlink::protocol::genetlink::parse_family_id;
-use netlink::protocol::rtnetlink::bridge_vlan::parse_bridge_vlan_dump;
-use netlink::protocol::rtnetlink::link::{IFF_UP, parse_link_dump};
-use netlink::types::OperState;
+use netlink_arena::protocol::ethtool::link_mode::parse_linkmodes_dump;
+use netlink_arena::protocol::genetlink::parse_family_id;
+use netlink_arena::protocol::rtnetlink::bridge_vlan::parse_bridge_vlan_dump;
+use netlink_arena::protocol::rtnetlink::link::{IFF_UP, parse_link_dump};
+use netlink_arena::types::OperState;
 
 fn fixture(name: &str) -> Option<Vec<u8>> {
     let path = format!("testdata/{name}");

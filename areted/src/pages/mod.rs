@@ -1,4 +1,4 @@
-use netlink::types::BridgeVlanEntry;
+use netlink_arena::types::BridgeVlanEntry;
 
 pub mod bridge;
 pub mod debug;

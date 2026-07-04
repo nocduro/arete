@@ -1,5 +1,5 @@
 use crate::config::dataplane::BridgeConfig;
-use netlink::{
+use netlink_arena::{
     Bump, SwitchManager,
     error::TransportError,
     protocol::rtnetlink::link::{LinkInfo, SetLink},

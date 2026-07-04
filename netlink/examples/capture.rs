@@ -3,11 +3,11 @@
 // Example: cargo run --example capture -- desktop
 // Requires root or CAP_NET_ADMIN.
 
-use netlink::protocol::ethtool::link_mode::build_linkmodes_dump_request;
-use netlink::protocol::genetlink::{build_resolve_family_request, parse_family_id};
-use netlink::protocol::rtnetlink::bridge_vlan::build_bridge_vlan_dump_request;
-use netlink::protocol::rtnetlink::link::build_link_dump_request;
-use netlink::transport::sync_socket::NetlinkSocket;
+use netlink_arena::protocol::ethtool::link_mode::build_linkmodes_dump_request;
+use netlink_arena::protocol::genetlink::{build_resolve_family_request, parse_family_id};
+use netlink_arena::protocol::rtnetlink::bridge_vlan::build_bridge_vlan_dump_request;
+use netlink_arena::protocol::rtnetlink::link::build_link_dump_request;
+use netlink_arena::transport::sync_socket::NetlinkSocket;
 
 fn main() {
     let prefix = std::env::args().nth(1).unwrap_or_else(|| {
@@ -19,7 +19,7 @@ fn main() {
     std::fs::create_dir_all("testdata").unwrap();
 
     // --- Link dump (NETLINK_ROUTE) ---
-    let mut route_sock = NetlinkSocket::new(netlink::sys::NETLINK_ROUTE)
+    let mut route_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
         .expect("failed to create route socket (need root?)");
 
     let seq = route_sock.next_seq();
@@ -42,7 +42,7 @@ fn main() {
     eprintln!("{path}: {} bytes", brvlan_bytes.len());
 
     // --- Generic netlink family resolution ---
-    let mut genl_sock = NetlinkSocket::new(netlink::sys::NETLINK_GENERIC)
+    let mut genl_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_GENERIC)
         .expect("failed to create generic netlink socket");
 
     let seq = genl_sock.next_seq();

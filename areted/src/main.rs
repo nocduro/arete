@@ -73,7 +73,7 @@ async fn main() {
 
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
     let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(
-        netlink::SwitchManager::new().expect("netlink init"),
+        netlink_arena::SwitchManager::new().expect("netlink init"),
     ));
 
     // Throughput sampler: a dedicated blocking thread with its own netlink
@@ -81,7 +81,7 @@ async fn main() {
     // one is watching the stats page.
     let (broadcaster, sample) = stats::sample_channel(16);
     {
-        let socket = netlink::NetlinkRouteSocket::new().expect("stats netlink socket");
+        let socket = netlink_arena::NetlinkRouteSocket::new().expect("stats netlink socket");
         std::thread::Builder::new()
             .name("stats-sampler".into())
             .spawn(move || {
