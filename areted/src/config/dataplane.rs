@@ -11,43 +11,144 @@
 #![allow(unused)]
 
 use std::fmt::Display;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use crate::api::{bridge, ports};
 
-use netlink_arena::{Bump, SwitchManager, types::BridgeVlanEntry};
+use netlink_arena::SwitchManager;
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 use tokio::time::Instant;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct DataplaneConfig {
+    #[serde(default)]
     pub bridge: BridgeConfig,
+    #[serde(default)]
     pub ports: Vec<PortConfig>,
+    #[serde(default)]
     pub addresses: Vec<AddressConfig>,
+    #[serde(default)]
     pub routes: Vec<RouteConfig>,
 }
 
+/// Desired dataplane state plus the machinery to persist it and roll back.
+///
+/// `config` is what the daemon drives the kernel toward. `last_good` is the
+/// most recent config that applied cleanly and is the revert target when a
+/// new config fails partway through.
+pub struct Dataplane {
+    pub config: DataplaneConfig,
+    last_good: DataplaneConfig,
+    path: PathBuf,
+    /// When false, `apply` and `commit` refuse to touch the kernel.
+    managed: bool,
+}
+
+impl Dataplane {
+    /// Load from `path`, starting from defaults when no file exists yet.
+    /// A file that exists but doesn't parse is an error: silently falling
+    /// back to defaults would wipe the switch's real config on next apply.
+    pub fn load(path: impl Into<PathBuf>, managed: bool) -> Result<Self, PersistError> {
+        let path = path.into();
+        let config = match DataplaneConfig::load(&path)? {
+            Some(config) => {
+                tracing::info!("loaded dataplane config from {}", path.display());
+                config
+            }
+            None => {
+                tracing::info!(
+                    "no dataplane config at {}; starting from defaults",
+                    path.display()
+                );
+                DataplaneConfig::default()
+            }
+        };
+        Ok(Self {
+            last_good: config.clone(),
+            config,
+            path,
+            managed,
+        })
+    }
+
+    pub fn managed(&self) -> bool {
+        self.managed
+    }
+
+    /// Drive the kernel to the current desired config.
+    pub fn apply(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+        ensure!(self.managed, ManagementDisabledSnafu);
+        self.config.apply_all(manager)
+    }
+
+    /// Apply `new` and make it the running config: revert to last-known-good
+    /// on failure, persist to disk on success.
+    pub fn commit(
+        &mut self,
+        mut new: DataplaneConfig,
+        manager: &mut SwitchManager,
+    ) -> Result<(), CommitError> {
+        if !self.managed {
+            return Err(CommitError::NotManaged);
+        }
+        new.apply_or_revert(&mut self.last_good, manager)?;
+        self.config = new.clone();
+        self.last_good = new;
+        // The kernel is already at the new state, so it stays the running
+        // config even if the write fails — the caller just learns the config
+        // won't survive a restart.
+        self.config.save(&self.path)?;
+        Ok(())
+    }
+}
+
 impl DataplaneConfig {
+    /// Load from `path`. Returns `None` if the file doesn't exist.
+    pub fn load(path: &Path) -> Result<Option<Self>, PersistError> {
+        let data = match std::fs::read_to_string(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(PersistError::ReadFile {
+                    source,
+                    path: path.to_owned(),
+                });
+            }
+        };
+        let config = serde_json::from_str(&data).context(ParseSnafu { path })?;
+        Ok(Some(config))
+    }
+
+    /// Persist to `path` atomically (temp file, fsync, rename) so a power
+    /// cut mid-write can't corrupt the stored config.
+    pub fn save(&self, path: &Path) -> Result<(), PersistError> {
+        let json = serde_json::to_vec_pretty(self).context(SerializeSnafu)?;
+        let tmp = path.with_extension("tmp");
+        let write = || -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&json)?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, path)
+        };
+        write().context(WriteFileSnafu { path })
+    }
+
     pub fn apply_all(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
         let start = Instant::now();
 
         let current_bridges = bridge::read_kernel(manager)?;
         bridge::reconcile(manager, &self.bridge, &current_bridges)?;
 
-        // get the bridge id so we can set unconfigured ports to the
-        // default config of PVID 1 on the bridge
-        let arena = Bump::new();
-        let bridge_id = manager
-            .get_link_by_name(&arena, &self.bridge.name)
-            .map_err(|e| bridge::BridgeError::Read { source: e })?
-            .ok_or_else(|| bridge::BridgeError::InterfaceNotFound {
-                name: self.bridge.name.clone(),
-            })?
-            .index;
-
         let mut current_ports = ports::read_kernel(manager)?;
-        ports::reconcile_all(manager, bridge_id, &mut self.ports, &mut current_ports)
-            .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
+        ports::reconcile_all(
+            manager,
+            &self.bridge.name,
+            &mut self.ports,
+            &mut current_ports,
+        )
+        .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
 
         tracing::info!("applied config in {:?}", start.elapsed());
         Ok(())
@@ -83,6 +184,42 @@ impl DataplaneConfig {
 }
 
 #[derive(Debug, Snafu)]
+pub enum PersistError {
+    #[snafu(display("failed to read dataplane config {}", path.display()))]
+    ReadFile {
+        source: std::io::Error,
+        path: PathBuf,
+    },
+
+    #[snafu(display("invalid dataplane config {}", path.display()))]
+    Parse {
+        source: serde_json::Error,
+        path: PathBuf,
+    },
+
+    #[snafu(display("failed to serialize dataplane config"))]
+    Serialize { source: serde_json::Error },
+
+    #[snafu(display("failed to write dataplane config {}", path.display()))]
+    WriteFile {
+        source: std::io::Error,
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Snafu)]
+pub enum CommitError {
+    #[snafu(transparent)]
+    Apply { source: ApplyError },
+
+    #[snafu(transparent)]
+    Persist { source: PersistError },
+
+    #[snafu(display("dataplane management is disabled (manage_dataplane in config.json)"))]
+    NotManaged,
+}
+
+#[derive(Debug, Snafu)]
 pub enum DataplaneError {
     #[snafu(transparent)]
     Bridge { source: bridge::BridgeError },
@@ -90,8 +227,15 @@ pub enum DataplaneError {
     #[snafu(transparent)]
     Ports { source: ports::PortsError },
 
-    #[snafu(display("Failed to reconcile {} ports", errors.len()))]
+    #[snafu(display(
+        "Failed to reconcile {} ports: {}",
+        errors.len(),
+        errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+    ))]
     PortReconcile { errors: Vec<ports::PortsError> },
+
+    #[snafu(display("dataplane management is disabled (manage_dataplane in config.json)"))]
+    ManagementDisabled,
 }
 
 #[derive(Debug, Snafu)]
@@ -136,7 +280,7 @@ pub struct PortConfig {
     pub allowed_vlans: Vec<u16>,
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
-    pub controller: Option<ControllerId>,
+    pub controller: Option<Controller>,
     pub breakout: Option<BreakoutMode>,
 }
 
@@ -188,7 +332,34 @@ pub enum BreakoutMode {
     B2x50G,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
+/// Controller (master) membership by interface name. The config stores
+/// names because ifindexes aren't stable across reboots; the live index
+/// is resolved from the kernel dump at reconcile time.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub enum Controller {
+    Bridge(String),
+    Bond(String),
+}
+
+impl Controller {
+    pub fn name(&self) -> &str {
+        match self {
+            Controller::Bridge(name) | Controller::Bond(name) => name,
+        }
+    }
+}
+
+impl Display for Controller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Controller::Bridge(name) => write!(f, "Bridge {name}"),
+            Controller::Bond(name) => write!(f, "Bond {name}"),
+        }
+    }
+}
+
+/// A resolved controller: the kernel ifindex of a bridge or bond.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ControllerId {
     Bridge(u32),
     Bond(u32),
@@ -287,3 +458,28 @@ impl std::fmt::Display for PortSpeed {
 pub struct AddressConfig;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct RouteConfig;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_load_round_trip() {
+        let path =
+            std::env::temp_dir().join(format!("areted-dataplane-test-{}.json", std::process::id()));
+
+        assert!(DataplaneConfig::load(&path).unwrap().is_none());
+
+        let mut config = DataplaneConfig::default();
+        config.bridge.name = "br-test".to_string();
+        config.ports.push(PortConfig::new("swp1"));
+        config.save(&path).unwrap();
+
+        let loaded = DataplaneConfig::load(&path).unwrap().unwrap();
+        assert_eq!(loaded.bridge, config.bridge);
+        assert_eq!(loaded.ports.len(), 1);
+        assert_eq!(loaded.ports[0].name, "swp1");
+
+        std::fs::remove_file(&path).unwrap();
+    }
+}

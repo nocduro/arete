@@ -7,8 +7,8 @@ use crate::{api, config::daemon::SharedSwitch, config::dataplane::BridgeConfig, 
 #[handler]
 pub async fn html(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
-    let bridges: Vec<_> = api::bridge::read_kernel(&mut manager).unwrap_or_default();
+    let mut sw = switch.lock().await;
+    let bridges: Vec<_> = api::bridge::read_kernel(&mut sw.manager).unwrap_or_default();
 
     let content = html! {
         h2 { "Bridges" }
@@ -22,8 +22,13 @@ pub async fn html(depot: &mut Depot, res: &mut Response) {
 #[handler]
 pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
-    let current_bridge_state = match api::bridge::read_kernel(&mut manager) {
+    let mut sw = switch.lock().await;
+    if !sw.dataplane.managed() {
+        res.status_code(StatusCode::FORBIDDEN);
+        res.render("dataplane management is disabled (manage_dataplane in config.json)");
+        return;
+    }
+    let current_bridge_state = match api::bridge::read_kernel(&mut sw.manager) {
         Ok(state) => state,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -33,7 +38,7 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
     };
 
     let bridge_config = BridgeConfig::default();
-    if let Err(e) = api::bridge::reconcile(&mut manager, &bridge_config, &current_bridge_state) {
+    if let Err(e) = api::bridge::reconcile(&mut sw.manager, &bridge_config, &current_bridge_state) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;
@@ -45,9 +50,14 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
 #[handler]
 pub async fn delete(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
+    let mut sw = switch.lock().await;
+    if !sw.dataplane.managed() {
+        res.status_code(StatusCode::FORBIDDEN);
+        res.render("dataplane management is disabled (manage_dataplane in config.json)");
+        return;
+    }
     let bridge_config = BridgeConfig::default();
-    if let Err(e) = api::bridge::delete(&mut manager, &bridge_config.name) {
+    if let Err(e) = api::bridge::delete(&mut sw.manager, &bridge_config.name) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;
@@ -59,7 +69,12 @@ pub async fn delete(depot: &mut Depot, res: &mut Response) {
 #[handler]
 pub async fn add_port(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
+    let mut sw = switch.lock().await;
+    if !sw.dataplane.managed() {
+        res.status_code(StatusCode::FORBIDDEN);
+        res.render("dataplane management is disabled (manage_dataplane in config.json)");
+        return;
+    }
     let port_name: String = match req.form("port_name").await {
         Some(n) => n,
         None => {
@@ -69,7 +84,7 @@ pub async fn add_port(depot: &mut Depot, req: &mut Request, res: &mut Response) 
         }
     };
     let bridge_config = BridgeConfig::default();
-    if let Err(e) = api::bridge::add_port_name(&mut manager, &bridge_config.name, &port_name) {
+    if let Err(e) = api::bridge::add_port_name(&mut sw.manager, &bridge_config.name, &port_name) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;

@@ -4,6 +4,8 @@
   "https_port": 443,
   "http_port": 80,
   "certs_dir": "/etc/areted/certs",
+  "dataplane_path": "/etc/areted/dataplane.json",
+  "manage_dataplane": true,
   "users": [
     {
       "username": "admin",

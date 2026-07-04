@@ -8,6 +8,7 @@ use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::HmacKey;
+use crate::config::dataplane::Dataplane;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserEntry {
@@ -28,7 +29,19 @@ pub struct DaemonConfig {
     pub sans: Vec<String>,
     #[serde(default = "default_certs_dir")]
     pub certs_dir: String,
+    #[serde(default = "default_dataplane_path")]
+    pub dataplane_path: String,
+    /// Allow the daemon to mutate kernel network state at all: boot
+    /// apply, config commits, and manual reconcile/bridge actions.
+    /// Off by default so accidentally running areted on a dev machine
+    /// can't clobber its network config; the switch image enables it.
+    #[serde(default)]
+    pub manage_dataplane: bool,
     pub users: Vec<UserEntry>,
+}
+
+fn default_dataplane_path() -> String {
+    "dataplane.json".to_string()
 }
 
 fn default_certs_dir() -> String {
@@ -71,7 +84,16 @@ impl AppState {
 }
 
 pub type SharedState = Arc<ArcSwap<AppState>>;
-pub type SharedSwitch = Arc<tokio::sync::Mutex<netlink_arena::SwitchManager>>;
+
+/// Switch state shared across handlers: the netlink connection and the
+/// desired dataplane config. One lock guards both so a reconcile can't
+/// race a config edit.
+pub struct Switch {
+    pub manager: netlink_arena::SwitchManager,
+    pub dataplane: Dataplane,
+}
+
+pub type SharedSwitch = Arc<tokio::sync::Mutex<Switch>>;
 
 pub struct InjectState {
     pub state: SharedState,

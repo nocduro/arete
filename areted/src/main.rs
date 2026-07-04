@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use auth::AuthGuard;
-use config::daemon::{AppState, DaemonConfig, InjectState, SharedSwitch};
+use config::daemon::{AppState, DaemonConfig, InjectState, SharedSwitch, Switch};
+use config::dataplane::Dataplane;
 use rust_embed::RustEmbed;
 use salvo::http::{HeaderValue, header};
 use salvo::prelude::*;
@@ -71,10 +72,19 @@ async fn main() {
 
     let tls_config = tls::init_tls(&cfg).expect("Failed to initialize TLS");
 
+    let mut dataplane = Dataplane::load(&cfg.dataplane_path, cfg.manage_dataplane)
+        .expect("Failed to load dataplane config");
+    let mut manager = netlink_arena::SwitchManager::new().expect("netlink init");
+    if cfg.manage_dataplane {
+        if let Err(e) = dataplane.apply(&mut manager) {
+            tracing::error!("startup dataplane apply failed: {e}");
+        }
+    } else {
+        tracing::info!("manage_dataplane disabled; kernel network state will not be touched");
+    }
+
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
-    let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(
-        netlink_arena::SwitchManager::new().expect("netlink init"),
-    ));
+    let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(Switch { manager, dataplane }));
 
     // Throughput sampler: a dedicated blocking thread with its own netlink
     // socket, broadcasting per-port rates to SSE subscribers. It parks while no

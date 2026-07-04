@@ -4,10 +4,9 @@ use salvo::prelude::*;
 use serde::Deserialize;
 
 use crate::{
-    api,
     config::{
         daemon::SharedSwitch,
-        dataplane::{BridgeConfig, PortConfig, PortFec, PortSpeed},
+        dataplane::{Controller, PortConfig, PortSpeed},
     },
     page::{Fragment, Page},
     pages::{VLAN_MAX, VLAN_MIN, format_vlan_list, parse_vlan_list},
@@ -117,11 +116,11 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
 #[handler]
 pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
+    let mut sw = switch.lock().await;
     let start = std::time::Instant::now();
 
     let arena = Bump::new();
-    let ifaces = match manager.dump_interfaces(&arena) {
+    let ifaces = match sw.manager.dump_interfaces(&arena) {
         Ok(i) => i,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -291,19 +290,12 @@ fn edit_dialog_content(
 #[handler]
 pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
+    let mut guard = switch.lock().await;
+    let sw = &mut *guard;
 
-    let arena = Bump::new();
-    let bridge_id = manager
-        .get_link_by_name(&arena, &BridgeConfig::default().name)
-        .unwrap()
-        .unwrap()
-        .index;
-
-    let mut actual_ports = api::ports::read_kernel(&mut manager).unwrap();
-    if let Err(e) = api::ports::reconcile_all(&mut manager, bridge_id, &mut [], &mut actual_ports) {
+    if let Err(e) = sw.dataplane.apply(&mut sw.manager) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-        res.render(format!("{e:?}"));
+        res.render(format!("{e}"));
         return;
     }
     res.render(Redirect::other("/interfaces"));
@@ -312,7 +304,14 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
 #[handler]
 pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut manager = switch.lock().await;
+    let mut guard = switch.lock().await;
+    let sw = &mut *guard;
+
+    if !sw.dataplane.managed() {
+        res.status_code(StatusCode::FORBIDDEN);
+        res.render("dataplane management is disabled (manage_dataplane in config.json)");
+        return;
+    }
 
     let port_name: String = match req.param("name") {
         Some(n) => n,
@@ -347,48 +346,34 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
 
-    let mut actual_ports = match api::ports::read_kernel(&mut manager) {
-        Ok(p) => p,
-        Err(e) => {
-            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(format!("read kernel: {e}"));
-            return;
-        }
-    };
-
-    let actual = match actual_ports.iter_mut().find(|p| p.name == port_name) {
-        Some(a) => a,
+    // Edit the desired config, not the kernel — commit below applies it
+    // and persists on success. A port name the kernel doesn't have fails
+    // validation inside commit before anything is applied.
+    let mut new_config = sw.dataplane.config.clone();
+    let port = match new_config.ports.iter_mut().find(|p| p.name == port_name) {
+        Some(port) => port,
         None => {
-            res.status_code(StatusCode::NOT_FOUND);
-            res.render(format!("port not found: {port_name}"));
-            return;
+            new_config.ports.push(PortConfig {
+                name: port_name.clone(),
+                controller: Some(Controller::Bridge(new_config.bridge.name.clone())),
+                ..PortConfig::default()
+            });
+            new_config.ports.last_mut().unwrap()
         }
     };
+    port.admin_up = validated.enabled;
+    port.mtu = validated.mtu as u32;
+    port.allowed_vlans = validated.vlans;
+    port.native_vlan = validated.native_vlan;
 
-    let mut desired = PortConfig {
-        name: actual.name.clone(),
-        description: String::new(),
-        admin_up: validated.enabled,
-        mtu: validated.mtu as u32,
-        speed: actual.speed.unwrap_or(PortSpeed::Auto),
-        fec: actual.fec.unwrap_or(PortFec::Auto),
-        allowed_vlans: validated.vlans,
-        native_vlan: validated.native_vlan,
-        controller: actual.controller,
-        breakout: actual.breakout,
-    };
-
-    let plan = api::ports::plan_port(&mut desired, actual);
-    tracing::info!(%plan);
-
-    if let Err(e) = api::ports::apply_plan(&mut manager, &plan) {
+    if let Err(e) = sw.dataplane.commit(new_config, &mut sw.manager) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-        res.render(format!("apply: {e}"));
+        res.render(format!("commit: {e}"));
         return;
     }
 
     let arena = Bump::new();
-    let port = match manager.get_full_interface_by_name(&arena, &port_name) {
+    let port = match sw.manager.get_full_interface_by_name(&arena, &port_name) {
         Ok(Some(p)) => p,
         Ok(None) => {
             res.status_code(StatusCode::NOT_FOUND);
