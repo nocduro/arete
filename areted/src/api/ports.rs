@@ -22,6 +22,7 @@ use netlink_arena::{Bump, SwitchManager};
 use snafu::prelude::*;
 
 use crate::config::dataplane::{Controller, ControllerId, KernelPortState, PortConfig, PortSpeed};
+use crate::vlan::VlanList;
 
 #[derive(Debug, Snafu)]
 pub enum PortsError {
@@ -65,7 +66,7 @@ pub enum PortOp {
     },
     DeleteVlans {
         index: u32,
-        vids: Vec<u16>,
+        vids: VlanList,
     },
     AddVlans {
         index: u32,
@@ -105,10 +106,10 @@ impl std::fmt::Display for PortOp {
             PortOp::SetController { master: None, .. } => write!(f, "nomaster"),
             PortOp::SetMtu { mtu, .. } => write!(f, "mtu={mtu}"),
             PortOp::SetAdminUp { up, .. } => write!(f, "admin={}", if *up { "up" } else { "down" }),
-            PortOp::DeleteVlans { vids, .. } => write!(f, "del_vlans={vids:?}"),
+            PortOp::DeleteVlans { vids, .. } => write!(f, "del_vlans={vids}"),
             PortOp::AddVlans { entries, .. } => {
-                let vids: Vec<u16> = entries.iter().map(|e| e.vid).collect();
-                write!(f, "add_vlans={vids:?}")
+                let vids: VlanList = entries.iter().map(|e| e.vid).collect();
+                write!(f, "add_vlans={vids}")
             }
         }
     }
@@ -390,23 +391,18 @@ fn resolve_controller(
 // Construct vlan deletions, and vlan additions to the port (del, add)
 fn diff_vlans(
     desired: &mut PortConfig,
-    actual: &mut KernelPortState,
+    actual: &KernelPortState,
     controller_changed: bool,
-) -> (Vec<u16>, Vec<BridgeVlanEntry>) {
-    if let Some(native) = desired.native_vlan
-        && !desired.allowed_vlans.contains(&native)
-    {
-        desired.allowed_vlans.push(native);
+) -> (VlanList, Vec<BridgeVlanEntry>) {
+    if let Some(native) = desired.native_vlan {
+        desired.allowed_vlans.insert(native);
     }
-    desired.allowed_vlans.sort_unstable();
-    desired.allowed_vlans.dedup();
 
     // Moving onto a new bridge wipes VLAN membership as part of the master
     // change, so treat actual as empty to skip the (invalid) DELs.
     let (actual_vlans, actual_native): (&[u16], Option<u16>) = if controller_changed {
         (&[], None)
     } else {
-        actual.allowed_vlans.sort_unstable();
         (&actual.allowed_vlans, actual.native_vlan)
     };
 
@@ -435,7 +431,7 @@ fn diff_vlans(
         }
     }
 
-    (del, add)
+    (VlanList::from(del), add)
 }
 
 fn pvid_flags(vid: u16, native: Option<u16>) -> u16 {
@@ -453,7 +449,7 @@ fn vlan_entry(vid: u16, native: Option<u16>) -> BridgeVlanEntry {
     }
 }
 
-fn build_vlans(vlans: &[BridgeVlanEntry]) -> (Vec<u16>, Option<u16>) {
+fn build_vlans(vlans: &[BridgeVlanEntry]) -> (VlanList, Option<u16>) {
     let native = vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
     let allowed = vlans.iter().map(|v| v.vid).collect();
     (allowed, native)
@@ -478,7 +474,7 @@ mod tests {
             mtu: 9216,
             speed: None,
             fec: None,
-            allowed_vlans: vec![1],
+            allowed_vlans: vec![1].into(),
             native_vlan: Some(1),
             controller: Some(ControllerId::Bridge(100)),
             breakout: None,
@@ -539,7 +535,7 @@ mod tests {
         let mut actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
@@ -549,11 +545,11 @@ mod tests {
     #[test]
     fn vlan_deletes_before_adds() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 30];
+        actual.allowed_vlans = vec![1, 30].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -563,13 +559,13 @@ mod tests {
     #[test]
     fn admin_state_is_always_last() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans.clear();
+        actual.allowed_vlans = VlanList::default();
         actual.native_vlan = None;
 
         let mut desired = port_config("swp1");
         desired.mtu = 1500;
         desired.admin_up = false;
-        desired.allowed_vlans = vec![10];
+        desired.allowed_vlans = vec![10].into();
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
@@ -586,7 +582,7 @@ mod tests {
         let mut actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bond(42)));
         let labels = op_labels(&plan);
@@ -598,11 +594,11 @@ mod tests {
     fn bridge_move_treats_actual_vlans_as_empty() {
         let mut actual = kernel_port("swp1");
         actual.controller = Some(ControllerId::Bridge(100));
-        actual.allowed_vlans = vec![50, 60];
+        actual.allowed_vlans = vec![50, 60].into();
         actual.native_vlan = Some(50);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
@@ -619,13 +615,13 @@ mod tests {
     #[test]
     fn vlan_change_produces_correct_order() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 30];
+        actual.allowed_vlans = vec![1, 30].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
         desired.mtu = 1500;
         desired.admin_up = false;
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
         let labels = op_labels(&plan);
@@ -640,11 +636,11 @@ mod tests {
     #[test]
     fn change_pvid_to_existing_vlan() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![10, 20];
+        actual.allowed_vlans = vec![10, 20].into();
         actual.native_vlan = Some(10);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(20);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -667,11 +663,11 @@ mod tests {
     #[test]
     fn clear_native_vlan() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 2];
+        actual.allowed_vlans = vec![1, 2].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![1, 2];
+        desired.allowed_vlans = vec![1, 2].into();
         desired.native_vlan = None;
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -687,11 +683,11 @@ mod tests {
     #[test]
     fn native_vlan_added_if_missing_from_allowed_vlans() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 2];
+        actual.allowed_vlans = vec![1, 2].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![1, 2];
+        desired.allowed_vlans = vec![1, 2].into();
         desired.native_vlan = Some(100);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -713,11 +709,11 @@ mod tests {
     #[test]
     fn remove_vlans() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 2, 3, 4, 5];
+        actual.allowed_vlans = vec![1, 2, 3, 4, 5].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![1, 2];
+        desired.allowed_vlans = vec![1, 2].into();
         desired.native_vlan = Some(1);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -725,7 +721,7 @@ mod tests {
             plan.ops[0],
             PortOp::DeleteVlans {
                 index: 7,
-                vids: vec![3, 4, 5]
+                vids: vec![3, 4, 5].into()
             }
         );
     }
@@ -733,11 +729,11 @@ mod tests {
     #[test]
     fn all_vlan_ops_at_once() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 2, 3, 4, 5];
+        actual.allowed_vlans = vec![1, 2, 3, 4, 5].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![3, 4, 5, 6, 7];
+        desired.allowed_vlans = vec![3, 4, 5, 6, 7].into();
         desired.native_vlan = Some(3);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -745,7 +741,7 @@ mod tests {
             plan.ops[0],
             PortOp::DeleteVlans {
                 index: 7,
-                vids: vec![1, 2]
+                vids: vec![1, 2].into()
             }
         );
         assert_eq!(
@@ -767,11 +763,11 @@ mod tests {
     #[test]
     fn port_leaves_bridge() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 2, 3, 4, 5];
+        actual.allowed_vlans = vec![1, 2, 3, 4, 5].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![];
+        desired.allowed_vlans = vec![].into();
         desired.native_vlan = None;
 
         let plan = plan_port(&mut desired, &mut actual, None);
@@ -787,11 +783,11 @@ mod tests {
     #[test]
     fn add_native_vlan_from_existing_vlans() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![10, 20];
+        actual.allowed_vlans = vec![10, 20].into();
         actual.native_vlan = None;
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -810,11 +806,11 @@ mod tests {
     #[test]
     fn change_pvid_to_existing_vlan_unordered() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![20, 10];
+        actual.allowed_vlans = vec![20, 10].into();
         actual.native_vlan = Some(20);
 
         let mut desired = port_config("swp1");
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
@@ -826,13 +822,13 @@ mod tests {
     #[test]
     fn full_change_produces_correct_order() {
         let mut actual = kernel_port("swp1");
-        actual.allowed_vlans = vec![1, 30];
+        actual.allowed_vlans = vec![1, 30].into();
         actual.native_vlan = Some(1);
 
         let mut desired = port_config("swp1");
         desired.mtu = 1500;
         desired.admin_up = false;
-        desired.allowed_vlans = vec![10, 20];
+        desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
         // No del_vlans because we changed the controller(bridge), all VLANs get wiped out with

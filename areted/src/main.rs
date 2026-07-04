@@ -19,6 +19,7 @@ mod stats;
 mod tcp;
 mod tls;
 mod util;
+mod vlan;
 
 #[derive(RustEmbed)]
 #[folder = "static"]

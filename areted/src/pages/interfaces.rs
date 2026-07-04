@@ -9,8 +9,8 @@ use crate::{
         dataplane::{Controller, PortConfig, PortSpeed},
     },
     page::{Fragment, Page},
-    pages::{VLAN_MAX, VLAN_MIN, format_vlan_list, parse_vlan_list},
     util::nat_cmp,
+    vlan::{VLAN_MAX, VLAN_MIN, VlanList},
 };
 
 #[derive(Debug, Deserialize, Extractible)]
@@ -43,7 +43,7 @@ impl FieldErrors {
 struct ValidatedEdit {
     enabled: bool,
     mtu: u16,
-    vlans: Vec<u16>,
+    vlans: VlanList,
     native_vlan: Option<u16>,
 }
 
@@ -64,7 +64,7 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
         }
     };
 
-    let vlans = match parse_vlan_list(&form.vlans) {
+    let vlans = match form.vlans.parse::<VlanList>() {
         Ok(v) => Some(v),
         Err(e) => {
             errors.vlans = Some(e);
@@ -169,7 +169,12 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
 
 fn port_row(port: &FullInterface) -> Markup {
     let native = port.vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
-    let vlan_list = format_vlan_list(port.vlans);
+    let vlan_list = port
+        .vlans
+        .iter()
+        .map(|v| v.vid)
+        .collect::<VlanList>()
+        .to_string();
     html! {
         tr id=(format!("row-{}", port.name)) {
             td { (port.name) }

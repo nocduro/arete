@@ -15,6 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::api::{bridge, ports};
+use crate::vlan::VlanList;
 
 use netlink_arena::SwitchManager;
 use serde::{Deserialize, Serialize};
@@ -277,7 +278,7 @@ pub struct PortConfig {
     pub mtu: u32,
     pub speed: PortSpeed,
     pub fec: PortFec,
-    pub allowed_vlans: Vec<u16>,
+    pub allowed_vlans: VlanList,
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
     pub controller: Option<Controller>,
@@ -292,7 +293,7 @@ pub struct KernelPortState {
     pub mtu: u32,
     pub speed: Option<PortSpeed>,
     pub fec: Option<PortFec>,
-    pub allowed_vlans: Vec<u16>,
+    pub allowed_vlans: VlanList,
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
     pub controller: Option<ControllerId>,
@@ -317,7 +318,7 @@ impl Default for PortConfig {
             mtu: 9216,
             speed: PortSpeed::Auto,
             fec: PortFec::Auto,
-            allowed_vlans: vec![1],
+            allowed_vlans: VlanList::from(vec![1]),
             native_vlan: Some(1),
             controller: None,
             breakout: None,
@@ -481,5 +482,47 @@ mod tests {
         assert_eq!(loaded.ports[0].name, "swp1");
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Configs written before VlanList stored allowed_vlans as a plain
+    /// number array; those files must still load.
+    #[test]
+    fn port_config_accepts_legacy_vlan_array() {
+        let json = r#"{
+            "name": "swp1",
+            "description": "",
+            "admin_up": true,
+            "mtu": 9216,
+            "speed": "Auto",
+            "fec": "Auto",
+            "allowed_vlans": [1, 2, 3, 4, 5, 10],
+            "native_vlan": 1,
+            "controller": null,
+            "breakout": null
+        }"#;
+        let config: PortConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(&*config.allowed_vlans, &[1, 2, 3, 4, 5, 10]);
+
+        // Re-serializing normalizes to the compact string form.
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["allowed_vlans"], "1-5,10");
+    }
+
+    #[test]
+    fn port_config_accepts_compact_vlan_string() {
+        let json = r#"{
+            "name": "swp1",
+            "description": "",
+            "admin_up": true,
+            "mtu": 9216,
+            "speed": "Auto",
+            "fec": "Auto",
+            "allowed_vlans": "1-5,10",
+            "native_vlan": 1,
+            "controller": null,
+            "breakout": null
+        }"#;
+        let config: PortConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(&*config.allowed_vlans, &[1, 2, 3, 4, 5, 10]);
     }
 }
