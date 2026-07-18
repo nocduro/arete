@@ -17,7 +17,9 @@
 
 ### Ethtool SET operations
 - ~~FEC SET~~ ✓
-- Link mode SET — speed, autoneg (ETHTOOL_MSG_LINKMODES_SET)
+- ~~Link mode SET — speed, autoneg (ETHTOOL_MSG_LINKMODES_SET)~~ ✓ done
+  2026-07-18 (`LinkModesConfig::Forced`/`Auto`; Auto uses a masked
+  no-NOMASK bitset over speed-mode bit indices, preserving flag bits)
 
 ## Performance / scaling
 
@@ -33,10 +35,14 @@
 
 ## Robustness (deferred from audit)
 
-- **Compact ethtool bitsets.** `bitset.rs` only parses the verbose form. We
-  never request compact, so the kernel sends verbose — but if it ever returned
-  compact, results would be silently empty. Detect `ETHTOOL_A_BITSET_VALUE` and
-  return a distinct error rather than empty data.
+- **Compact ethtool bitsets — planned next (agreed 2026-07-18).** Switch
+  LINKMODES GET/dump to request `ETHTOOL_FLAG_COMPACT_BITSETS` and parse
+  the compact SIZE/VALUE/MASK form (MASK = supported, VALUE = advertised),
+  feeding `speed_for_mode_bit` — the bit names verbose form carries are
+  no longer used there. ~10× smaller replies per port. Keep it a separate
+  commit and verify a `dump_interfaces` against `ethtool` output on the
+  SN2410 before landing. FEC stays verbose (it consumes bit names). No
+  option/knob: verbose GET yields nothing extra through the public API.
 - **`IFLA_STATS` (32-bit) fallback.** Only `IFLA_STATS64` is parsed; add a
   fallback for the rare kernel/interface that emits only 32-bit stats.
 - **`attr_str` interior NUL.** Strips only a trailing NUL; could truncate at
@@ -114,6 +120,13 @@ Tests pass (fixture-based), clippy clean. Core design is sound; findings below.
    `AsyncFd` themselves.
 4. `RTA_MULTIPATH` (ECMP) not parsed — multipath routes lose gateway/oif.
    Defer but document.
+5. Type the link-mode bit indices. `supported_speed_bits: &[u32]` and
+   `supported_speeds: &[u32]` (Mb/s) sit side by side and are easily
+   confused. Cheap fix: a `ModeBit(u32)` newtype. Polished fix: a
+   `#[non_exhaustive]` `LinkMode` enum mirroring
+   `ethtool_link_mode_bit_indices` with `speed_mbps()`/`lanes()`/
+   `medium()` methods (subsumes `speed_for_mode_bit`). Speeds themselves
+   stay plain `u32` Mb/s — kernel-native unit, open set.
 
 ### Publishing checklist
 
