@@ -83,39 +83,52 @@ fn hwmon_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-pub fn read_platform() -> PlatformStatus {
-    let dirs = hwmon_dirs();
-    let by_name = |want: &str| dirs.iter().find(|d| chip_name(d) == want);
+/// The mlxsw/mlxreg-fan portion: chassis fans, duty, ASIC and port temps.
+struct SwitchChip {
+    fans: Vec<u32>,
+    duty_percent: Option<u8>,
+    asic_mc: Option<i32>,
+    port_temp_mc: Vec<Option<i32>>,
+}
 
-    // Chassis fans live on the switch driver's chip. Never fall back to
-    // just "any chip with fans" — that picks up PSU-internal fans (dps460).
-    let fan_chip = dirs
-        .iter()
+fn read_switch_chip(dir: Option<&PathBuf>) -> SwitchChip {
+    let mut out = SwitchChip {
+        fans: Vec::new(),
+        duty_percent: None,
+        asic_mc: None,
+        port_temp_mc: Vec::new(),
+    };
+    let Some(dir) = dir else { return out };
+
+    for i in 1..=16u32 {
+        if let Some(rpm) = read_u32(&dir.join(format!("fan{i}_input"))) {
+            out.fans.push(rpm);
+        }
+    }
+    out.duty_percent = read_u32(&dir.join("pwm1")).map(|p| (p.min(255) * 100 / 255) as u8);
+    out.asic_mc = read_mc(&dir.join("temp1_input"));
+    // temp2..57 = front-panel ports 1..56; a 0 reading means no module
+    // or a module without a thermal sensor.
+    for i in 2..=57u32 {
+        out.port_temp_mc
+            .push(read_mc(&dir.join(format!("temp{i}_input"))).filter(|&t| t != 0));
+    }
+    out
+}
+
+/// Chassis fans live on the switch driver's chip. Never fall back to just
+/// "any chip with fans" — that picks up PSU-internal fans (dps460).
+fn switch_chip(dirs: &[PathBuf]) -> Option<&PathBuf> {
+    dirs.iter()
         .find(|d| matches!(chip_name(d).as_str(), "mlxsw" | "mlxreg_fan"))
         .or_else(|| {
             dirs.iter()
                 .find(|d| d.join("fan1_input").exists() && chip_name(d) != "dps460")
-        });
+        })
+}
 
-    let mut fans = Vec::new();
-    let mut duty_percent = None;
-    let mut asic_mc = None;
-    let mut port_temp_mc = Vec::new();
-    if let Some(dir) = fan_chip {
-        for i in 1..=16u32 {
-            if let Some(rpm) = read_u32(&dir.join(format!("fan{i}_input"))) {
-                fans.push(rpm);
-            }
-        }
-        duty_percent = read_u32(&dir.join("pwm1")).map(|p| (p.min(255) * 100 / 255) as u8);
-        asic_mc = read_mc(&dir.join("temp1_input"));
-        // temp2..57 = front-panel ports 1..56; a 0 reading means no module
-        // or a module without a thermal sensor.
-        for i in 2..=57u32 {
-            port_temp_mc.push(read_mc(&dir.join(format!("temp{i}_input"))).filter(|&t| t != 0));
-        }
-    }
-
+/// Hotplug presence bits plus PSU status and PMBus internals.
+fn read_power(hotplug: Option<&PathBuf>, dps460: &[&PathBuf]) -> (Vec<bool>, [PsuInfo; 2]) {
     let mut fan_present = Vec::new();
     let mut psus = [PsuInfo {
         status: PsuStatus::Unknown,
@@ -123,10 +136,7 @@ pub fn read_platform() -> PlatformStatus {
         temp_mc: None,
     }; 2];
 
-    for dir in &dirs {
-        if !dir.join("psu1").exists() {
-            continue;
-        }
+    if let Some(dir) = hotplug {
         for i in 1..=8u32 {
             match read_u32(&dir.join(format!("fan{i}"))) {
                 Some(v) => fan_present.push(v != 0),
@@ -144,15 +154,11 @@ pub fn read_platform() -> PlatformStatus {
                 (None, _) => PsuStatus::Unknown,
             };
         }
-        break;
     }
 
-    // PSU internals: one dps460 instance per powered PSU, mapped to a
-    // slot by i2c address (…-0059 = PSU1, …-0058 = PSU2).
-    for dir in &dirs {
-        if chip_name(dir) != "dps460" {
-            continue;
-        }
+    // One dps460 instance per powered PSU, mapped to a slot by i2c
+    // address (…-0059 = PSU1, …-0058 = PSU2).
+    for dir in dps460 {
         let addr = fs::read_link(dir.join("device"))
             .ok()
             .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
@@ -170,14 +176,50 @@ pub fn read_platform() -> PlatformStatus {
             .max();
     }
 
-    PlatformStatus {
-        fans,
-        fan_present,
-        duty_percent,
-        psus,
-        cpu_mc: by_name("coretemp").and_then(|d| read_mc(&d.join("temp1_input"))),
-        asic_mc,
-        dimm_mc: by_name("jc42").and_then(|d| read_mc(&d.join("temp1_input"))),
-        port_temp_mc,
-    }
+    (fan_present, psus)
+}
+
+pub fn read_platform() -> PlatformStatus {
+    let dirs = hwmon_dirs();
+    let by_name = |want: &str| dirs.iter().find(|d| chip_name(d) == want);
+
+    // Partition the chips up front — `name` is an in-memory attribute, so
+    // this costs nothing next to the sensor reads below.
+    let fan_chip = switch_chip(&dirs);
+    let hotplug = dirs.iter().find(|d| d.join("psu1").exists());
+    let dps460: Vec<&PathBuf> = dirs.iter().filter(|d| chip_name(d) == "dps460").collect();
+    let coretemp = by_name("coretemp");
+    let jc42 = by_name("jc42");
+
+    // The groups sit behind independent buses (mlxsw firmware channel,
+    // PSU PMBus i2c, CPU MSRs + DIMM i2c), so read them concurrently —
+    // wall time is the slowest group instead of the sum (~13ms serial on
+    // the SN2410, dominated by port temps and PMBus).
+    std::thread::scope(|s| {
+        let switch_chip = s.spawn(|| read_switch_chip(fan_chip));
+        let power = s.spawn(|| read_power(hotplug, &dps460));
+        let cpu_dimm = s.spawn(|| {
+            (
+                coretemp.and_then(|d| read_mc(&d.join("temp1_input"))),
+                jc42.and_then(|d| read_mc(&d.join("temp1_input"))),
+            )
+        });
+
+        let switch_chip = switch_chip
+            .join()
+            .unwrap_or_else(|_| read_switch_chip(None));
+        let (fan_present, psus) = power.join().unwrap_or_else(|_| read_power(None, &[]));
+        let (cpu_mc, dimm_mc) = cpu_dimm.join().unwrap_or((None, None));
+
+        PlatformStatus {
+            fans: switch_chip.fans,
+            fan_present,
+            duty_percent: switch_chip.duty_percent,
+            psus,
+            cpu_mc,
+            asic_mc: switch_chip.asic_mc,
+            dimm_mc,
+            port_temp_mc: switch_chip.port_temp_mc,
+        }
+    })
 }

@@ -18,8 +18,9 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
         .map(|m| m.to_string())
         .unwrap_or_else(|| "not found".to_string());
 
+    let panel = system_visualization::content(&mut sw);
     let body = html! {
-        (system_visualization::content(&mut sw))
+        (panel)
         h2 { "System" }
         table {
             tr {

@@ -392,12 +392,17 @@ fn legend() -> Markup {
 }
 
 fn render_panel(sw: &mut crate::config::daemon::Switch) -> Result<Markup, String> {
+    // Sensor reads are firmware/i2c transactions (~6ms even parallelized
+    // internally), so overlap them with the netlink dump: sensors on a
+    // scoped thread, interfaces on this one, join before rendering.
     let arena = Bump::new();
-    let ifaces = sw
-        .manager
-        .dump_interfaces(&arena)
-        .map_err(|e| format!("netlink read: {e}"))?;
-    let platform = crate::hwmon::read_platform();
+    let (ifaces, platform) = std::thread::scope(|s| {
+        let sensors = s.spawn(crate::hwmon::read_platform);
+        let ifaces = sw.manager.dump_interfaces(&arena);
+        (ifaces, sensors.join())
+    });
+    let ifaces = ifaces.map_err(|e| format!("netlink read: {e}"))?;
+    let platform = platform.map_err(|_| "sensor read panicked".to_string())?;
 
     // System readout strip: temps plus fan duty, skipping whatever this
     // hardware doesn't expose.
@@ -426,13 +431,14 @@ fn render_panel(sw: &mut crate::config::daemon::Switch) -> Result<Markup, String
 /// A render error surfaces inline so the host page still works. Pages
 /// embedding this must put [`head_script`] in their `head_extra`.
 pub fn content(sw: &mut crate::config::daemon::Switch) -> Markup {
+    let rendered = render_panel(sw);
     html! {
         // morph (idiomorph) instead of a plain swap: unchanged elements are
         // left in the DOM, so the SMIL fan animation isn't restarted by the
         // poll and the spin stays continuous.
         div id="panel" hx-ext="morph" hx-get="/system/panel" hx-trigger="every 2s"
             hx-swap="morph:innerHTML" {
-            @match render_panel(sw) {
+            @match rendered {
                 Ok(m) => (m),
                 Err(e) => p { small { "system visualization unavailable: " (e) } },
             }
