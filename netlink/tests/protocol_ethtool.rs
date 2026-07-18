@@ -46,6 +46,58 @@ fn build_linkmodes_response(
     buf
 }
 
+// Bitset attribute constants from <linux/ethtool_netlink.h> (private to
+// the crate's bitset module).
+const ETHTOOL_A_LINKMODES_OURS: u16 = 3;
+const ETHTOOL_A_BITSET_SIZE: u16 = 2;
+const ETHTOOL_A_BITSET_VALUE: u16 = 4;
+const ETHTOOL_A_BITSET_MASK: u16 = 5;
+
+/// Pack link-mode bit indices into a compact bitmap of u32 words.
+fn bitmap(size: u32, bits: &[u32]) -> Vec<u8> {
+    let mut buf = vec![0u8; size.div_ceil(32) as usize * 4];
+    for &b in bits {
+        buf[(b / 8) as usize] |= 1 << (b % 8);
+    }
+    buf
+}
+
+/// Build a linkmodes response whose OURS bitset is in compact form.
+/// `mask: None` sends a NOMASK bitset (VALUE only).
+fn build_linkmodes_compact_response(size: u32, value: &[u8], mask: Option<&[u8]>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let msg_offset = write_header(&mut buf, FAKE_FAMILY_ID, 0, 1);
+
+    let genlhdr = GeNlMsgHeader {
+        cmd: ETHTOOL_MSG_LINKMODES_GET,
+        version: 1,
+        reserved: 0,
+    };
+    genlhdr.write_to(&mut buf);
+
+    let hdr_start = begin_nested(&mut buf, ETHTOOL_A_LINKMODES_HEADER);
+    write_attr_str(&mut buf, ETHTOOL_A_HEADER_DEV_NAME, "swp1");
+    write_attr_u32(&mut buf, ETHTOOL_A_HEADER_DEV_INDEX, 5);
+    let len = buf.len();
+    finish_nested(&mut buf, hdr_start, len);
+
+    let ours_start = begin_nested(&mut buf, ETHTOOL_A_LINKMODES_OURS);
+    write_attr_u32(&mut buf, ETHTOOL_A_BITSET_SIZE, size);
+    write_attr(&mut buf, ETHTOOL_A_BITSET_VALUE, value);
+    if let Some(mask) = mask {
+        write_attr(&mut buf, ETHTOOL_A_BITSET_MASK, mask);
+    }
+    let len = buf.len();
+    finish_nested(&mut buf, ours_start, len);
+
+    write_attr_u32(&mut buf, ETHTOOL_A_LINKMODES_SPEED, 25000);
+    write_attr_u8(&mut buf, ETHTOOL_A_LINKMODES_DUPLEX, 1);
+    write_attr_u8(&mut buf, ETHTOOL_A_LINKMODES_AUTONEG, 1);
+
+    patch_length(&mut buf, msg_offset);
+    buf
+}
+
 /// Build an NLMSG_ERROR response with the given error code.
 fn build_error_response(code: i32) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -117,6 +169,41 @@ fn build_linkmodes_get_by_name_request_has_nested_name() {
     let outer_hdr = NlAttrHeader::read_from(&buf[attr_start..]).unwrap();
     assert_eq!(outer_hdr.r#type & 0x7FFF, ETHTOOL_A_LINKMODES_HEADER);
     assert_ne!(outer_hdr.r#type & 0x8000, 0);
+}
+
+/// Collect (type, payload) pairs from a request's nested LINKMODES header.
+fn header_nest_attrs(buf: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    let attr_start = NLMSG_HEADER_SIZE + GENLMSG_HEADER_SIZE;
+    let outer = NlAttrHeader::read_from(&buf[attr_start..]).unwrap();
+    assert_eq!(outer.r#type & 0x7FFF, ETHTOOL_A_LINKMODES_HEADER);
+    let mut attrs = Vec::new();
+    let mut off = attr_start + NL_ATTR_HEADER_SIZE;
+    let end = attr_start + outer.len as usize;
+    while off < end {
+        let hdr = NlAttrHeader::read_from(&buf[off..]).unwrap();
+        let data = &buf[off + NL_ATTR_HEADER_SIZE..off + hdr.len as usize];
+        attrs.push((hdr.r#type & 0x7FFF, data.to_vec()));
+        off += nl_align(hdr.len as usize);
+    }
+    attrs
+}
+
+#[test]
+fn linkmodes_requests_ask_for_compact_bitsets() {
+    let mut dump = Vec::new();
+    build_linkmodes_dump_request(&mut dump, 1, FAKE_FAMILY_ID);
+    let mut get = Vec::new();
+    build_linkmodes_get_request(&mut get, 2, FAKE_FAMILY_ID, 42);
+    let mut get_by_name = Vec::new();
+    build_linkmodes_get_by_name_request(&mut get_by_name, 3, FAKE_FAMILY_ID, "eth0");
+
+    for buf in [dump, get, get_by_name] {
+        let flags = header_nest_attrs(&buf)
+            .into_iter()
+            .find(|(t, _)| *t == ETHTOOL_A_HEADER_FLAGS)
+            .expect("header has no FLAGS attribute");
+        assert_eq!(flags.1, ETHTOOL_FLAG_COMPACT_BITSETS.to_ne_bytes());
+    }
 }
 
 // ---- Parse dump tests ----
@@ -197,6 +284,54 @@ fn parse_linkmodes_speed_unknown_is_none() {
         .unwrap()
         .expect("expected Some(EthtoolLinkMode)");
     assert_eq!(mode.speed, None);
+}
+
+#[test]
+fn parse_linkmodes_compact_ours() {
+    // Supported: Autoneg (6, a flag bit — no speed), 40000baseKR4 (23),
+    // 25000baseCR (31), 25000baseKR (32); advertised: the two 25G modes.
+    let buf = build_linkmodes_compact_response(
+        92,
+        &bitmap(92, &[31, 32]),
+        Some(&bitmap(92, &[6, 23, 31, 32])),
+    );
+
+    let arena = bumpalo::Bump::new();
+    let mode = parse_linkmodes_get(&arena, &buf)
+        .unwrap()
+        .expect("expected Some(EthtoolLinkMode)");
+
+    assert_eq!(mode.supported_speed_bits.as_slice(), &[23, 31, 32]);
+    assert_eq!(mode.supported_speeds.as_slice(), &[25_000, 40_000]);
+    assert_eq!(mode.advertised_speeds.as_slice(), &[25_000]);
+}
+
+#[test]
+fn parse_linkmodes_compact_nomask() {
+    // NOMASK form: the value bitmap is the whole set.
+    let buf = build_linkmodes_compact_response(92, &bitmap(92, &[12]), None);
+
+    let arena = bumpalo::Bump::new();
+    let mode = parse_linkmodes_get(&arena, &buf)
+        .unwrap()
+        .expect("expected Some(EthtoolLinkMode)");
+
+    assert_eq!(mode.supported_speed_bits.as_slice(), &[12]);
+    assert_eq!(mode.supported_speeds.as_slice(), &[10_000]);
+    assert_eq!(mode.advertised_speeds.as_slice(), &[10_000]);
+}
+
+#[test]
+fn parse_linkmodes_compact_bit_beyond_bitmap_ignored() {
+    // A SIZE larger than the sent bitmaps must not panic or invent bits.
+    let buf =
+        build_linkmodes_compact_response(92, &bitmap(32, &[12]), Some(&bitmap(32, &[12])));
+
+    let arena = bumpalo::Bump::new();
+    let mode = parse_linkmodes_get(&arena, &buf)
+        .unwrap()
+        .expect("expected Some(EthtoolLinkMode)");
+    assert_eq!(mode.supported_speed_bits.as_slice(), &[12]);
 }
 
 #[test]

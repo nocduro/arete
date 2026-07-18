@@ -6,7 +6,7 @@ use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
-use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_set_indices};
+use crate::protocol::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
 use crate::types::Duplex;
@@ -34,6 +34,10 @@ pub const ETHTOOL_A_LINKMODES_LANES: u16 = 9;
 pub const ETHTOOL_A_HEADER_DEV_INDEX: u16 = 1;
 pub const ETHTOOL_A_HEADER_DEV_NAME: u16 = 2;
 pub const ETHTOOL_A_HEADER_FLAGS: u16 = 3;
+
+/// Request compact (SIZE/VALUE/MASK bitmap) bitsets in replies instead of
+/// the verbose bit-by-bit form — ~10× smaller LINKMODES replies per port.
+pub const ETHTOOL_FLAG_COMPACT_BITSETS: u32 = 1 << 0;
 
 /// Sentinel the kernel reports when the link speed is not known
 /// (e.g. link down) — `SPEED_UNKNOWN` in `<linux/ethtool.h>`, (u32)-1.
@@ -233,18 +237,37 @@ impl<'a> AttributeVisitor for LinkModeVisitor<'a> {
                 self.builder.lanes = Some(attr_u32(data)?);
             }
             ETHTOOL_A_LINKMODES_OURS => {
-                // Verbose bitset: the kernel lists every supported bit, with
-                // the value flag set on advertised ones. Collapse the mode
-                // bits (media/lane variants) down to unique speeds.
-                let entries = parse_bitset_verbose(self.arena, data)?;
-                for entry in entries.iter() {
-                    let Some(speed) = speed_for_mode_bit(entry.index) else {
-                        continue;
-                    };
-                    self.builder.supported_speed_bits.push(entry.index);
-                    insert_speed(&mut self.builder.supported_speeds, speed);
-                    if entry.value {
-                        insert_speed(&mut self.builder.advertised_speeds, speed);
+                // Supported bits with the advertised ones flagged — mask/value
+                // in compact form (what our GETs request), listed-bit/value
+                // in verbose form. Collapse the mode bits (media/lane
+                // variants) down to unique speeds.
+                match parse_bitset(self.arena, data)? {
+                    Bitset::Compact(bits) => {
+                        for bit in 0..bits.size {
+                            let Some(speed) = speed_for_mode_bit(bit) else {
+                                continue;
+                            };
+                            if !bits.mask_bit(bit) {
+                                continue;
+                            }
+                            self.builder.supported_speed_bits.push(bit);
+                            insert_speed(&mut self.builder.supported_speeds, speed);
+                            if bits.value_bit(bit) {
+                                insert_speed(&mut self.builder.advertised_speeds, speed);
+                            }
+                        }
+                    }
+                    Bitset::Verbose(entries) => {
+                        for entry in entries.iter() {
+                            let Some(speed) = speed_for_mode_bit(entry.index) else {
+                                continue;
+                            };
+                            self.builder.supported_speed_bits.push(entry.index);
+                            insert_speed(&mut self.builder.supported_speeds, speed);
+                            if entry.value {
+                                insert_speed(&mut self.builder.advertised_speeds, speed);
+                            }
+                        }
                     }
                 }
             }
@@ -303,7 +326,11 @@ pub fn build_linkmodes_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16)
     };
     genlhdr.write_to(buf);
 
-    // No attributes needed for a dump of all interfaces
+    // Header carries no device selector (dump all), only the compact flag
+    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
+    write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
+    let len = buf.len();
+    finish_nested(buf, nested, len);
 
     patch_length(buf, header_offset);
     buf.len() - start
@@ -334,6 +361,7 @@ pub fn build_linkmodes_get_request(
     // Nested header with dev_index to select the interface
     let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
     write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
+    write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
     let len = buf.len();
     finish_nested(buf, nested, len);
 
@@ -365,6 +393,7 @@ pub fn build_linkmodes_get_by_name_request(
     // Nested header with dev_name to select the interface
     let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
     write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
+    write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
     let len = buf.len();
     finish_nested(buf, nested, len);
 

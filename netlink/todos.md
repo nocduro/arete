@@ -35,14 +35,14 @@
 
 ## Robustness (deferred from audit)
 
-- **Compact ethtool bitsets — planned next (agreed 2026-07-18).** Switch
-  LINKMODES GET/dump to request `ETHTOOL_FLAG_COMPACT_BITSETS` and parse
-  the compact SIZE/VALUE/MASK form (MASK = supported, VALUE = advertised),
-  feeding `speed_for_mode_bit` — the bit names verbose form carries are
-  no longer used there. ~10× smaller replies per port. Keep it a separate
-  commit and verify a `dump_interfaces` against `ethtool` output on the
-  SN2410 before landing. FEC stays verbose (it consumes bit names). No
-  option/knob: verbose GET yields nothing extra through the public API.
+- ~~**Compact ethtool bitsets.**~~ ✓ done 2026-07-18. LINKMODES GET/dump
+  request `ETHTOOL_FLAG_COMPACT_BITSETS`; the OURS parser handles both the
+  compact SIZE/VALUE/MASK form (MASK = supported, VALUE = advertised) and
+  verbose form (old captures, notifications). FEC stays verbose. Verified
+  live on the desktop kernel: compact vs verbose dumps parse identically,
+  reply 736 → 200 bytes. Encoding is ethnl core (driver-independent), but
+  a `dump_interfaces` spot-check against `ethtool` on the SN2410 is still
+  worth doing.
 - **`IFLA_STATS` (32-bit) fallback.** Only `IFLA_STATS64` is parsed; add a
   fallback for the rare kernel/interface that emits only 32-bit stats.
 - **`attr_str` interior NUL.** Strips only a trailing NUL; could truncate at

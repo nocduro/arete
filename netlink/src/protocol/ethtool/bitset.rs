@@ -12,9 +12,8 @@
 // sets ETHTOOL_FLAG_COMPACT_BITSETS. The bitmap is a packed array of u32
 // words. Bit names are not included; the caller needs an external mapping.
 //
-// Since we only do GET requests (not notifications), the kernel sends
-// verbose form by default. This parser extracts the index/name/value
-// triples, which callers (like the FEC module) then map to typed enums.
+// FEC uses verbose form (it maps bit names to typed enums); link modes
+// request compact form (speed mapping is by bit index).
 
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
@@ -26,7 +25,10 @@ use crate::visitor::{AttributeVisitor, walk_attributes};
 // --- Bitset attribute constants (from <linux/ethtool_netlink.h>) ---
 
 const ETHTOOL_A_BITSET_NOMASK: u16 = 1;
+const ETHTOOL_A_BITSET_SIZE: u16 = 2;
 const ETHTOOL_A_BITSET_BITS: u16 = 3;
+const ETHTOOL_A_BITSET_VALUE: u16 = 4;
+const ETHTOOL_A_BITSET_MASK: u16 = 5;
 
 const ETHTOOL_A_BITSET_BITS_BIT: u16 = 1;
 
@@ -46,7 +48,56 @@ pub(crate) struct BitEntry<'a> {
     pub value: bool,
 }
 
+/// A compact-form ethtool bitset: packed u32-word bitmaps. In GET replies
+/// the mask is the supported set and the value the active/advertised set.
+pub(crate) struct CompactBitset<'a> {
+    /// Number of meaningful bits.
+    pub size: u32,
+    value: &'a [u8],
+    mask: Option<&'a [u8]>,
+}
+
+impl CompactBitset<'_> {
+    /// Bit `i` of a packed-u32-word bitmap (crate is little-endian-only,
+    /// so this is plain byte order).
+    fn bit(words: &[u8], i: u32) -> bool {
+        words
+            .get((i / 8) as usize)
+            .is_some_and(|b| b & (1 << (i % 8)) != 0)
+    }
+
+    /// Whether bit `i` is set in the mask. NOMASK bitsets have no mask;
+    /// the value bitmap is the entire set.
+    pub fn mask_bit(&self, i: u32) -> bool {
+        Self::bit(self.mask.unwrap_or(self.value), i)
+    }
+
+    pub fn value_bit(&self, i: u32) -> bool {
+        Self::bit(self.value, i)
+    }
+}
+
+/// An ethtool bitset in whichever form the kernel sent.
+pub(crate) enum Bitset<'a> {
+    Verbose(BVec<'a, BitEntry<'a>>),
+    Compact(CompactBitset<'a>),
+}
+
 // --- Parsing ---
+
+/// Parse an ethtool bitset attribute payload, either form.
+pub(crate) fn parse_bitset<'a>(arena: &'a Bump, data: &[u8]) -> Result<Bitset<'a>, ParseError> {
+    let mut top = BitsetTopVisitor::new(arena);
+    walk_attributes(data, &mut top)?;
+    match top.value {
+        Some(value) => Ok(Bitset::Compact(CompactBitset {
+            size: top.size.ok_or(ParseError::MissingAttribute("bitset size"))?,
+            value,
+            mask: top.mask,
+        })),
+        None => Ok(Bitset::Verbose(top.bits)),
+    }
+}
 
 /// Parse a verbose-form ethtool bitset attribute payload.
 ///
@@ -66,6 +117,9 @@ pub(crate) fn parse_bitset_verbose<'a>(
 struct BitsetTopVisitor<'a> {
     arena: &'a Bump,
     bits: BVec<'a, BitEntry<'a>>,
+    size: Option<u32>,
+    value: Option<&'a [u8]>,
+    mask: Option<&'a [u8]>,
 }
 
 impl<'a> BitsetTopVisitor<'a> {
@@ -73,16 +127,33 @@ impl<'a> BitsetTopVisitor<'a> {
         Self {
             arena,
             bits: BVec::new_in(arena),
+            size: None,
+            value: None,
+            mask: None,
         }
     }
 }
 
 impl<'a> AttributeVisitor for BitsetTopVisitor<'a> {
     fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
-        if attr_type == ETHTOOL_A_BITSET_BITS {
-            let mut visitor = BitsetBitsVisitor::new(self.arena);
-            walk_attributes(data, &mut visitor)?;
-            self.bits = visitor.bits;
+        match attr_type {
+            ETHTOOL_A_BITSET_BITS => {
+                let mut visitor = BitsetBitsVisitor::new(self.arena);
+                walk_attributes(data, &mut visitor)?;
+                self.bits = visitor.bits;
+            }
+            ETHTOOL_A_BITSET_SIZE => {
+                self.size = Some(attr_u32(data)?);
+            }
+            // The bitmaps must outlive this call, so copy them (≤32 bytes
+            // for link modes) into the arena.
+            ETHTOOL_A_BITSET_VALUE => {
+                self.value = Some(self.arena.alloc_slice_copy(data));
+            }
+            ETHTOOL_A_BITSET_MASK => {
+                self.mask = Some(self.arena.alloc_slice_copy(data));
+            }
+            _ => {}
         }
         Ok(())
     }
