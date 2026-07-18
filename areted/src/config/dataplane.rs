@@ -84,8 +84,8 @@ impl Dataplane {
         self.config.apply_all(manager)
     }
 
-    /// Apply `new` and make it the running config: revert to last-known-good
-    /// on failure, persist to disk on success.
+    /// Apply `new` and make it the running config: revert to
+    /// last-known-good on failure, persist to disk on success.
     pub fn commit(
         &mut self,
         mut new: DataplaneConfig,
@@ -277,7 +277,6 @@ pub struct PortConfig {
     pub admin_up: bool,
     pub mtu: u32,
     pub speed: PortSpeed,
-    pub fec: PortFec,
     pub allowed_vlans: VlanList,
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
@@ -291,8 +290,22 @@ pub struct KernelPortState {
     pub name: String,
     pub admin_up: bool,
     pub mtu: u32,
+    /// Autoneg admin state. `None` when the interface has no ethtool link
+    /// modes (bridges, bonds, loopback) — speed is not reconcilable then.
+    pub autoneg: Option<bool>,
+    /// Best-effort configured speed: `Auto` when autoneg is on, otherwise
+    /// the forced speed where visible. mlxsw hides the forced speed while
+    /// the link is down (reads as `None`), so `None` here means unknown,
+    /// not unset.
     pub speed: Option<PortSpeed>,
-    pub fec: Option<PortFec>,
+    /// Speeds the port hardware supports (Mb/s, sorted).
+    pub supported_speeds: Vec<u32>,
+    /// Speeds in the advertised (admin) mask; on mlxsw only meaningful
+    /// while autoneg is on.
+    pub advertised_speeds: Vec<u32>,
+    /// Bit indices of the supported speed modes; advertised (flag bits
+    /// preserved) when returning a port to full autoneg.
+    pub supported_speed_bits: Vec<u32>,
     pub allowed_vlans: VlanList,
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
@@ -317,7 +330,6 @@ impl Default for PortConfig {
             admin_up: true,
             mtu: 9216,
             speed: PortSpeed::Auto,
-            fec: PortFec::Auto,
             allowed_vlans: VlanList::from(vec![1]),
             native_vlan: Some(1),
             controller: None,
@@ -384,14 +396,8 @@ impl ControllerId {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
-pub enum PortFec {
-    Auto,
-    Off,
-    Baser,
-    Rs,
-}
-
+// No FEC config: mlxsw has no ethtool FEC support (no get/set_fecparam);
+// on Spectrum switches FEC is selected by port firmware per cable/speed.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum PortSpeed {
     Auto,
@@ -407,6 +413,24 @@ pub enum PortSpeed {
 }
 
 impl PortSpeed {
+    /// Best-effort read of the configured speed from kernel state: `Auto`
+    /// when autoneg is on. With autoneg off the admin speed isn't directly
+    /// readable on mlxsw — advertising reads empty and SPEED is operational
+    /// only — so use a lone advertised speed when present, else fall back
+    /// to the oper speed (correct while the link is up, `None`/unknown
+    /// while it's down).
+    pub fn infer(
+        autoneg: Option<bool>,
+        advertised_speeds: &[u32],
+        oper_speed: Option<u32>,
+    ) -> Option<Self> {
+        match (autoneg, advertised_speeds) {
+            (Some(true), _) => Some(Self::Auto),
+            (_, &[mbps]) => Self::from_kernel(mbps),
+            _ => oper_speed.and_then(Self::from_kernel),
+        }
+    }
+
     pub fn from_kernel(mbps: u32) -> Option<Self> {
         match mbps {
             10 => Some(Self::S10M),
@@ -455,6 +479,27 @@ impl std::fmt::Display for PortSpeed {
     }
 }
 
+/// Inverse of `Display`, for parsing form values ("25G", "Auto").
+impl std::str::FromStr for PortSpeed {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, ()> {
+        Ok(match s {
+            "Auto" => Self::Auto,
+            "10M" => Self::S10M,
+            "100M" => Self::S100M,
+            "1G" => Self::S1G,
+            "10G" => Self::S10G,
+            "25G" => Self::S25G,
+            "40G" => Self::S40G,
+            "50G" => Self::S50G,
+            "100G" => Self::S100G,
+            "200G" => Self::S200G,
+            _ => return Err(()),
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct AddressConfig;
 #[derive(Serialize, Deserialize, Clone)]
@@ -485,7 +530,8 @@ mod tests {
     }
 
     /// Configs written before VlanList stored allowed_vlans as a plain
-    /// number array; those files must still load.
+    /// number array; those files must still load. The stale "fec" key is
+    /// intentional: configs written before FEC was dropped must also load.
     #[test]
     fn port_config_accepts_legacy_vlan_array() {
         let json = r#"{

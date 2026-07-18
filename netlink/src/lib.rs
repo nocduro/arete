@@ -31,9 +31,9 @@ use crate::protocol::ethtool::fec::{
     parse_fec_set_response,
 };
 use crate::protocol::ethtool::link_mode::{
-    EthtoolLinkMode, EthtoolLinkModeDump, build_linkmodes_dump_request,
-    build_linkmodes_get_by_name_request, build_linkmodes_get_request, parse_linkmodes_dump,
-    parse_linkmodes_get,
+    EthtoolLinkMode, EthtoolLinkModeDump, LinkModesConfig, build_linkmodes_dump_request,
+    build_linkmodes_get_by_name_request, build_linkmodes_get_request, build_linkmodes_set_request,
+    parse_linkmodes_dump, parse_linkmodes_get, parse_linkmodes_set_response,
 };
 use crate::protocol::genetlink::{build_resolve_family_request, parse_family_id};
 use crate::protocol::rtnetlink::address::{
@@ -79,6 +79,15 @@ pub struct FullInterface<'a> {
     pub duplex: Option<Duplex>,
     pub autoneg: Option<bool>,
     pub lanes: Option<u32>,
+    /// Speeds (Mb/s) the device supports; sorted, deduplicated.
+    pub supported_speeds: &'a [u32],
+    /// Speeds (Mb/s) currently advertised for autonegotiation. Valid even
+    /// while the link is down; empty on mlxsw when autoneg is off.
+    pub advertised_speeds: &'a [u32],
+    /// Kernel link-mode bit index of each supported speed mode (e.g.
+    /// 31 = `25000baseCR`; one speed can span several modes). This is the
+    /// `advertise` list for [`LinkModesConfig::Auto`].
+    pub supported_speed_bits: &'a [u32],
 
     // From bridge VLAN dump
     pub vlans: &'a [BridgeVlanEntry],
@@ -132,6 +141,15 @@ pub fn merge_link_ethtool<'a>(
             duplex: eth.map(|e| e.duplex),
             autoneg: eth.map(|e| e.autoneg),
             lanes: eth.and_then(|e| e.lanes),
+            supported_speeds: eth
+                .map(|e| arena.alloc_slice_copy(&e.supported_speeds) as &[u32])
+                .unwrap_or(&[]),
+            advertised_speeds: eth
+                .map(|e| arena.alloc_slice_copy(&e.advertised_speeds) as &[u32])
+                .unwrap_or(&[]),
+            supported_speed_bits: eth
+                .map(|e| arena.alloc_slice_copy(&e.supported_speed_bits) as &[u32])
+                .unwrap_or(&[]),
             vlans,
         });
     }
@@ -442,6 +460,28 @@ impl NetlinkGenericSocket {
         Ok(parse_fec_get(arena, response)?)
     }
 
+    /// Set link modes (speed/autoneg) on an interface by index.
+    ///
+    /// Use `LinkModesConfig::Forced { speed_mbps }` to pin a speed with
+    /// autoneg off, or `LinkModesConfig::Auto { advertise }` to enable
+    /// autoneg over the given link-mode bits (typically the full
+    /// `supported_speed_bits` from a linkmodes GET).
+    ///
+    /// The kernel no-ops identical-to-current requests; on an actual
+    /// change drivers like mlxsw bounce the port to apply it.
+    pub fn set_linkmodes(
+        &mut self,
+        family_id: u16,
+        index: u32,
+        config: &LinkModesConfig<'_>,
+    ) -> Result<(), TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_linkmodes_set_request(&mut self.0.send_buf, seq, family_id, index, config);
+        let response = self.0.execute()?;
+        Ok(parse_linkmodes_set_response(response)?)
+    }
+
     /// Set FEC configuration on an interface by name.
     ///
     /// Use `FecConfig::Manual(FecMode::Rs)` to force a mode, or
@@ -647,6 +687,16 @@ impl SwitchManager {
             .get_fec_by_name(arena, self.ethtool_family_id, name)
     }
 
+    /// Set link modes (speed/autoneg) on an interface by index.
+    pub fn set_linkmodes(
+        &mut self,
+        index: u32,
+        config: &LinkModesConfig<'_>,
+    ) -> Result<(), TransportError> {
+        self.genl
+            .set_linkmodes(self.ethtool_family_id, index, config)
+    }
+
     /// Set FEC configuration on an interface by name.
     pub fn set_fec(&mut self, name: &str, config: FecConfig) -> Result<(), TransportError> {
         self.genl.set_fec(self.ethtool_family_id, name, config)
@@ -716,6 +766,18 @@ impl SwitchManager {
             duplex: eth.as_ref().map(|e| e.duplex),
             autoneg: eth.as_ref().map(|e| e.autoneg),
             lanes: eth.as_ref().and_then(|e| e.lanes),
+            supported_speeds: eth
+                .as_ref()
+                .map(|e| arena.alloc_slice_copy(&e.supported_speeds) as &[u32])
+                .unwrap_or(&[]),
+            advertised_speeds: eth
+                .as_ref()
+                .map(|e| arena.alloc_slice_copy(&e.advertised_speeds) as &[u32])
+                .unwrap_or(&[]),
+            supported_speed_bits: eth
+                .as_ref()
+                .map(|e| arena.alloc_slice_copy(&e.supported_speed_bits) as &[u32])
+                .unwrap_or(&[]),
             vlans,
         }))
     }

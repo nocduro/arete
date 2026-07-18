@@ -1,10 +1,12 @@
 // Ethtool link mode dump via generic netlink.
-// Parses speed, duplex, autoneg, and lanes per interface.
+// Parses speed, duplex, autoneg, lanes, and the supported/advertised
+// link-mode speeds per interface.
 
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
+use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_set_indices};
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
 use crate::types::Duplex;
@@ -13,6 +15,7 @@ use crate::visitor::{AttributeVisitor, walk_attributes};
 // --- Ethtool command constants ---
 
 pub const ETHTOOL_MSG_LINKMODES_GET: u8 = 4;
+pub const ETHTOOL_MSG_LINKMODES_SET: u8 = 5;
 
 // --- Ethtool linkmodes attribute constants ---
 
@@ -66,11 +69,84 @@ pub struct EthtoolLinkMode<'a> {
     pub duplex: Duplex,
     pub autoneg: bool,
     pub lanes: Option<u32>,
+    /// Speeds (Mb/s) the device supports, from the OURS bitset mask.
+    /// Sorted ascending, deduplicated across lane/media variants.
+    pub supported_speeds: BVec<'a, u32>,
+    /// Speeds (Mb/s) currently advertised (the admin/configured mask, from
+    /// the OURS bitset values). With autoneg on this reflects configuration
+    /// even when the link is down. Driver caveat: mlxsw reports an empty
+    /// advertising mask whenever autoneg is off, so a forced speed is not
+    /// visible here.
+    pub advertised_speeds: BVec<'a, u32>,
+    /// Link-mode bit indices of the supported *speed* modes only (bits
+    /// that map to a speed in [`speed_for_mode_bit`]; flag bits like Pause,
+    /// FEC, and port types are excluded). This is what `LinkModesConfig::Auto`
+    /// wants: setting exactly these bits in the advertising mask restores
+    /// "autonegotiate every speed" while leaving the flag bits untouched
+    /// — the same masked update the ethtool CLI performs for `autoneg on`.
+    pub supported_speed_bits: BVec<'a, u32>,
+}
+
+/// Speed in Mb/s for a link-mode bit, per the uapi
+/// `ethtool_link_mode_bit_indices` enum in `<linux/ethtool.h>`. Bit
+/// meanings are stable ABI — new modes only append — so unknown bits are
+/// simply newer than this table (current through v6.15, bit 124) and
+/// return `None`, as do flag bits (Autoneg, port types, Pause, FEC).
+pub fn speed_for_mode_bit(bit: u32) -> Option<u32> {
+    Some(match bit {
+        0..=1 => 10,            // 10baseT Half/Full
+        2..=3 => 100,           // 100baseT Half/Full
+        4..=5 => 1_000,         // 1000baseT Half/Full
+        6..=11 => return None,  // Autoneg, TP, AUI, MII, FIBRE, BNC
+        12 => 10_000,           // 10000baseT
+        13..=14 => return None, // Pause, Asym_Pause
+        15 => 2_500,            // 2500baseX
+        16 => return None,      // Backplane
+        17 => 1_000,            // 1000baseKX
+        18..=20 => 10_000,      // 10000baseKX4/KR/R_FEC
+        21..=22 => 20_000,      // 20000baseMLD2/KR2
+        23..=26 => 40_000,      // 40000baseKR4/CR4/SR4/LR4
+        27..=30 => 56_000,      // 56000baseKR4/CR4/SR4/LR4
+        31..=33 => 25_000,      // 25000baseCR/KR/SR
+        34..=35 => 50_000,      // 50000baseCR2/KR2
+        36..=39 => 100_000,     // 100000baseKR4/SR4/CR4/LR4_ER4
+        40 => 50_000,           // 50000baseSR2
+        41 => 1_000,            // 1000baseX
+        42..=46 => 10_000,      // 10000baseCR/SR/LR/LRM/ER
+        47 => 2_500,            // 2500baseT
+        48 => 5_000,            // 5000baseT
+        49..=51 => return None, // FEC_NONE/RS/BASER
+        52..=56 => 50_000,      // 50000baseKR/SR/CR/LR_ER_FR/DR
+        57..=61 => 100_000,     // 100000baseKR2/SR2/CR2/LR2_ER2_FR2/DR2
+        62..=66 => 200_000,     // 200000baseKR4/SR4/LR4_ER4_FR4/DR4/CR4
+        67 => 100,              // 100baseT1
+        68 => 1_000,            // 1000baseT1
+        69..=73 => 400_000,     // 400000baseKR8/SR8/LR8_ER8_FR8/DR8/CR8
+        74 => return None,      // FEC_LLRS
+        75..=79 => 100_000,     // 100000baseKR/SR/LR_ER_FR/CR/DR
+        80..=84 => 200_000,     // 200000baseKR2/SR2/LR2_ER2_FR2/DR2/CR2
+        85..=89 => 400_000,     // 400000baseKR4/SR4/LR4_ER4_FR4/DR4/CR4
+        90..=91 => 100,         // 100baseFX Half/Full
+        92 => 10,               // 10baseT1L
+        93..=98 => 800_000,     // 800000baseCR8/KR8/DR8/DR8_2/SR8/VR8
+        99..=102 => 10,         // 10baseT1S Full/Half/P2MP_Half, 10baseT1BRR
+        103..=108 => 200_000,   // 200000baseCR/KR/DR/DR_2/SR/VR
+        109..=114 => 400_000,   // 400000baseCR2/KR2/DR2/DR2_2/SR2/VR2
+        115..=120 => 800_000,   // 800000baseCR4/KR4/DR4/DR4_2/SR4/VR4
+        121..=124 => 1_600_000, // 1600000baseCR8/KR8/DR8/DR8_2
+        _ => return None,       // newer than this table
+    })
+}
+
+/// Push `speed` into a sorted, deduplicated speed list.
+fn insert_speed(speeds: &mut BVec<'_, u32>, speed: u32) {
+    if let Err(pos) = speeds.binary_search(&speed) {
+        speeds.insert(pos, speed);
+    }
 }
 
 // --- Builder ---
 
-#[derive(Default)]
 struct EthtoolLinkModeBuilder<'a> {
     dev_name: Option<&'a str>,
     dev_index: Option<u32>,
@@ -78,9 +154,26 @@ struct EthtoolLinkModeBuilder<'a> {
     duplex: Option<u8>,
     autoneg: Option<u8>,
     lanes: Option<u32>,
+    supported_speeds: BVec<'a, u32>,
+    advertised_speeds: BVec<'a, u32>,
+    supported_speed_bits: BVec<'a, u32>,
 }
 
 impl<'a> EthtoolLinkModeBuilder<'a> {
+    fn new(arena: &'a Bump) -> Self {
+        Self {
+            dev_name: None,
+            dev_index: None,
+            speed: None,
+            duplex: None,
+            autoneg: None,
+            lanes: None,
+            supported_speeds: BVec::new_in(arena),
+            advertised_speeds: BVec::new_in(arena),
+            supported_speed_bits: BVec::new_in(arena),
+        }
+    }
+
     fn finish(self) -> Result<EthtoolLinkMode<'a>, ParseError> {
         Ok(EthtoolLinkMode {
             dev_name: self
@@ -96,6 +189,9 @@ impl<'a> EthtoolLinkModeBuilder<'a> {
                 .ok_or(ParseError::MissingAttribute("autoneg"))?
                 != 0,
             lanes: self.lanes,
+            supported_speeds: self.supported_speeds,
+            advertised_speeds: self.advertised_speeds,
+            supported_speed_bits: self.supported_speed_bits,
         })
     }
 }
@@ -110,7 +206,7 @@ impl<'a> LinkModeVisitor<'a> {
     fn new(arena: &'a Bump) -> Self {
         Self {
             arena,
-            builder: EthtoolLinkModeBuilder::default(),
+            builder: EthtoolLinkModeBuilder::new(arena),
         }
     }
 }
@@ -136,7 +232,23 @@ impl<'a> AttributeVisitor for LinkModeVisitor<'a> {
             ETHTOOL_A_LINKMODES_LANES => {
                 self.builder.lanes = Some(attr_u32(data)?);
             }
-            // Skip OURS, PEER — expensive bitset parsing, not needed for basic info
+            ETHTOOL_A_LINKMODES_OURS => {
+                // Verbose bitset: the kernel lists every supported bit, with
+                // the value flag set on advertised ones. Collapse the mode
+                // bits (media/lane variants) down to unique speeds.
+                let entries = parse_bitset_verbose(self.arena, data)?;
+                for entry in entries.iter() {
+                    let Some(speed) = speed_for_mode_bit(entry.index) else {
+                        continue;
+                    };
+                    self.builder.supported_speed_bits.push(entry.index);
+                    insert_speed(&mut self.builder.supported_speeds, speed);
+                    if entry.value {
+                        insert_speed(&mut self.builder.advertised_speeds, speed);
+                    }
+                }
+            }
+            // Skip PEER — the link partner's advertisement, not needed
             _ => {}
         }
         Ok(())
@@ -258,6 +370,82 @@ pub fn build_linkmodes_get_by_name_request(
 
     patch_length(buf, header_offset);
     buf.len() - start
+}
+
+// --- Link mode configuration for SET ---
+
+/// What link mode configuration to apply to a port.
+///
+/// Semantics verified against the v6.18 kernel (`net/ethtool/linkmodes.c`,
+/// `ethnl_set_linkmodes`): the kernel read-modify-writes the driver's
+/// current ksettings and no-ops when nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkModesConfig<'a> {
+    /// Disable autoneg and force a fixed speed (Mb/s). Sends AUTONEG=0 +
+    /// SPEED; duplex and lanes are omitted (drivers like mlxsw pick every
+    /// mode matching the speed and ignore duplex).
+    Forced { speed_mbps: u32 },
+    /// Enable autoneg, additionally advertising these link-mode bit
+    /// indices. Listed bits are set in the advertising mask; every other
+    /// bit — Pause, FEC, port types, already-advertised speeds — is
+    /// preserved. This mirrors what the ethtool CLI does for a bare
+    /// `autoneg on`: it advertises `supported & <real speed modes>` and
+    /// leaves the flag bits alone, so e.g. a pause advertisement disabled
+    /// via `ethtool -A` stays disabled.
+    ///
+    /// Pass the port's `supported_speed_bits` from a GET to advertise
+    /// every speed. It cannot be empty: bare AUTONEG=1 leaves the
+    /// advertising mask untouched, and on drivers like mlxsw — which
+    /// report an empty mask while autoneg is off — the driver then
+    /// rejects the request with EINVAL.
+    Auto { advertise: &'a [u32] },
+}
+
+/// Build an ETHTOOL_MSG_LINKMODES_SET request for an interface by index.
+///
+/// NLM_F_ACK is required: the kernel only replies to a successful SET when
+/// an ACK is requested, so without it receive() would block forever.
+pub fn build_linkmodes_set_request(
+    buf: &mut Vec<u8>,
+    seq: u32,
+    family_id: u16,
+    index: u32,
+    config: &LinkModesConfig<'_>,
+) -> usize {
+    let start = buf.len();
+    let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_ACK, seq);
+
+    let genlhdr = GeNlMsgHeader {
+        cmd: ETHTOOL_MSG_LINKMODES_SET,
+        version: 1,
+        reserved: 0,
+    };
+    genlhdr.write_to(buf);
+
+    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
+    write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
+    let len = buf.len();
+    finish_nested(buf, nested, len);
+
+    match config {
+        LinkModesConfig::Forced { speed_mbps } => {
+            write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 0);
+            write_attr_u32(buf, ETHTOOL_A_LINKMODES_SPEED, *speed_mbps);
+        }
+        LinkModesConfig::Auto { advertise } => {
+            write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 1);
+            write_bitset_verbose_set_indices(buf, ETHTOOL_A_LINKMODES_OURS, advertise);
+        }
+    }
+
+    patch_length(buf, header_offset);
+    buf.len() - start
+}
+
+/// Parse a LINKMODES_SET response: an NLMSG_ERROR where code=0 is the
+/// success ACK. Returns `Ok(())` on success.
+pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), ParseError> {
+    for_each_message(data, |_header, _payload| Ok(()))
 }
 
 /// Parse a single-interface ethtool linkmodes response.

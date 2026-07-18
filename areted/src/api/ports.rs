@@ -6,7 +6,7 @@
 //!   0. Controller  — set master (bridge/bond/none)
 //!   1. VlanDelete  — remove stale VLAN memberships
 //!   2. VlanAdd     — program new VLAN memberships
-//!   3. LinkAttrs   — MTU, speed, FEC
+//!   3. LinkAttrs   — MTU, speed
 //!   4. AdminState  — bring link up/down (always last)
 //!
 //! Apply is forward-only. Failure recovery happens one layer up by
@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use itertools::{EitherOrBoth, Itertools};
 use netlink_arena::error::TransportError;
+use netlink_arena::protocol::ethtool::link_mode::LinkModesConfig;
 use netlink_arena::protocol::rtnetlink::link::SetLink;
 use netlink_arena::types::BridgeVlanEntry;
 use netlink_arena::{Bump, SwitchManager};
@@ -37,6 +38,15 @@ pub enum PortsError {
         name: String,
         op: PortOp,
         source: TransportError,
+    },
+
+    #[snafu(display(
+        "Port `{name}` does not support {speed} (supported: {supported_mbps:?} Mb/s)"
+    ))]
+    UnsupportedSpeed {
+        name: String,
+        speed: PortSpeed,
+        supported_mbps: Vec<u32>,
     },
 }
 
@@ -60,6 +70,16 @@ pub enum PortOp {
         index: u32,
         mtu: u32,
     },
+    SetSpeed {
+        index: u32,
+        speed: PortSpeed,
+        /// Supported speed-mode bits, set in the advertising mask when
+        /// returning to autoneg (`PortSpeed::Auto`); flag bits (pause,
+        /// FEC) are preserved. Unused for forced speeds. Bare AUTONEG=1
+        /// would be EINVAL on mlxsw, which reports an empty advertising
+        /// mask while autoneg is off.
+        advertise: Vec<u32>,
+    },
     SetAdminUp {
         index: u32,
         up: bool,
@@ -81,6 +101,7 @@ impl PortOp {
             PortOp::DeleteVlans { .. } => Phase::VlanDelete,
             PortOp::AddVlans { .. } => Phase::VlanAdd,
             PortOp::SetMtu { .. } => Phase::LinkAttrs,
+            PortOp::SetSpeed { .. } => Phase::LinkAttrs,
             PortOp::SetAdminUp { .. } => Phase::AdminState,
         }
     }
@@ -90,6 +111,7 @@ impl PortOp {
         match self {
             PortOp::SetController { .. } => "set_controller",
             PortOp::SetMtu { .. } => "set_mtu",
+            PortOp::SetSpeed { .. } => "set_speed",
             PortOp::SetAdminUp { .. } => "set_admin",
             PortOp::DeleteVlans { .. } => "del_vlans",
             PortOp::AddVlans { .. } => "add_vlans",
@@ -105,6 +127,7 @@ impl std::fmt::Display for PortOp {
             } => write!(f, "controller={id}"),
             PortOp::SetController { master: None, .. } => write!(f, "nomaster"),
             PortOp::SetMtu { mtu, .. } => write!(f, "mtu={mtu}"),
+            PortOp::SetSpeed { speed, .. } => write!(f, "speed={speed}"),
             PortOp::SetAdminUp { up, .. } => write!(f, "admin={}", if *up { "up" } else { "down" }),
             PortOp::DeleteVlans { vids, .. } => write!(f, "del_vlans={vids}"),
             PortOp::AddVlans { entries, .. } => {
@@ -116,6 +139,7 @@ impl std::fmt::Display for PortOp {
 }
 
 // Plan: applies operations according to their phase. `ops` is a sorted list based on Phase
+#[derive(Debug)]
 pub struct PortPlan {
     pub port_name: String,
     ops: Vec<PortOp>,
@@ -173,6 +197,39 @@ pub fn plan_port(
         });
     }
 
+    // Speed — only for interfaces with ethtool link modes
+    if let Some(actual_autoneg) = actual.autoneg {
+        match desired.speed {
+            PortSpeed::Auto => {
+                // Matches only if autoneg is on AND advertising the full
+                // supported set — a lazy "autoneg on" with a narrowed mask
+                // would autonegotiate a subset of speeds.
+                let full_advert = actual.advertised_speeds == actual.supported_speeds;
+                if !(actual_autoneg && full_advert) {
+                    ops.push(PortOp::SetSpeed {
+                        index,
+                        speed: PortSpeed::Auto,
+                        advertise: actual.supported_speed_bits.clone(),
+                    });
+                }
+            }
+            forced => {
+                // Skip only when the kernel observably confirms the desired
+                // state. With autoneg off and the link down mlxsw can't
+                // report the forced speed (actual.speed is None) — program
+                // it anyway
+                let verified = !actual_autoneg && actual.speed == Some(forced);
+                if !verified {
+                    ops.push(PortOp::SetSpeed {
+                        index,
+                        speed: forced,
+                        advertise: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
     // Admin state
     if desired.admin_up != actual.admin_up {
         ops.push(PortOp::SetAdminUp {
@@ -207,6 +264,32 @@ pub fn plan_port(
     }
 }
 
+/// Pre-flight check that every forced speed in the config is supported by
+/// its port's hardware. Runs before planning so an invalid config rejects
+/// the whole apply instead of half-applying.
+/// Both slices must be sorted by name.
+fn validate_speeds(desired: &[PortConfig], actual: &[KernelPortState]) -> Vec<PortsError> {
+    let mut errors = Vec::new();
+    for d in desired {
+        let Some(mbps) = d.speed.as_kernel() else {
+            continue; // Auto is always valid
+        };
+        let Ok(i) = actual.binary_search_by(|a| a.name.as_str().cmp(&d.name)) else {
+            continue; // missing ports are reported during planning
+        };
+        let a = &actual[i];
+        // No ethtool link modes → the planner emits no speed ops either.
+        if a.autoneg.is_some() && !a.supported_speeds.contains(&mbps) {
+            errors.push(PortsError::UnsupportedSpeed {
+                name: d.name.clone(),
+                speed: d.speed,
+                supported_mbps: a.supported_speeds.clone(),
+            });
+        }
+    }
+    errors
+}
+
 fn execute_op(manager: &mut SwitchManager, op: &PortOp) -> Result<(), TransportError> {
     match op {
         PortOp::SetController { index, master } => {
@@ -217,6 +300,19 @@ fn execute_op(manager: &mut SwitchManager, op: &PortOp) -> Result<(), TransportE
             manager.set_link(link)
         }
         PortOp::SetMtu { index, mtu } => manager.set_link(SetLink::new(*index).mtu(*mtu)),
+        PortOp::SetSpeed {
+            index,
+            speed,
+            advertise,
+        } => {
+            let config = match speed.as_kernel() {
+                Some(speed_mbps) => LinkModesConfig::Forced { speed_mbps },
+                None => LinkModesConfig::Auto {
+                    advertise: advertise.as_slice(),
+                },
+            };
+            manager.set_linkmodes(*index, &config)
+        }
         PortOp::SetAdminUp { index, up } => {
             let link = if *up {
                 SetLink::new(*index).up()
@@ -248,10 +344,7 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
     let results = interfaces
         .iter()
         .map(|iface| {
-            let speed = match iface.autoneg {
-                Some(true) => Some(PortSpeed::Auto),
-                _ => iface.speed.and_then(PortSpeed::from_kernel),
-            };
+            let speed = PortSpeed::infer(iface.autoneg, iface.advertised_speeds, iface.speed);
 
             let controller = match (iface.master_kind, iface.master_index) {
                 (Some("bridge"), Some(i)) => Some(ControllerId::Bridge(i)),
@@ -266,8 +359,11 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
                 name: iface.name.to_string(),
                 admin_up: iface.is_admin_up(),
                 mtu: iface.mtu,
+                autoneg: iface.autoneg,
                 speed,
-                fec: None,
+                supported_speeds: iface.supported_speeds.to_vec(),
+                advertised_speeds: iface.advertised_speeds.to_vec(),
+                supported_speed_bits: iface.supported_speed_bits.to_vec(),
                 allowed_vlans,
                 native_vlan,
                 controller,
@@ -287,6 +383,13 @@ pub fn reconcile_all(
 ) -> Result<(), Vec<PortsError>> {
     desired_ports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     actual_ports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+
+    // Config the hardware can't satisfy rejects the whole apply up front;
+    // planning below is infallible.
+    let speed_errors = validate_speeds(desired_ports, actual_ports);
+    if !speed_errors.is_empty() {
+        return Err(speed_errors);
+    }
 
     // The config references controllers by name; resolve to live ifindexes
     // using the dump we already have
@@ -466,14 +569,20 @@ mod tests {
         }
     }
 
+    // Autonegotiating with the full mask advertised — matches the default
+    // PortConfig speed (Auto), so speed contributes no ops unless a test
+    // changes it.
     fn kernel_port(name: &str) -> KernelPortState {
         KernelPortState {
             index: 7,
             name: name.to_string(),
             admin_up: true,
             mtu: 9216,
-            speed: None,
-            fec: None,
+            autoneg: Some(true),
+            speed: Some(PortSpeed::Auto),
+            supported_speeds: vec![1000, 10000, 25000],
+            advertised_speeds: vec![1000, 10000, 25000],
+            supported_speed_bits: vec![17, 19, 31, 32, 33],
             allowed_vlans: vec![1].into(),
             native_vlan: Some(1),
             controller: Some(ControllerId::Bridge(100)),
@@ -842,5 +951,143 @@ mod tests {
             vec!["set_controller", "add_vlans", "set_mtu", "set_admin"],
             "full change order"
         );
+    }
+
+    #[test]
+    fn force_speed_from_autoneg() {
+        let mut actual = kernel_port("swp1");
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S25G;
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert_eq!(
+            plan.ops,
+            vec![PortOp::SetSpeed {
+                index: 7,
+                speed: PortSpeed::S25G,
+                advertise: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn forced_speed_matching_oper_is_noop() {
+        let mut actual = kernel_port("swp1");
+        actual.autoneg = Some(false);
+        actual.speed = Some(PortSpeed::S25G);
+        actual.advertised_speeds = Vec::new();
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S25G;
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert!(plan.is_empty());
+    }
+
+    /// mlxsw can't report a forced speed while the link is down (autoneg
+    /// off, speed unknown), so an unverifiable forced speed is always
+    /// programmed — harmless on a link-down port, and it catches both a
+    /// changed config and out-of-band drift.
+    #[test]
+    fn dark_port_forced_speed_is_programmed() {
+        let mut actual = kernel_port("swp1");
+        actual.autoneg = Some(false);
+        actual.speed = None;
+        actual.advertised_speeds = Vec::new();
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S25G;
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert_eq!(op_labels(&plan), vec!["set_speed"]);
+    }
+
+    #[test]
+    fn return_to_autoneg_advertises_full_supported_set() {
+        let mut actual = kernel_port("swp1");
+        actual.autoneg = Some(false);
+        actual.speed = Some(PortSpeed::S10G);
+        actual.advertised_speeds = Vec::new();
+
+        let mut desired = port_config("swp1"); // default speed: Auto
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert_eq!(
+            plan.ops,
+            vec![PortOp::SetSpeed {
+                index: 7,
+                speed: PortSpeed::Auto,
+                advertise: vec![17, 19, 31, 32, 33],
+            }]
+        );
+    }
+
+    /// Autoneg on but advertising a subset (e.g. after a lazy speed change)
+    /// still differs from Auto, which means "advertise everything".
+    #[test]
+    fn narrowed_advertising_is_not_auto() {
+        let mut actual = kernel_port("swp1");
+        actual.advertised_speeds = vec![10000];
+
+        let mut desired = port_config("swp1");
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert_eq!(op_labels(&plan), vec!["set_speed"]);
+    }
+
+    #[test]
+    fn unsupported_speed_fails_validation() {
+        let actual = kernel_port("swp1");
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S100G;
+
+        let errors = validate_speeds(&[desired], &[actual]);
+        assert!(matches!(errors[..], [PortsError::UnsupportedSpeed { .. }]));
+    }
+
+    /// Ports without ethtool link modes are skipped by validation, matching
+    /// the planner emitting no speed ops for them.
+    #[test]
+    fn validation_skips_ports_without_ethtool() {
+        let mut actual = kernel_port("swp1");
+        actual.autoneg = None;
+        actual.supported_speeds = Vec::new();
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S100G;
+
+        assert!(validate_speeds(&[desired], &[actual]).is_empty());
+    }
+
+    /// Interfaces without ethtool link modes (no autoneg info) get no
+    /// speed ops at all.
+    #[test]
+    fn no_speed_ops_without_ethtool() {
+        let mut actual = kernel_port("swp1");
+        actual.autoneg = None;
+        actual.speed = None;
+        actual.supported_speeds = Vec::new();
+        actual.advertised_speeds = Vec::new();
+        actual.supported_speed_bits = Vec::new();
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S25G;
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn speed_change_before_admin_state() {
+        let mut actual = kernel_port("swp1");
+        actual.admin_up = false;
+
+        let mut desired = port_config("swp1");
+        desired.speed = PortSpeed::S10G;
+
+        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        assert_before(&plan, "set_speed", "set_admin");
     }
 }

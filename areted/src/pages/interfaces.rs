@@ -20,6 +20,8 @@ struct EditForm {
     enabled: String,
     mtu: String,
     #[serde(default)]
+    speed: String,
+    #[serde(default)]
     vlans: String,
     #[serde(default)]
     native_vlan: String,
@@ -28,13 +30,17 @@ struct EditForm {
 #[derive(Default)]
 struct FieldErrors {
     mtu: Option<String>,
+    speed: Option<String>,
     vlans: Option<String>,
     native_vlan: Option<String>,
 }
 
 impl FieldErrors {
     fn has_errors(&self) -> bool {
-        self.mtu.is_some() || self.vlans.is_some() || self.native_vlan.is_some()
+        self.mtu.is_some()
+            || self.speed.is_some()
+            || self.vlans.is_some()
+            || self.native_vlan.is_some()
     }
 }
 
@@ -43,6 +49,7 @@ impl FieldErrors {
 struct ValidatedEdit {
     enabled: bool,
     mtu: u16,
+    speed: PortSpeed,
     vlans: VlanList,
     native_vlan: Option<u16>,
 }
@@ -61,6 +68,18 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
         Err(_) => {
             errors.mtu = Some("invalid MTU value".into());
             None
+        }
+    };
+
+    let speed = if form.speed.is_empty() {
+        Some(PortSpeed::Auto)
+    } else {
+        match form.speed.parse::<PortSpeed>() {
+            Ok(s) => Some(s),
+            Err(()) => {
+                errors.speed = Some("invalid speed".into());
+                None
+            }
         }
     };
 
@@ -107,6 +126,7 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
         Ok(ValidatedEdit {
             enabled,
             mtu: mtu.unwrap(),
+            speed: speed.unwrap(),
             vlans: vlans.unwrap(),
             native_vlan,
         })
@@ -156,7 +176,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
             }
             tbody {
                 @for port in ports.iter() {
-                    (port_row(port))
+                    (port_row(port, sw.dataplane.config.ports.iter().find(|c| c.name == port.name)))
                 }
             }
         }
@@ -167,7 +187,43 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
     res.render(Page::new("Interfaces", content));
 }
 
-fn port_row(port: &FullInterface) -> Markup {
+/// Speed column: "Auto" (negotiating, no link), "Auto (25G)" (negotiated),
+/// or "25G" (forced). Link state lives in the State column.
+fn speed_cell(port: &FullInterface, cfg: Option<&PortConfig>) -> String {
+    // No ethtool link modes and no config entry: nothing to say.
+    if port.autoneg.is_none() && cfg.is_none() {
+        return String::new();
+    }
+    let oper = port.speed.and_then(PortSpeed::from_kernel);
+    match (configured_speed(port, cfg), oper) {
+        (PortSpeed::Auto, Some(oper)) => format!("Auto ({oper})"),
+        (PortSpeed::Auto, None) => "Auto".to_string(),
+        (forced, _) => forced.to_string(),
+    }
+}
+
+/// The speed to preselect in the edit dialog: the desired config when the
+/// port has one, otherwise a best-effort read of the kernel state (a
+/// forced speed on a down link reads as unknown → Auto).
+fn configured_speed(port: &FullInterface, cfg: Option<&PortConfig>) -> PortSpeed {
+    if let Some(cfg) = cfg {
+        return cfg.speed;
+    }
+    PortSpeed::infer(port.autoneg, port.advertised_speeds, port.speed).unwrap_or(PortSpeed::Auto)
+}
+
+/// Selectable speeds: Auto plus everything the hardware reports.
+fn speed_options(port: &FullInterface) -> Vec<PortSpeed> {
+    std::iter::once(PortSpeed::Auto)
+        .chain(
+            port.supported_speeds
+                .iter()
+                .filter_map(|&mbps| PortSpeed::from_kernel(mbps)),
+        )
+        .collect()
+}
+
+fn port_row(port: &FullInterface, cfg: Option<&PortConfig>) -> Markup {
     let native = port.vlans.iter().find(|v| v.is_pvid()).map(|v| v.vid);
     let vlan_list = port
         .vlans
@@ -181,7 +237,7 @@ fn port_row(port: &FullInterface) -> Markup {
             td { @if port.is_admin_up() { "enabled" } @else { "disabled" } }
             td { (port.oper_state) }
             td { (port.mtu) }
-            td { (port.speed.and_then(|val| PortSpeed::from_kernel(val).map(|sp| sp.to_string())).unwrap_or_default()) }
+            td { (speed_cell(port, cfg)) }
             td { (vlan_list) }
             td { (native.map(|v| v.to_string()).unwrap_or_default()) }
             td { (port.master_name.unwrap_or("")) }
@@ -198,6 +254,8 @@ fn port_row(port: &FullInterface) -> Markup {
                             port.name,
                             port.is_admin_up(),
                             &port.mtu.to_string(),
+                            &configured_speed(port, cfg).to_string(),
+                            &speed_options(port),
                             &vlan_list,
                             &native.map(|vid| vid.to_string()).unwrap_or_default(),
                             &FieldErrors::default(),
@@ -213,6 +271,8 @@ fn edit_dialog_content(
     name: &str,
     enabled: bool,
     mtu: &str,
+    speed: &str,
+    speed_options: &[PortSpeed],
     vlans: &str,
     native_vlan: &str,
     errors: &FieldErrors,
@@ -242,6 +302,23 @@ fn edit_dialog_content(
                     value=(mtu)
                     aria-invalid=[errors.mtu.as_ref().map(|_| "true")];
                 @if let Some(err) = &errors.mtu {
+                    small { (err) }
+                }
+            }
+
+            label for="speed" {
+                "Speed"
+                select
+                    id="speed"
+                    name="speed"
+                    aria-invalid=[errors.speed.as_ref().map(|_| "true")]
+                {
+                    @for option in speed_options {
+                        @let value = option.to_string();
+                        option value=(value) selected[value == speed] { (value) }
+                    }
+                }
+                @if let Some(err) = &errors.speed {
                     small { (err) }
                 }
             }
@@ -292,6 +369,7 @@ fn edit_dialog_content(
     }
 }
 
+/// Manually re-apply the whole desired config.
 #[handler]
 pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
@@ -339,10 +417,23 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     let validated = match validate_edit(&form) {
         Ok(v) => v,
         Err(errors) => {
+            // Re-read the port for the speed options; on failure fall back
+            // to just the submitted value so the form stays usable.
+            let arena = Bump::new();
+            let speed_opts = match sw.manager.get_full_interface_by_name(&arena, &port_name) {
+                Ok(Some(port)) => speed_options(&port),
+                _ => form
+                    .speed
+                    .parse::<PortSpeed>()
+                    .map(|s| vec![s])
+                    .unwrap_or_else(|()| vec![PortSpeed::Auto]),
+            };
             res.render(Fragment(edit_dialog_content(
                 &port_name,
                 form.enabled == "on",
                 &form.mtu,
+                &form.speed,
+                &speed_opts,
                 &form.vlans,
                 &form.native_vlan,
                 &errors,
@@ -368,6 +459,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     };
     port.admin_up = validated.enabled;
     port.mtu = validated.mtu as u32;
+    port.speed = validated.speed;
     port.allowed_vlans = validated.vlans;
     port.native_vlan = validated.native_vlan;
 
@@ -400,5 +492,11 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         .insert("HX-Reswap", "outerHTML".parse().unwrap());
     res.headers_mut()
         .insert("HX-Trigger", "closeDialog".parse().unwrap());
-    res.render(Fragment(port_row(&port)));
+    let cfg = sw
+        .dataplane
+        .config
+        .ports
+        .iter()
+        .find(|c| c.name == port_name);
+    res.render(Fragment(port_row(&port, cfg)));
 }

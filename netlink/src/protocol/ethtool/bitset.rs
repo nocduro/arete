@@ -189,3 +189,28 @@ pub(crate) fn write_bitset_verbose_nomask(buf: &mut Vec<u8>, nla_type: u16, name
     let len = buf.len();
     finish_nested(buf, bitset_start, len);
 }
+
+/// Write a verbose-form bitset addressing bits by index, WITHOUT the
+/// NOMASK flag: the kernel sets exactly the listed bits and preserves
+/// every unlisted bit. This is the masked-update form the ethtool CLI
+/// uses for `autoneg on` — modify the speed modes, leave flag bits
+/// (Pause, FEC, port types) alone.
+pub(crate) fn write_bitset_verbose_set_indices(buf: &mut Vec<u8>, nla_type: u16, bits: &[u32]) {
+    use crate::protocol::netlink::*;
+
+    let bitset_start = begin_nested(buf, nla_type);
+
+    let bits_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS);
+    for &bit in bits {
+        let bit_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS_BIT);
+        write_attr_u32(buf, ETHTOOL_A_BITSET_BIT_INDEX, bit);
+        write_attr(buf, ETHTOOL_A_BITSET_BIT_VALUE, &[]);
+        let len = buf.len();
+        finish_nested(buf, bit_start, len);
+    }
+    let len = buf.len();
+    finish_nested(buf, bits_start, len);
+
+    let len = buf.len();
+    finish_nested(buf, bitset_start, len);
+}

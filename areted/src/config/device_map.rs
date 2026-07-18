@@ -1,10 +1,9 @@
 #![allow(unused)]
-use crate::config::dataplane::{BreakoutMode, PortFec, PortSpeed};
+use crate::config::dataplane::{BreakoutMode, PortSpeed};
 
 pub struct PortCapabilities {
     speeds: &'static [PortSpeed],
     breakout_modes: &'static [BreakoutMode],
-    fec_modes: &'static [PortFec],
     max_mtu: u16,
 }
 
@@ -12,8 +11,6 @@ struct SwitchModel {
     name: &'static str,
     ports: &'static [PortCapabilities],
 }
-
-const ALL_FEC: &[PortFec] = &[PortFec::Auto, PortFec::Off, PortFec::Baser, PortFec::Rs];
 
 const BASET1G: &PortCapabilities = {
     &PortCapabilities {
@@ -24,7 +21,6 @@ const BASET1G: &PortCapabilities = {
             PortSpeed::Auto,
         ],
         breakout_modes: &[],
-        fec_modes: &[],
         max_mtu: 1536, // TODO: verify
     }
 };
@@ -38,7 +34,6 @@ const SFP28: &PortCapabilities = {
             PortSpeed::Auto,
         ],
         breakout_modes: &[],
-        fec_modes: ALL_FEC,
         max_mtu: 9216,
     }
 };
@@ -51,7 +46,6 @@ const QSFP28: &PortCapabilities = {
             BreakoutMode::B4x25G,
             BreakoutMode::B2x50G,
         ],
-        fec_modes: ALL_FEC,
         max_mtu: 9216,
     }
 };
