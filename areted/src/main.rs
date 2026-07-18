@@ -13,6 +13,7 @@ use salvo_compression::{Compression, CompressionLevel};
 mod api;
 mod auth;
 mod config;
+mod hwmon;
 mod page;
 mod pages;
 mod stats;
@@ -138,6 +139,7 @@ async fn main() {
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
         .push(Router::with_path("interfaces/reconcile").post(pages::interfaces::reconcile))
         .push(Router::with_path("interfaces/edit/{name}").put(pages::interfaces::edit_interface))
+        .push(Router::with_path("system/panel").get(pages::system_visualization::panel))
         .push(Router::with_path("routes").get(pages::routes::html))
         .push(Router::with_path("stats").get(pages::stats::stats))
         .push(Router::with_path("stats/stream").get(pages::stats::stream))

@@ -2,7 +2,7 @@ use maud::html;
 use netlink_arena::Bump;
 use salvo::{Depot, Response, handler};
 
-use crate::{config::daemon::SharedSwitch, page::Page};
+use crate::{config::daemon::SharedSwitch, page::Page, pages::system_visualization};
 
 #[handler]
 pub async fn index(depot: &mut Depot, res: &mut Response) {
@@ -19,6 +19,7 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
         .unwrap_or_else(|| "not found".to_string());
 
     let body = html! {
+        (system_visualization::content(&mut sw))
         h2 { "System" }
         table {
             tr {
@@ -35,5 +36,7 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
         }
     };
 
-    res.render(Page::new("Dashboard", body));
+    let mut page = Page::new("Dashboard", body);
+    page.head_extra = Some(system_visualization::head_script());
+    res.render(page);
 }
