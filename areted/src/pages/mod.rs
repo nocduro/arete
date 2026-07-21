@@ -1,5 +1,7 @@
 pub mod bridge;
 pub mod debug;
+#[cfg(debug_assertions)]
+pub mod debug_panels;
 pub mod index;
 pub mod interfaces;
 pub mod login;

@@ -47,6 +47,12 @@ impl Page {
                           transform: translate(-50%, -50%);
                         }
                         .htmx-request .htmx-label { visibility: hidden; }
+
+                        @keyframes fan-spin { to { transform: rotate(360deg); } }
+                        .fan-spin { animation: fan-spin 1.2s linear infinite; }
+                        @media (prefers-reduced-motion: reduce) {
+                            .fan-spin { animation: none; }
+                        }
                         "
                     }
                     @if let Some(extra) = &self.head_extra {

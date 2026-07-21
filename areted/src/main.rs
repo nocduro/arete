@@ -85,8 +85,18 @@ async fn main() {
         tracing::info!("manage_dataplane disabled; kernel network state will not be touched");
     }
 
+    let model = config::device_map::SwitchModel::detect();
+    if cfg.manage_sensors {
+        hwmon::ensure_platform_sensors(model);
+    } else {
+        tracing::info!("manage_sensors disabled; not instantiating platform i2c sensors");
+    }
     let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
-    let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(Switch { manager, dataplane }));
+    let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(Switch {
+        manager,
+        dataplane,
+        model,
+    }));
 
     // Throughput sampler: a dedicated blocking thread with its own netlink
     // socket, broadcasting per-port rates to SSE subscribers. It parks while no
@@ -150,6 +160,11 @@ async fn main() {
         .push(Router::with_path("debug").get(pages::debug::html))
         .push(Router::with_path("debug/reconcile_all").post(pages::debug::reconcile_all))
         .push(Router::with_path("logout").get(pages::login::logout));
+    // Pure dev tool (renders all 16 platforms with synthetic data per
+    // request); keep it out of production builds entirely.
+    #[cfg(debug_assertions)]
+    let protected =
+        protected.push(Router::with_path("debug/panels").get(pages::debug_panels::panels));
 
     let router = Router::new()
         .hoop(compression)

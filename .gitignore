@@ -3,7 +3,7 @@ CLAUDE.md
 *.tar.gz
 *.bin
 kb
-
+__pycache__
 # transient alpine-make-rootfs working directory (left behind only
 # if a rootfs build crashes)
 rootfs/arete-rootfs/

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::HmacKey;
 use crate::config::dataplane::Dataplane;
+use crate::config::device_map::SwitchModel;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserEntry {
@@ -37,6 +38,13 @@ pub struct DaemonConfig {
     /// can't clobber its network config; the switch image enables it.
     #[serde(default)]
     pub manage_dataplane: bool,
+    /// Allow instantiating the platform's extra i2c sensor chips at
+    /// startup (writes to /sys/bus/i2c/.../new_device). On by default:
+    /// unlike manage_dataplane this only runs after a positive
+    /// Mellanox/NVIDIA DMI vendor+model match, so it can't fire on a
+    /// dev machine; the flag is the operator off-switch.
+    #[serde(default = "default_true")]
+    pub manage_sensors: bool,
     pub users: Vec<UserEntry>,
 }
 
@@ -56,6 +64,9 @@ fn default_https_port() -> u16 {
 }
 fn default_http_port() -> u16 {
     80
+}
+fn default_true() -> bool {
+    true
 }
 
 impl DaemonConfig {
@@ -91,6 +102,8 @@ pub type SharedState = Arc<ArcSwap<AppState>>;
 pub struct Switch {
     pub manager: netlink_arena::SwitchManager,
     pub dataplane: Dataplane,
+    /// Hardware model, detected from DMI once at startup.
+    pub model: SwitchModel,
 }
 
 pub type SharedSwitch = Arc<tokio::sync::Mutex<Switch>>;
