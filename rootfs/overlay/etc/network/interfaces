@@ -1,0 +1,17 @@
+# Arete default network configuration — management port only.
+# Switch ports (swp*) are managed by areted, never from this file.
+#
+# This is the fail-safe baseline baked into every image: DHCP for
+# IPv4 plus SLAAC for IPv6 on eth0. ifupdown-ng runs dhcpcd on the
+# interface, which handles both families including RDNSS and DHCPv6,
+# so the switch also comes up in IPv6-only environments.
+#
+# arete-apply-config replaces this file when arete-config.txt asks
+# for a static setup — manual edits here are lost at that point.
+
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+iface eth0 inet6 auto

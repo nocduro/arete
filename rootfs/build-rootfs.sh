@@ -84,7 +84,8 @@ LOCAL_REPO="$REAL_HOME/packages/v${ALPINE_VERSION}/packages"
 #
 # Networking:
 #   ifupdown-ng  — manages network interfaces
-#   dhcpcd       — DHCP client
+#   dhcpcd       — DHCPv4 + IPv6 (SLAAC/RDNSS/DHCPv6) client, run
+#                  per-interface by ifupdown-ng on the mgmt port
 #   openssh      — SSH server
 #   iproute2     — ip commands
 #   iproute2-rdma — devlink command

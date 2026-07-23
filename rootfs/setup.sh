@@ -73,19 +73,23 @@ echo "  Root password set"
 #   default — user services: sshd, areted
 #
 # dhcpcd is NOT enabled as a standalone service — it would run DHCP
-# on every interface including switch ports. DHCP on eth0 comes from
-# the networking service via /etc/network/interfaces, which the ONIE
-# installer writes.
+# on every interface including switch ports. The networking service
+# starts it per-interface via /etc/network/interfaces (shipped in
+# overlay/, rewritten by arete-apply-config for static setups), and
+# /etc/dhcpcd.conf additionally restricts it to the management port.
+#
+# arete-firstboot runs before hostname and networking so a config
+# file dropped on the config partition takes effect the same boot.
 for svc in devfs dmesg hwdrivers mdev; do
     rc-update -q add "$svc" sysinit || true
 done
-for svc in arete-ports bootmisc hostname modules networking sysctl syslog; do
+for svc in arete-firstboot arete-ports bootmisc hostname modules networking sysctl syslog; do
     rc-update -q add "$svc" boot || true
 done
 for svc in sshd arete-status areted; do
     rc-update -q add "$svc" default || true
 done
-echo "  Services enabled: sshd, networking, arete-ports, arete-status, areted"
+echo "  Services enabled: sshd, networking, arete-firstboot, arete-ports, arete-status, areted"
 
 # --- SSH ---
 # Delete host keys so each switch generates unique keys on first

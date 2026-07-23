@@ -1,0 +1,312 @@
+#!/bin/sh
+
+# arete-apply-config — apply switch configuration from arete-config.txt
+#
+# Runs on every boot (arete-firstboot service) before the hostname
+# and networking services. If /mnt/config/arete-config.txt exists it
+# is applied and then renamed to arete-config.txt.applied with the
+# password lines redacted, so each dropped file is applied exactly
+# once. Reconfiguring later works the same way as the USB install
+# flow: put a new arete-config.txt on the config partition (scp, or
+# mount the partition from ONIE) and reboot.
+#
+# Also runnable by hand:  arete-apply-config [config-file]
+#
+# Fail-safe rules:
+#   - Never abort and never exit nonzero: each step logs a warning
+#     on failure and moves on. The rootfs ships a working default
+#     (DHCP + SLAAC on eth0), so a switch with a broken config file
+#     still comes up reachable.
+#   - Invalid values are dropped with a warning, not applied — a
+#     typo in one key must not take the management port down.
+#   - Replacements of system files are atomic (tmp file + mv).
+#   - The log persists on the config partition so failures can be
+#     diagnosed later: /mnt/config/arete-firstboot.log
+#
+# Recognized keys (KEY=value, one per line, '#' starts a comment):
+#   HOSTNAME=leaf-01
+#   PASSWORD=secret               sets BOTH root and the web admin
+#   ROOT_PASSWORD_HASH=$6$...     root only, pre-hashed crypt format
+#   SSH_AUTHORIZED_KEY=ssh-...    may repeat; appended for root
+#   MGMT_IFACE=eth0               management interface (default eth0)
+#   MGMT_IP=10.0.0.2/24           static IPv4; omit for DHCP
+#   MGMT_GATEWAY=10.0.0.1
+#   MGMT_IP6=2001:db8::2/64       static IPv6; omit for SLAAC
+#   MGMT_GATEWAY6=fe80::1
+#   DNS=10.0.0.53                 may repeat; IPv4 or IPv6 servers.
+#                                 With DHCP, lease-provided DNS wins.
+
+# Test hook: prefix every path with ARETE_ROOT to exercise the whole
+# flow against a scratch directory instead of the live system.
+ROOT="${ARETE_ROOT:-}"
+
+CONFIG_FILE="${1:-$ROOT/mnt/config/arete-config.txt}"
+LOG_FILE="$ROOT/mnt/config/arete-firstboot.log"
+
+warnings=0
+
+log() {
+    echo "arete-config: $*"
+    echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+warn() {
+    log "WARNING: $*"
+    warnings=$((warnings + 1))
+}
+
+# Atomic replace: write stdin to a tmp file next to the target, then
+# mv over it, so a crash mid-write can't leave a truncated file.
+write_atomic() {
+    cat > "$1.new" && mv "$1.new" "$1"
+}
+
+[ -f "$CONFIG_FILE" ] || exit 0
+
+log "applying $CONFIG_FILE"
+
+# --- Parse -------------------------------------------------------
+# CRLF endings are stripped first: the file may come straight from a
+# Windows machine via USB stick or scp.
+
+parsed="$ROOT/tmp/arete-config.parsed"
+if ! tr -d '\r' < "$CONFIG_FILE" > "$parsed" 2>/dev/null; then
+    warn "cannot read $CONFIG_FILE"
+    exit 0
+fi
+
+cfg_hostname=""
+cfg_password=""
+cfg_root_hash=""
+cfg_ssh_keys=""
+cfg_mgmt_iface="eth0"
+cfg_mgmt_ip=""
+cfg_mgmt_gateway=""
+cfg_mgmt_ip6=""
+cfg_mgmt_gateway6=""
+cfg_dns=""
+
+while IFS='=' read -r key value; do
+    case "$key" in
+        \#*|"")             continue ;;
+        HOSTNAME)           cfg_hostname="$value" ;;
+        PASSWORD)           cfg_password="$value" ;;
+        ROOT_PASSWORD_HASH) cfg_root_hash="$value" ;;
+        SSH_AUTHORIZED_KEY) cfg_ssh_keys="$cfg_ssh_keys
+$value" ;;
+        MGMT_IFACE)         cfg_mgmt_iface="$value" ;;
+        MGMT_IP)            cfg_mgmt_ip="$value" ;;
+        MGMT_GATEWAY)       cfg_mgmt_gateway="$value" ;;
+        MGMT_IP6)           cfg_mgmt_ip6="$value" ;;
+        MGMT_GATEWAY6)      cfg_mgmt_gateway6="$value" ;;
+        DNS)                cfg_dns="$cfg_dns $value" ;;
+        *)                  warn "unknown key: $key" ;;
+    esac
+done < "$parsed"
+
+# --- Validate ----------------------------------------------------
+
+if [ -n "$cfg_hostname" ] \
+        && ! echo "$cfg_hostname" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,62})?$'; then
+    warn "invalid HOSTNAME '$cfg_hostname' — keeping current hostname"
+    cfg_hostname=""
+fi
+
+case "$cfg_mgmt_iface" in
+    ""|*[!a-zA-Z0-9._-]*)
+        warn "invalid MGMT_IFACE '$cfg_mgmt_iface' — using eth0"
+        cfg_mgmt_iface="eth0" ;;
+esac
+
+case "$cfg_mgmt_ip" in
+    ""|*.*.*.*/*) ;;
+    *)  warn "MGMT_IP '$cfg_mgmt_ip' is not addr/prefix (e.g. 10.0.0.2/24) — using DHCP"
+        cfg_mgmt_ip="" ;;
+esac
+
+case "$cfg_mgmt_ip6" in
+    ""|*:*/*) ;;
+    *)  warn "MGMT_IP6 '$cfg_mgmt_ip6' is not addr/prefix (e.g. 2001:db8::2/64) — using SLAAC"
+        cfg_mgmt_ip6="" ;;
+esac
+
+if [ -z "$cfg_mgmt_ip" ] && [ -n "$cfg_mgmt_gateway" ]; then
+    warn "MGMT_GATEWAY without MGMT_IP — ignored, IPv4 stays DHCP"
+    cfg_mgmt_gateway=""
+fi
+if [ -z "$cfg_mgmt_ip6" ] && [ -n "$cfg_mgmt_gateway6" ]; then
+    warn "MGMT_GATEWAY6 without MGMT_IP6 — ignored, IPv6 stays SLAAC"
+    cfg_mgmt_gateway6=""
+fi
+
+# --- Hostname ----------------------------------------------------
+
+if [ -n "$cfg_hostname" ]; then
+    if echo "$cfg_hostname" | write_atomic "$ROOT/etc/hostname"; then
+        # /etc/hosts must carry the name too, or anything resolving
+        # the local hostname (hostname -f, some daemons) fails.
+        printf '127.0.0.1\tlocalhost %s\n::1\t\tlocalhost %s\n' \
+            "$cfg_hostname" "$cfg_hostname" \
+            | write_atomic "$ROOT/etc/hosts" \
+            || warn "updating /etc/hosts failed"
+        log "hostname set to $cfg_hostname"
+    else
+        warn "writing /etc/hostname failed"
+    fi
+fi
+
+# --- Passwords ---------------------------------------------------
+# PASSWORD sets both the OS root password and the web admin password
+# so day one needs only a single secret. This runs in the full Arete
+# userspace: busybox chpasswd (sha512) for root, areted-gen-users
+# (argon2) for the web UI — that is why this happens at first boot
+# rather than inside ONIE's minimal installer environment.
+
+if [ -n "$cfg_password" ]; then
+    if printf 'root:%s\n' "$cfg_password" | chpasswd > /dev/null 2>&1; then
+        log "root password set"
+    else
+        warn "setting root password failed"
+    fi
+
+    gen_users="$ROOT/usr/sbin/areted-gen-users"
+    if [ -x "$gen_users" ] && [ -d "$ROOT/etc/areted" ]; then
+        # gen_users edits config.json in its working directory
+        if (cd "$ROOT/etc/areted" && "$gen_users" admin "$cfg_password" > /dev/null 2>&1); then
+            chmod 600 "$ROOT/etc/areted/config.json" 2>/dev/null \
+                || warn "chmod of config.json failed"
+            log "web admin password set"
+        else
+            warn "setting web admin password failed"
+        fi
+    else
+        warn "areted-gen-users not available — web password unchanged"
+    fi
+fi
+
+# Applied after PASSWORD so an explicit hash wins for root.
+if [ -n "$cfg_root_hash" ]; then
+    if printf 'root:%s\n' "$cfg_root_hash" | chpasswd -e > /dev/null 2>&1; then
+        log "root password set from ROOT_PASSWORD_HASH"
+    else
+        warn "applying ROOT_PASSWORD_HASH failed"
+    fi
+fi
+
+# --- SSH keys ----------------------------------------------------
+
+if [ -n "$cfg_ssh_keys" ]; then
+    ssh_dir="$ROOT/root/.ssh"
+    if mkdir -p "$ssh_dir" 2>/dev/null; then
+        chmod 700 "$ssh_dir"
+        touch "$ssh_dir/authorized_keys"
+        chmod 600 "$ssh_dir/authorized_keys"
+        added=0
+        echo "$cfg_ssh_keys" | sed '/^$/d' > "$parsed.keys"
+        while IFS= read -r ssh_key; do
+            case "$ssh_key" in
+                ssh-*|ecdsa-*|sk-*) ;;
+                *)  warn "SSH_AUTHORIZED_KEY does not look like a public key — skipped: ${ssh_key%% *}..."
+                    continue ;;
+            esac
+            # Skip keys already present so re-applying never duplicates
+            if ! grep -qxF "$ssh_key" "$ssh_dir/authorized_keys"; then
+                echo "$ssh_key" >> "$ssh_dir/authorized_keys"
+                added=$((added + 1))
+            fi
+        done < "$parsed.keys"
+        rm -f "$parsed.keys"
+        log "ssh authorized keys: $added added"
+    else
+        warn "cannot create /root/.ssh"
+    fi
+fi
+
+# --- Network -----------------------------------------------------
+# Only written when the config actually asks for a non-default
+# setup; otherwise the shipped default (DHCP + SLAAC on eth0) stays
+# untouched.
+
+if [ -n "$cfg_mgmt_ip" ] || [ -n "$cfg_mgmt_ip6" ] || [ "$cfg_mgmt_iface" != "eth0" ]; then
+    if {
+        echo "# Generated by arete-apply-config — replaced on the next config"
+        echo "# apply. Fail-safe default is DHCP + SLAAC on eth0."
+        echo ""
+        echo "auto lo"
+        echo "iface lo inet loopback"
+        echo ""
+        echo "auto $cfg_mgmt_iface"
+        if [ -n "$cfg_mgmt_ip" ]; then
+            echo "iface $cfg_mgmt_iface inet static"
+            echo "    address $cfg_mgmt_ip"
+            if [ -n "$cfg_mgmt_gateway" ]; then
+                echo "    gateway $cfg_mgmt_gateway"
+            fi
+        else
+            echo "iface $cfg_mgmt_iface inet dhcp"
+        fi
+        if [ -n "$cfg_mgmt_ip6" ]; then
+            echo "iface $cfg_mgmt_iface inet6 static"
+            echo "    address $cfg_mgmt_ip6"
+            if [ -n "$cfg_mgmt_gateway6" ]; then
+                echo "    gateway $cfg_mgmt_gateway6"
+            fi
+        else
+            echo "iface $cfg_mgmt_iface inet6 auto"
+            if [ -z "$cfg_mgmt_ip" ]; then
+                : # dhcpcd (from the dhcp stanza) handles RA/RDNSS
+            else
+                # No dhcpcd running (static IPv4), so kernel SLAAC
+                # does IPv6; ipv6-ra keeps accept_ra correct even if
+                # forwarding is enabled on the interface later.
+                echo "    use ipv6-ra"
+            fi
+        fi
+    } | write_atomic "$ROOT/etc/network/interfaces"; then
+        log "network config written for $cfg_mgmt_iface"
+    else
+        warn "writing /etc/network/interfaces failed — shipped default kept"
+    fi
+
+    # dhcpcd.conf pins allowinterfaces to eth0; follow the override
+    if [ "$cfg_mgmt_iface" != "eth0" ] && [ -f "$ROOT/etc/dhcpcd.conf" ]; then
+        sed -i "s/^allowinterfaces .*/allowinterfaces $cfg_mgmt_iface/" \
+            "$ROOT/etc/dhcpcd.conf" 2>/dev/null \
+            || warn "updating allowinterfaces in dhcpcd.conf failed"
+    fi
+fi
+
+# --- DNS ---------------------------------------------------------
+
+if [ -n "$cfg_dns" ]; then
+    if {
+        echo "# Generated by arete-apply-config"
+        for server in $cfg_dns; do
+            echo "nameserver $server"
+        done
+    } | write_atomic "$ROOT/etc/resolv.conf"; then
+        log "dns servers:$cfg_dns"
+        if [ -z "$cfg_mgmt_ip" ]; then
+            log "note: IPv4 is DHCP — a lease with DNS servers will overwrite resolv.conf"
+        fi
+    else
+        warn "writing /etc/resolv.conf failed"
+    fi
+fi
+
+# --- Mark applied ------------------------------------------------
+# Rename (not delete) so there is an audit trail of what was applied,
+# with secrets redacted. If the marker cannot be written (read-only
+# medium), the original stays and the config re-applies next boot —
+# every step above is idempotent, so that is safe, just noisy.
+
+if sed -E 's/^(PASSWORD|ROOT_PASSWORD_HASH)=.*/# \1 applied (redacted)/' \
+        "$parsed" > "$CONFIG_FILE.applied" 2>/dev/null; then
+    rm -f "$CONFIG_FILE"
+    log "done, $warnings warning(s) — renamed to $(basename "$CONFIG_FILE").applied"
+else
+    warn "could not write .applied marker — config will re-apply on next boot"
+fi
+
+rm -f "$parsed"
+exit 0

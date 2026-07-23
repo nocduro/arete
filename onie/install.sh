@@ -321,119 +321,105 @@ echo ""
 # Section 9: USB configuration (optional)
 # =========================================================
 #
-# If the installer was loaded from USB, the user may have placed
-# an arete-config.txt file on the USB drive alongside the .bin.
-# We search ONIE's USB mount points for it.
+# If the installer was loaded from USB, the user may have placed an
+# arete-config.txt file on the USB drive alongside the .bin. It is
+# NOT applied here: the file is copied to the config partition and
+# the arete-firstboot service applies it on first boot, where the
+# full Arete userspace is available (argon2 hashing for the web
+# password, chpasswd for root) and the apply logic lives in one
+# place — /usr/sbin/arete-apply-config in the rootfs.
 #
-# The config file is simple key=value, one per line:
-#   HOSTNAME=leaf-01
-#   MGMT_IP=10.0.0.2/24
-#   MGMT_GATEWAY=10.0.0.1
-#   MGMT_IFACE=eth0
-#   SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host
-#   ROOT_PASSWORD_HASH=$6$rounds=...
+# The rootfs ships a fail-safe network default (DHCP + SLAAC on
+# eth0), so a switch installed with no config file — or a config
+# file that fails to apply — still comes up reachable.
 #
-# We use two-pass parsing: first read all values into variables,
-# then apply them. This way the order of keys in the file doesn't
-# matter (e.g., MGMT_GATEWAY can appear after MGMT_IP).
+# The parse below is only a preview: catch typos at install time,
+# while someone is still watching the serial console, and print
+# what the first boot will apply. Keep the key list in sync with
+# arete-apply-config.
 
 echo "=== Checking for USB configuration ==="
 
+# Also accept arete-config.txt.txt — the artifact of creating the
+# file on Windows, which hides file extensions by default.
 usb_config=""
 for dir in /mnt/usb* /mnt/onie-installer /tmp/onie-installer; do
-    if [ -f "$dir/arete-config.txt" ]; then
-        usb_config="$dir/arete-config.txt"
-        echo "Found: $usb_config"
-        break
-    fi
+    for name in arete-config.txt arete-config.txt.txt; do
+        if [ -f "$dir/$name" ]; then
+            usb_config="$dir/$name"
+            echo "Found: $usb_config"
+            break 2
+        fi
+    done
 done
 
-if [ -n "$usb_config" ]; then
-    # Save a copy to the config partition for reference
-    cp "$usb_config" "$config_mnt/arete-config.txt"
+cfg_hostname=""
+cfg_password=""
+cfg_root_hash=""
+cfg_mgmt_iface="eth0"
+cfg_mgmt_ip=""
+cfg_mgmt_gateway=""
+cfg_mgmt_ip6=""
+cfg_mgmt_gateway6=""
+cfg_dns=""
+ssh_key_count=0
 
-    # --- Pass 1: Read all values ---
-    cfg_hostname=""
-    cfg_mgmt_ip=""
-    cfg_mgmt_gateway=""
-    cfg_mgmt_iface="eth0"
-    cfg_ssh_keys=""
-    cfg_root_hash=""
+if [ -n "$usb_config" ]; then
+    # Files edited on Windows have CRLF line endings. The stray
+    # carriage return is invisible in terminal output but would end
+    # up inside every value (hostname "leaf-01<CR>"), so strip it
+    # before storing the copy that first boot will apply.
+    tr -d '\r' < "$usb_config" > /tmp/arete-config.txt
+    cp /tmp/arete-config.txt "$config_mnt/arete-config.txt"
 
     while IFS='=' read -r key value; do
-        # Skip comments and blank lines
         case "$key" in
-            \#*|"") continue ;;
-        esac
-        case "$key" in
+            \#*|"")             continue ;;
             HOSTNAME)           cfg_hostname="$value" ;;
+            PASSWORD)           cfg_password="$value" ;;
+            ROOT_PASSWORD_HASH) cfg_root_hash="$value" ;;
+            SSH_AUTHORIZED_KEY) ssh_key_count=$((ssh_key_count + 1)) ;;
+            MGMT_IFACE)         cfg_mgmt_iface="$value" ;;
             MGMT_IP)            cfg_mgmt_ip="$value" ;;
             MGMT_GATEWAY)       cfg_mgmt_gateway="$value" ;;
-            MGMT_IFACE)         cfg_mgmt_iface="$value" ;;
-            SSH_AUTHORIZED_KEY) cfg_ssh_keys="$cfg_ssh_keys
-$value" ;;
-            ROOT_PASSWORD_HASH) cfg_root_hash="$value" ;;
-            *)                  echo "  Ignoring unknown key: $key" ;;
+            MGMT_IP6)           cfg_mgmt_ip6="$value" ;;
+            MGMT_GATEWAY6)      cfg_mgmt_gateway6="$value" ;;
+            DNS)                cfg_dns="$cfg_dns $value" ;;
+            *)                  echo "  WARNING: unknown key: $key" ;;
         esac
-    done < "$usb_config"
+    done < /tmp/arete-config.txt
 
-    # --- Pass 2: Apply values ---
-    echo "Applying configuration..."
-
-    if [ -n "$cfg_hostname" ]; then
-        echo "$cfg_hostname" > "$rootfs_mnt/etc/hostname"
-        echo "  Hostname: $cfg_hostname"
-    fi
-
-    if [ -n "$cfg_mgmt_ip" ]; then
-        mkdir -p "$rootfs_mnt/etc/network"
-        cat > "$rootfs_mnt/etc/network/interfaces" << EOF
-auto lo
-iface lo inet loopback
-
-auto $cfg_mgmt_iface
-iface $cfg_mgmt_iface inet static
-    address $cfg_mgmt_ip
-    gateway $cfg_mgmt_gateway
-EOF
-        echo "  Management IP: $cfg_mgmt_ip on $cfg_mgmt_iface"
-        [ -n "$cfg_mgmt_gateway" ] && echo "  Gateway: $cfg_mgmt_gateway"
-    fi
-
-    if [ -n "$cfg_ssh_keys" ]; then
-        mkdir -p "$rootfs_mnt/root/.ssh"
-        # cfg_ssh_keys has a leading newline from how we built it; trim it
-        echo "$cfg_ssh_keys" | sed '/^$/d' >> "$rootfs_mnt/root/.ssh/authorized_keys"
-        chmod 700 "$rootfs_mnt/root/.ssh"
-        chmod 600 "$rootfs_mnt/root/.ssh/authorized_keys"
-        echo "  SSH keys installed"
-    fi
-
-    if [ -n "$cfg_root_hash" ]; then
-        # Replace the root password hash in /etc/shadow
-        # Shadow format: root:HASH:days:min:max:warn:inactive:expire:
-        # We replace the second field (between first and second colon)
-        sed -i "s|^root:[^:]*:|root:$cfg_root_hash:|" "$rootfs_mnt/etc/shadow"
-        echo "  Root password set"
-    fi
-
-    echo ""
+    echo "Saved to the config partition — applied on first boot."
 else
-    echo "No USB config found (arete-config.txt)."
-    echo "Using default configuration (DHCP on eth0)."
-
-    # Write default DHCP network config
-    mkdir -p "$rootfs_mnt/etc/network"
-    cat > "$rootfs_mnt/etc/network/interfaces" << 'EOF'
-auto lo
-iface lo inet loopback
-
-auto eth0
-iface eth0 inet dhcp
-EOF
-
-    echo ""
+    echo "No USB config found (arete-config.txt) — first boot uses defaults."
 fi
+
+echo ""
+echo "  Configuration on first boot"
+echo "  ---------------------------"
+echo "  Hostname:  ${cfg_hostname:-arete (default)}"
+if [ -n "$cfg_mgmt_ip" ]; then
+    echo "  IPv4:      static $cfg_mgmt_ip${cfg_mgmt_gateway:+ via $cfg_mgmt_gateway} on $cfg_mgmt_iface"
+else
+    echo "  IPv4:      DHCP on $cfg_mgmt_iface"
+fi
+if [ -n "$cfg_mgmt_ip6" ]; then
+    echo "  IPv6:      static $cfg_mgmt_ip6${cfg_mgmt_gateway6:+ via $cfg_mgmt_gateway6} on $cfg_mgmt_iface"
+else
+    echo "  IPv6:      SLAAC on $cfg_mgmt_iface"
+fi
+if [ -n "$cfg_dns" ]; then
+    echo "  DNS:      $cfg_dns"
+fi
+echo "  SSH keys:  $ssh_key_count"
+if [ -n "$cfg_password" ]; then
+    echo "  Passwords: root + web admin set from PASSWORD"
+elif [ -n "$cfg_root_hash" ]; then
+    echo "  Passwords: root from ROOT_PASSWORD_HASH, web admin default"
+else
+    echo "  Passwords: defaults (root 'arete', web admin/arete)"
+fi
+echo ""
 
 # =========================================================
 # Section 10: Install GRUB bootloader
