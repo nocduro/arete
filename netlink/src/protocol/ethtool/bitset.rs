@@ -91,7 +91,9 @@ pub(crate) fn parse_bitset<'a>(arena: &'a Bump, data: &[u8]) -> Result<Bitset<'a
     walk_attributes(data, &mut top)?;
     match top.value {
         Some(value) => Ok(Bitset::Compact(CompactBitset {
-            size: top.size.ok_or(ParseError::MissingAttribute("bitset size"))?,
+            size: top
+                .size
+                .ok_or(ParseError::MissingAttribute("bitset size"))?,
             value,
             mask: top.mask,
         })),

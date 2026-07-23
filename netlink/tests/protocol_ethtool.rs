@@ -324,8 +324,7 @@ fn parse_linkmodes_compact_nomask() {
 #[test]
 fn parse_linkmodes_compact_bit_beyond_bitmap_ignored() {
     // A SIZE larger than the sent bitmaps must not panic or invent bits.
-    let buf =
-        build_linkmodes_compact_response(92, &bitmap(32, &[12]), Some(&bitmap(32, &[12])));
+    let buf = build_linkmodes_compact_response(92, &bitmap(32, &[12]), Some(&bitmap(32, &[12])));
 
     let arena = bumpalo::Bump::new();
     let mode = parse_linkmodes_get(&arena, &buf)
