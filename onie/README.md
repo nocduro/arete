@@ -22,7 +22,7 @@ service applies it on first boot (apply logic lives in
 handled, so editing the file on Windows is fine.
 
 ```
-HOSTNAME=leaf-01
+HOSTNAME=leaf-01              # default: arete-XXXXXX from the eth0 MAC
 PASSWORD=secret               # sets BOTH root and the web admin password
 SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host   # may repeat
 

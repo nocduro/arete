@@ -364,6 +364,14 @@ cfg_mgmt_gateway6=""
 cfg_dns=""
 ssh_key_count=0
 
+# Derive the default hostname here in ONIE rather than at first
+# boot: ONIE has eth0 up (it uses it for installer discovery), so
+# the MAC is reliably readable, while first boot would have to worry
+# about driver timing. The name is written into the config file as a
+# normal HOSTNAME= line — first boot keeps a single apply path and
+# the stored file documents the chosen name.
+mac_suffix=$(cat /sys/class/net/eth0/address 2>/dev/null | tr -d ':' | cut -c7-12)
+
 if [ -n "$usb_config" ]; then
     # Files edited on Windows have CRLF line endings. The stray
     # carriage return is invisible in terminal output but would end
@@ -389,15 +397,39 @@ if [ -n "$usb_config" ]; then
         esac
     done < /tmp/arete-config.txt
 
+    if [ -z "$cfg_hostname" ] && [ "${#mac_suffix}" -eq 6 ]; then
+        cfg_hostname="arete-$mac_suffix"
+        echo "HOSTNAME=$cfg_hostname" >> "$config_mnt/arete-config.txt"
+        echo "No HOSTNAME in config — derived $cfg_hostname from the eth0 MAC."
+    fi
+
     echo "Saved to the config partition — applied on first boot."
 else
     echo "No USB config found (arete-config.txt) — first boot uses defaults."
+
+    # Still write a config file: its presence is what tells first
+    # boot "fresh install, apply me" — and it carries the derived
+    # default hostname.
+    {
+        echo "# No arete-config.txt was found on the USB drive at install time."
+        echo "# Defaults: DHCP + SLAAC on eth0, web login admin/arete."
+        if [ "${#mac_suffix}" -eq 6 ]; then
+            echo "HOSTNAME=arete-$mac_suffix"
+        fi
+    } > "$config_mnt/arete-config.txt"
+    if [ "${#mac_suffix}" -eq 6 ]; then
+        cfg_hostname="arete-$mac_suffix"
+    fi
 fi
 
 echo ""
 echo "  Configuration on first boot"
 echo "  ---------------------------"
-echo "  Hostname:  ${cfg_hostname:-arete (default)}"
+if [ -n "$cfg_hostname" ]; then
+    echo "  Hostname:  $cfg_hostname"
+else
+    echo "  Hostname:  arete (could not read the eth0 MAC for a default)"
+fi
 if [ -n "$cfg_mgmt_ip" ]; then
     echo "  IPv4:      static $cfg_mgmt_ip${cfg_mgmt_gateway:+ via $cfg_mgmt_gateway} on $cfg_mgmt_iface"
 else

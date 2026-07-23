@@ -61,6 +61,17 @@ write_atomic() {
     cat > "$1.new" && mv "$1.new" "$1"
 }
 
+# /etc/hostname and /etc/hosts must stay in sync, or anything
+# resolving the local hostname (hostname -f, some daemons) fails.
+set_hostname() {
+    echo "$1" | write_atomic "$ROOT/etc/hostname" || return 1
+    printf '127.0.0.1\tlocalhost %s\n::1\t\tlocalhost %s\n' "$1" "$1" \
+        | write_atomic "$ROOT/etc/hosts" \
+        || warn "updating /etc/hosts failed"
+}
+
+# No config file → not first boot (the installer always writes one,
+# and applying renames it to .applied). Nothing to do.
 [ -f "$CONFIG_FILE" ] || exit 0
 
 log "applying $CONFIG_FILE"
@@ -140,15 +151,13 @@ if [ -z "$cfg_mgmt_ip6" ] && [ -n "$cfg_mgmt_gateway6" ]; then
 fi
 
 # --- Hostname ----------------------------------------------------
+# The installer derives the default arete-<MAC suffix> name inside
+# ONIE (where eth0 is guaranteed up) and writes it into the config
+# file as a HOSTNAME= line, so there is no derivation here: a file
+# without HOSTNAME simply keeps the current hostname.
 
 if [ -n "$cfg_hostname" ]; then
-    if echo "$cfg_hostname" | write_atomic "$ROOT/etc/hostname"; then
-        # /etc/hosts must carry the name too, or anything resolving
-        # the local hostname (hostname -f, some daemons) fails.
-        printf '127.0.0.1\tlocalhost %s\n::1\t\tlocalhost %s\n' \
-            "$cfg_hostname" "$cfg_hostname" \
-            | write_atomic "$ROOT/etc/hosts" \
-            || warn "updating /etc/hosts failed"
+    if set_hostname "$cfg_hostname"; then
         log "hostname set to $cfg_hostname"
     else
         warn "writing /etc/hostname failed"
