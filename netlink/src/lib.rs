@@ -44,9 +44,9 @@ use crate::protocol::rtnetlink::bridge_vlan::{
     parse_bridge_vlan_dump,
 };
 use crate::protocol::rtnetlink::link::{
-    IFF_UP, LinkDump, LinkInfo, SetLink, build_link_delete_request, build_link_dump_request,
-    build_link_get_by_name_request, build_link_get_request, parse_link_ack, parse_link_dump,
-    parse_link_get,
+    IFF_UP, LinkDump, LinkInfo, SetBridge, SetLink, build_link_delete_request,
+    build_link_dump_request, build_link_get_by_name_request, build_link_get_request,
+    parse_link_ack, parse_link_dump, parse_link_get,
 };
 use crate::protocol::rtnetlink::neighbour::{
     NeighInfo, build_neigh_dump_by_index_request, build_neigh_dump_request, parse_neigh_dump,
@@ -238,6 +238,14 @@ impl NetlinkRouteSocket {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
         link.build(&mut self.0.send_buf, seq);
+        self.exec_ack()
+    }
+
+    /// Modify an existing bridge in place. Uses the `SetBridge` builder.
+    pub fn set_bridge(&mut self, bridge: SetBridge) -> Result<(), TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        bridge.build(&mut self.0.send_buf, seq);
         self.exec_ack()
     }
 
@@ -560,6 +568,11 @@ impl SwitchManager {
     /// Modify an existing link. Uses the `SetLink` builder.
     pub fn set_link(&mut self, link: SetLink) -> Result<(), TransportError> {
         self.route.set_link(link)
+    }
+
+    /// Modify an existing bridge in place. Uses the `SetBridge` builder.
+    pub fn set_bridge(&mut self, bridge: SetBridge) -> Result<(), TransportError> {
+        self.route.set_bridge(bridge)
     }
 
     /// Delete a link by interface index.

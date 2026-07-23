@@ -657,6 +657,65 @@ impl SetLink {
 
 pub const RTM_SETLINK: u16 = 19;
 
+/// Builder for modifying attributes of an existing bridge.
+///
+/// Sends RTM_NEWLINK addressed by ifindex without NLM_F_CREATE | NLM_F_EXCL,
+/// which the kernel treats as a modify of the existing device (what
+/// `ip link set dev br0 type bridge ...` does). Member ports, MAC, and
+/// addresses are untouched.
+#[derive(Debug)]
+pub struct SetBridge {
+    index: u32,
+    vlan_filtering: Option<bool>,
+}
+
+impl SetBridge {
+    pub fn new(index: u32) -> Self {
+        Self {
+            index,
+            vlan_filtering: None,
+        }
+    }
+
+    /// Enable or disable VLAN filtering on the bridge.
+    pub fn vlan_filtering(mut self, enabled: bool) -> Self {
+        self.vlan_filtering = Some(enabled);
+        self
+    }
+
+    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
+        let start = buf.len();
+        let header_offset = write_header(buf, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+
+        let ifinfo = IfInfoMsg {
+            family: AF_UNSPEC,
+            _pad: 0,
+            r#type: 0,
+            index: self.index as i32,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
+
+        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
+        write_attr_str(buf, IFLA_INFO_KIND, "bridge");
+
+        let info_data = begin_nested(buf, IFLA_INFO_DATA);
+        if let Some(vf) = self.vlan_filtering {
+            write_attr_u8(buf, IFLA_BR_VLAN_FILTERING, vf as u8);
+        }
+        let len = buf.len();
+        finish_nested(buf, info_data, len);
+
+        let len = buf.len();
+        finish_nested(buf, linkinfo, len);
+
+        patch_length(buf, header_offset);
+        buf.len() - start
+    }
+}
+
 /// Build an RTM_DELLINK request to delete an interface by index.
 /// Returns the message length.
 pub fn build_link_delete_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {

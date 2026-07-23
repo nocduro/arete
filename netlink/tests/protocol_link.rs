@@ -388,6 +388,30 @@ fn new_link_bridge_up() {
 }
 
 #[test]
+fn set_bridge_vlan_filtering_modifies_by_index() {
+    let mut buf = Vec::new();
+    let len = SetBridge::new(4).vlan_filtering(true).build(&mut buf, 11);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_NEWLINK);
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+    // modify, not create: kernel must not treat this as a new device
+    assert_eq!(hdr.flags & NLM_F_CREATE, 0);
+    assert_eq!(hdr.flags & NLM_F_EXCL, 0);
+    assert_eq!(hdr.seq, 11);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 4);
+
+    // IFLA_LINKINFO nested attribute follows IfInfoMsg
+    let attr_data = &buf[NLMSG_HEADER_SIZE + IFINFOMSG_SIZE..];
+    let attr_hdr = NlAttrHeader::read_from(attr_data).unwrap();
+    assert_eq!(attr_hdr.r#type & NLA_TYPE_MASK, IFLA_LINKINFO);
+}
+
+#[test]
 fn set_link_admin_up() {
     let mut buf = Vec::new();
     let len = SetLink::new(5).up().build(&mut buf, 2);
