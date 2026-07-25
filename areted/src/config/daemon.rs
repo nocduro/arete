@@ -45,7 +45,18 @@ pub struct DaemonConfig {
     /// dev machine; the flag is the operator off-switch.
     #[serde(default = "default_true")]
     pub manage_sensors: bool,
+    /// Answer mDNS queries for <hostname>.local and advertise the web
+    /// UI over DNS-SD on the management interface. Off by default.
+    #[serde(default)]
+    pub mdns: bool,
+    /// Interface the mDNS responder binds to.
+    #[serde(default = "default_mdns_iface")]
+    pub mdns_iface: String,
     pub users: Vec<UserEntry>,
+}
+
+fn default_mdns_iface() -> String {
+    "eth0".to_string()
 }
 
 fn default_dataplane_path() -> String {

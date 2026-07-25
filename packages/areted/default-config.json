@@ -6,6 +6,7 @@
   "certs_dir": "/etc/areted/certs",
   "dataplane_path": "/etc/areted/dataplane.json",
   "manage_dataplane": true,
+  "mdns": true,
   "users": [
     {
       "username": "admin",

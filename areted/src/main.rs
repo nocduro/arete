@@ -14,6 +14,7 @@ mod api;
 mod auth;
 mod config;
 mod hwmon;
+mod mdns;
 mod page;
 mod pages;
 mod stats;
@@ -71,6 +72,8 @@ async fn main() {
     let listen = cfg.listen.clone();
     let https_port = cfg.https_port;
     let http_port = cfg.http_port;
+    let mdns_enabled = cfg.mdns;
+    let mdns_iface = cfg.mdns_iface.clone();
 
     let tls_config = tls::init_tls(&cfg).expect("Failed to initialize TLS");
 
@@ -114,6 +117,17 @@ async fn main() {
                 )
             })
             .expect("spawn stats sampler");
+    }
+
+    // mDNS responder: makes https://<hostname>.local work with zero
+    // infrastructure. Failure to start (no such interface on a dev
+    // machine, port taken) is a warning, not fatal.
+    if mdns_enabled {
+        tokio::spawn(async move {
+            if let Err(e) = mdns::run(mdns_iface, https_port).await {
+                tracing::warn!("mdns responder disabled: {e}");
+            }
+        });
     }
 
     let inject = InjectState {
