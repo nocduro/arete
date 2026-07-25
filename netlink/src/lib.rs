@@ -307,7 +307,8 @@ impl NetlinkRouteSocket {
     }
 
     /// Dump IP addresses for a single interface by index.
-    /// Returns an empty list if the interface has no addresses.
+    /// Returns an empty list if the interface has no addresses, and
+    /// an error (ENODEV) if the interface doesn't exist.
     pub fn get_addrs<'a>(
         &mut self,
         arena: &'a Bump,
@@ -333,7 +334,8 @@ impl NetlinkRouteSocket {
     }
 
     /// Dump neighbour entries for a single interface by index.
-    /// Returns an empty list if the interface has no neighbours.
+    /// Returns an empty list if the interface has no neighbours, and
+    /// an error (ENODEV) if the interface doesn't exist.
     pub fn get_neighbours<'a>(
         &mut self,
         arena: &'a Bump,

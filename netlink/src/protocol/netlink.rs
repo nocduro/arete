@@ -221,6 +221,16 @@ where
         }
 
         if header.r#type == NLMSG_DONE {
+            // The kernel reports errors that occur mid-dump (e.g.
+            // ENODEV for a by-index filter on a missing interface) in
+            // the DONE message's payload, not in an NLMSG_ERROR.
+            // Older kernels may send a payload-less DONE; that's fine.
+            if msg_len >= NLMSG_HEADER_SIZE + 4 {
+                let code = attr_i32(&data[offset + NLMSG_HEADER_SIZE..offset + msg_len])?;
+                if code != 0 {
+                    return Err(ParseError::NetlinkError(code));
+                }
+            }
             return Ok(());
         }
 

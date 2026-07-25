@@ -108,9 +108,16 @@ fn build_neigh_dump_by_index_request_sets_ifindex() {
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_DUMP); // still a dump
     assert_eq!(hdr.seq, 5);
 
+    // Strict checking requires a zeroed header; the filter is the
+    // NDA_IFINDEX attribute.
     let msg = NdMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
     assert_eq!(msg.family, 0);
-    assert_eq!(msg.ifindex, 42);
+    assert_eq!(msg.ifindex, 0);
+
+    let attrs = &buf[NLMSG_HEADER_SIZE + size_of::<NdMsg>()..];
+    assert_eq!(&attrs[..2], &8u16.to_ne_bytes()); // nla_len
+    assert_eq!(&attrs[2..4], &NDA_IFINDEX.to_ne_bytes());
+    assert_eq!(&attrs[4..8], &42u32.to_ne_bytes());
 }
 
 // ---- Parse tests ----

@@ -65,6 +65,31 @@ impl NetlinkSocket {
             return Err(TransportError::SocketBind(last_os_error()));
         }
 
+        // Strict checking (kernel 4.20+) makes the kernel honor and
+        // validate the filter fields in dump request headers. Without
+        // it, by-index dumps (RTM_GETADDR with ifa_index, RTM_GETNEIGH
+        // with NDA_IFINDEX) silently return unfiltered results, which
+        // callers would misread as the interface's own data. Fail hard
+        // rather than degrade to that. Route sockets only: genetlink
+        // does its own validation.
+        if protocol == NETLINK_ROUTE {
+            let one: i32 = 1;
+            // SAFETY: setsockopt() on a valid netlink fd with a
+            // correctly-sized i32 option value.
+            let ret = unsafe {
+                setsockopt(
+                    fd.as_raw_fd(),
+                    SOL_NETLINK,
+                    NETLINK_GET_STRICT_CHK,
+                    &raw const one,
+                    size_of::<i32>() as u32,
+                )
+            };
+            if ret < 0 {
+                return Err(TransportError::SocketCreate(last_os_error()));
+            }
+        }
+
         // SAFETY: getsockname() reads the kernel-assigned port ID back into addr.
         // We provide a correctly-sized SockaddrNl buffer and its length.
         let mut addrlen = size_of::<SockaddrNl>() as u32;

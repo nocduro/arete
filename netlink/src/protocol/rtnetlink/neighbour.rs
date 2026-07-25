@@ -184,11 +184,13 @@ pub fn build_neigh_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
 
 /// Build an RTM_GETNEIGH dump request filtered to a single interface by index.
 ///
-/// Same as the full dump but sets NdMsg.ifindex to the target interface.
-/// The kernel only returns neighbour entries learned on that interface.
-/// This is still a dump (NLM_F_DUMP) because an interface can have many
-/// neighbours. If the interface has no neighbours, the kernel returns
-/// just NLMSG_DONE.
+/// The filter is the NDA_IFINDEX attribute, not NdMsg.ifindex — under
+/// strict checking (which our sockets enable) the kernel rejects dump
+/// requests with a non-zero header ifindex, and without strict checking
+/// it ignores the field entirely. This is still a dump (NLM_F_DUMP)
+/// because an interface can have many neighbours. If the interface has
+/// no neighbours the kernel returns just NLMSG_DONE; if it doesn't
+/// exist, NLMSG_ERROR(-ENODEV).
 pub fn build_neigh_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
     let start = buf.len();
     let header_offset = write_header(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq);
@@ -197,12 +199,14 @@ pub fn build_neigh_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32
         family: AF_UNSPEC,
         _pad1: 0,
         _pad2: 0,
-        ifindex: index as i32,
+        ifindex: 0,
         state: 0,
         flags: 0,
         nd_type: 0,
     };
     msg.write_to(buf);
+
+    write_attr_u32(buf, NDA_IFINDEX, index);
 
     patch_length(buf, header_offset);
     buf.len() - start
