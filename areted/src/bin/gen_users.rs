@@ -1,6 +1,6 @@
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 
+use areted::persist::atomic_write_private;
 use argon2::password_hash::SaltString;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::{Argon2, PasswordHasher};
@@ -78,19 +78,15 @@ fn main() {
     }
 
     let json = serde_json::to_string_pretty(&config).unwrap();
-    // 0600 explicitly: this file holds password hashes. `mode()` only
-    // applies when creating, so an existing file is chmodded too rather
-    // than left at whatever it happened to be.
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .expect("Failed to open config.json");
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .expect("Failed to secure config.json");
-    file.write_all(json.as_bytes())
-        .expect("Failed to write config.json");
+    // The same atomic 0600 write the daemon uses: a power cut mid-write
+    // must not leave a truncated config.json, because the daemon refuses
+    // to boot from one and this tool runs during first-boot provisioning.
+    if let Err(e) = atomic_write_private(Path::new(path), json.as_bytes()) {
+        eprintln!("Failed to write {path}: {e}");
+        std::process::exit(1);
+    }
     println!("{json}");
+    // A running areted holds the config in memory: it won't see this
+    // change, and its next commit would write the old users back.
+    eprintln!("If areted is running, restart it now: rc-service areted restart");
 }

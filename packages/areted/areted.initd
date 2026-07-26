@@ -7,6 +7,9 @@
 #
 # Default login: admin / arete — change it with:
 #   cd /etc/areted && areted-gen-users admin <new-password>
+#   rc-service areted restart
+# The restart matters: the running daemon keeps the config in memory
+# and would otherwise overwrite the new password on its next commit.
 
 description="Arete web management daemon"
 
