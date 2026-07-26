@@ -57,6 +57,18 @@ impl Config {
         };
         let config: Self = serde_json::from_str(&data).context(ParseSnafu { path })?;
         config.system.validate().context(ValidateSnafu { path })?;
+        // A bad dataplane section is loud but not fatal: the daemon has
+        // to boot and serve the UI so the operator can fix it. Nothing
+        // applies the section while it's invalid — reapply and commit
+        // both validate first — and commit only checks sections it's
+        // acting on, so system edits still work meanwhile. A bad system
+        // section stays fatal above: the daemon can't even listen on it.
+        if let Err(e) = config.dataplane.validate() {
+            tracing::error!(
+                "config {}: invalid dataplane section, it will not be applied until fixed: {e}",
+                path.display()
+            );
+        }
         Ok(Some(config))
     }
 
@@ -163,8 +175,17 @@ impl ConfigStore {
             !dataplane_changed || new.system.manage_dataplane,
             NotManagedSnafu
         );
-        new.system.validate().context(SystemSnafu)?;
-        new.dataplane.validate().context(DataplaneSnafu)?;
+        // Only the sections this commit acts on are validated, so a bad
+        // dataplane inherited from a hand-edited file can't hold system
+        // edits hostage: it sits inert until a commit actually touches
+        // it. `dataplane_changed` includes the forced-apply cases, which
+        // is exactly when an unchanged section still needs to be valid.
+        if system_changed {
+            new.system.validate().context(SystemSnafu)?;
+        }
+        if dataplane_changed {
+            new.dataplane.validate().context(DataplaneSnafu)?;
+        }
 
         if dataplane_changed && let Err(primary) = new.dataplane.apply_all(manager) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
@@ -468,6 +489,43 @@ mod tests {
         assert_eq!(on_disk.system.domain, "sw1");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An invalid dataplane inherited from a hand-edited file must not
+    /// hold system edits hostage: commit validates only the sections it
+    /// acts on, so the bad section sits inert until actually touched.
+    #[test]
+    fn system_edit_commits_over_an_invalid_inherited_dataplane() {
+        let (mut store, path, _) = store("inherited-bad-dataplane");
+        // Simulate the hand-edited file: running holds a duplicate port,
+        // which validate() rejects. The store itself never validated it.
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut new = store.running().clone();
+        new.system.domain = "sw1".into();
+        store.commit(new, &mut manager()).unwrap();
+
+        assert_eq!(store.running().system.domain, "sw1");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A file whose dataplane section is invalid still loads: the daemon
+    /// has to boot and serve the UI so the operator can fix it. Only a
+    /// bad system section (which the daemon can't even listen on) or a
+    /// parse error is fatal at load.
+    #[test]
+    fn load_tolerates_an_invalid_dataplane_section() {
+        let path = temp_path("load-bad-dataplane");
+        let mut config = base_config();
+        config.dataplane.ports.push(PortConfig::new("swp1"));
+        config.dataplane.ports.push(PortConfig::new("swp1"));
+        config.save(&path).unwrap();
+
+        let loaded = Config::load(&path).unwrap().unwrap();
+        assert_eq!(loaded.dataplane.ports.len(), 2);
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// Enabling management must count as a dataplane change even though
