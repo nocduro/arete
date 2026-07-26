@@ -81,6 +81,12 @@ pub struct ConfigStore {
     /// diff as "no change" and report success while the config still
     /// can't survive a reboot.
     unsaved: bool,
+    /// The kernel may not match `running`: an apply failed AND the
+    /// rollback failed partway. Without this, the operator's natural
+    /// recovery — re-committing the known-good config — would diff as
+    /// "no change" and report success without touching the kernel.
+    /// Cleared by any full apply of `running` that succeeds.
+    needs_reapply: bool,
     /// Write half of the lock-free snapshot handlers read from.
     /// Republished on every successful commit, so it can never drift
     /// from `running`. Owning the sole [`ConfigPublisher`] makes this
@@ -94,6 +100,7 @@ impl ConfigStore {
             running: config,
             path: path.into(),
             unsaved: false,
+            needs_reapply: false,
             published,
         }
     }
@@ -114,10 +121,12 @@ impl ConfigStore {
     ///
     /// The system section is deliberately not re-applied: the daemon
     /// started with it, so there is nothing to converge.
-    pub fn reapply(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    pub fn reapply(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
         ensure!(self.managed(), ManagementDisabledSnafu);
         self.running.dataplane.validate()?;
-        self.running.dataplane.apply_all(manager)
+        self.running.dataplane.apply_all(manager)?;
+        self.needs_reapply = false;
+        Ok(())
     }
 
     /// Apply `new` as one transaction and make it the running config.
@@ -161,12 +170,19 @@ impl ConfigStore {
             tracing::error!(?primary, "apply failed; rolling back to running config");
             if let Err(rollback) = self.running.dataplane.apply_all(manager) {
                 tracing::error!(?rollback, "rollback failed; switch is inconsistent");
+                self.needs_reapply = true;
                 return Err(CommitError::RollbackFailed {
                     primary: Box::new(primary),
                     rollback: Box::new(rollback),
                 });
             }
+            // A successful rollback IS a full apply of `running`, which
+            // is exactly what any pending reapply was waiting for.
+            self.needs_reapply = false;
             return Err(CommitError::RolledBack { primary });
+        }
+        if dataplane_changed {
+            self.needs_reapply = false;
         }
 
         self.running = new;
@@ -193,8 +209,13 @@ impl ConfigStore {
     /// whole point of turning it off is that the kernel isn't touched.
     fn changes(&self, new: &Config) -> (bool, bool) {
         let system = new.system != self.running.system;
+        // `needs_reapply` only forces an apply the commit is allowed to
+        // run: with management off, forcing it would turn the operator's
+        // escape hatch (disable management, stop touching the kernel)
+        // into a NotManaged dead end.
         let dataplane = new.dataplane != self.running.dataplane
-            || (new.system.manage_dataplane && !self.running.system.manage_dataplane);
+            || (new.system.manage_dataplane && !self.running.system.manage_dataplane)
+            || (self.needs_reapply && new.system.manage_dataplane);
         (system, dataplane)
     }
 
@@ -475,6 +496,28 @@ mod tests {
         let (system, dataplane) = store.changes(&disable);
         assert!(system);
         assert!(!dataplane);
+    }
+
+    /// After a failed rollback the kernel no longer matches `running`,
+    /// so re-committing the identical config must schedule an apply
+    /// instead of diffing as "no change" — but only while management is
+    /// on: with it off, forcing the apply would turn the operator's
+    /// escape hatch into a NotManaged dead end.
+    #[test]
+    fn needs_reapply_forces_an_apply_only_while_managed() {
+        let (mut store, _path, _) = store("needs-reapply");
+        store.running.system.manage_dataplane = true;
+        store.needs_reapply = true;
+
+        let same = store.running().clone();
+        let (system, dataplane) = store.changes(&same);
+        assert!(!system);
+        assert!(dataplane, "identical commit must still re-apply");
+
+        let mut disable = store.running().clone();
+        disable.system.manage_dataplane = false;
+        let (_, dataplane) = store.changes(&disable);
+        assert!(!dataplane, "disabling management must not force an apply");
     }
 
     /// A commit republishes the read snapshot as-is: the snapshot is the
