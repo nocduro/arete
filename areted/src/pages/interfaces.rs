@@ -435,11 +435,32 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
 
+    // The URL names the port; prove it exists before it enters the
+    // config. The reconcile skips configured-but-missing ports (they're
+    // usually transient), so without this check a port that vanished
+    // between page render and submit — a breakout change, a pulled
+    // module — would be committed and persisted as a phantom entry.
+    {
+        let arena = Bump::new();
+        match sw.manager.get_full_interface_by_name(&arena, &port_name) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                res.status_code(StatusCode::NOT_FOUND);
+                res.render(format!("no such port: {port_name}"));
+                return;
+            }
+            Err(e) => {
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(format!("netlink read: {e}"));
+                return;
+            }
+        }
+    }
+
     // Edit the desired config, not the kernel — commit below applies it
-    // and persists on success. A port name the kernel doesn't have fails
-    // validation inside commit before anything is applied. The candidate
-    // is the whole config; commit sees only the dataplane section changed
-    // and leaves the system section alone.
+    // and persists on success. The candidate is the whole config; commit
+    // sees only the dataplane section changed and leaves the system
+    // section alone.
     let mut new_config: Config = sw.store.running().clone();
     let dp = &mut new_config.dataplane;
     let port = match dp.ports.iter_mut().find(|p| p.name == port_name) {
