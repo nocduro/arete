@@ -517,12 +517,15 @@ mod tests {
         assert_eq!(store.running(), &before, "running must not advance");
 
         // Re-committing the identical config would have diffed as "no
-        // change"; needs_reapply turns it into the convergence retry.
+        // change"; needs_reapply turns it into the convergence retry —
+        // which must also clear the flag and persist.
         let mut retry = FakeApply::scripted(vec![Ok(())]);
         store.commit(before.clone(), &mut retry).unwrap();
-        assert_eq!(retry.applied, vec![before.dataplane]);
+        assert_eq!(retry.applied, vec![before.dataplane.clone()]);
+        assert!(!store.needs_reapply());
+        assert_eq!(Config::load(&path).unwrap().unwrap(), before);
 
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// reapply refuses to touch the kernel while management is off —
@@ -687,10 +690,32 @@ mod tests {
 
         let mut new = store.running().clone();
         new.system.domain = "sw1".into();
-        store.commit(new, &mut manager()).unwrap();
+        // An empty script panics on any apply — the assertion that the
+        // dataplane path never ran, not just that commit returned Ok.
+        store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
 
         assert_eq!(store.running().system.domain, "sw1");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The one case where section-scoped validation has teeth: the
+    /// dataplane section is unchanged but invalid, and a forced apply
+    /// (here needs_reapply) is about to drive it — the commit must be
+    /// rejected as Dataplane before anything reaches the kernel.
+    #[test]
+    fn forced_apply_still_validates_an_unchanged_dataplane() {
+        let (mut store, path, _) = managed_store("forced-validate");
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        store.needs_reapply = true;
+
+        let same = store.running().clone();
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.commit(same, &mut fake).unwrap_err();
+
+        assert!(matches!(err, CommitError::Dataplane { .. }), "got {err}");
+        assert!(fake.applied.is_empty());
+        assert!(!path.exists());
     }
 
     /// A file whose dataplane section is invalid still loads: the daemon

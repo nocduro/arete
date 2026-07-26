@@ -537,6 +537,17 @@ mod tests {
         assert_eq!(value["allowed_vlans"], "1-5,10");
     }
 
+    /// The foreign-bridge sweep defaults ON in both places that must
+    /// agree: the serde default (an old config.json without the key)
+    /// and Default::default(). A silent flip of either would change
+    /// the most destructive thing the daemon does.
+    #[test]
+    fn foreign_bridge_sweep_defaults_on() {
+        let from_empty: DataplaneConfig = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.delete_foreign_bridges);
+        assert!(DataplaneConfig::default().delete_foreign_bridges);
+    }
+
     #[test]
     fn port_config_accepts_compact_vlan_string() {
         let json = r#"{
