@@ -275,7 +275,7 @@ fn validate_speeds(desired: &[PortConfig], actual: &[KernelPortState]) -> Vec<Po
             continue; // Auto is always valid
         };
         let Ok(i) = actual.binary_search_by(|a| a.name.as_str().cmp(&d.name)) else {
-            continue; // missing ports are reported during planning
+            continue; // missing ports are logged and skipped during planning
         };
         let a = &actual[i];
         // No ethtool link modes → the planner emits no speed ops either.
@@ -378,8 +378,13 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
 /// speeds against hardware, resolve controllers, and diff each port.
 /// Pure so the whole decision layer tests without a netlink socket.
 ///
-/// Fail fast: a config that references missing ports or controllers
-/// returns the errors and no plans, so nothing is half-applied.
+/// Fail fast: a config the switch can't satisfy — an unsupported speed,
+/// a dangling controller, no bridge — returns the errors and no plans,
+/// so nothing is half-applied. A configured port that's merely absent
+/// from the kernel is different: that's transient kernel state (a
+/// breakout mid-change, a config copied from a bigger model), not a
+/// config error, and one stale entry must not veto converging the
+/// other 47 ports. It logs and is skipped.
 fn plan_all(
     bridge_name: &str,
     desired_ports: &mut [PortConfig],
@@ -439,10 +444,7 @@ fn plan_all(
                 plan_port(&mut desired, actual, Some(ControllerId::Bridge(bridge_id)))
             }
             EitherOrBoth::Left(desired) => {
-                tracing::warn!(port = %desired.name, "in config but not in kernel");
-                errors.push(PortsError::InterfaceNotFound {
-                    name: desired.name.clone(),
-                });
+                tracing::warn!(port = %desired.name, "in config but not in kernel; skipping");
                 continue;
             }
         };
@@ -1150,19 +1152,19 @@ mod tests {
         );
     }
 
-    /// A configured port the kernel doesn't have fails the whole plan —
-    /// including suppressing valid plans for other ports, so nothing is
-    /// half-applied.
+    /// A configured port the kernel doesn't have is transient state, not
+    /// a config error: it's skipped with a warning and the rest of the
+    /// dataplane still converges. One stale entry (a config copied from
+    /// a bigger model, a breakout mid-change) must not brick every apply.
     #[test]
-    fn plan_all_fails_on_a_configured_port_missing_from_the_kernel() {
+    fn plan_all_skips_a_configured_port_missing_from_the_kernel() {
         let mut desired = vec![port_config("swp9")];
         let mut actual = vec![kernel_bridge("bridge"), kernel_port("swp1")];
-        actual[1].admin_up = false; // swp1 would otherwise get a plan
+        actual[1].admin_up = false; // swp1 still needs its plan
 
-        let errors = plan_all("bridge", &mut desired, &mut actual).unwrap_err();
-        assert!(
-            matches!(&errors[..], [PortsError::InterfaceNotFound { name }] if name == "swp9"),
-            "got {errors:?}"
-        );
+        let plans = plan_all("bridge", &mut desired, &mut actual).unwrap();
+
+        assert_eq!(plans.len(), 1, "got {plans:?}");
+        assert_eq!(plans[0].port_name, "swp1");
     }
 }
