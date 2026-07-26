@@ -37,7 +37,8 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 
 // --- HMAC key ---
 
-#[derive(Clone)]
+// Deliberately not Clone: it's shared as `Arc<HmacKey>`, and a secret
+// that copies easily leaks easily.
 pub struct HmacKey(pub [u8; 32]);
 
 impl HmacKey {

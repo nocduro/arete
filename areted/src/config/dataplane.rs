@@ -12,8 +12,6 @@
 //! a dataplane failure has to unwind a system change committed
 //! alongside it, so the transaction can't belong to either section.
 
-#![allow(unused)]
-
 use std::fmt::Display;
 
 use crate::api::{bridge, ports};
@@ -54,11 +52,17 @@ impl DataplaneConfig {
         let mut seen = std::collections::HashSet::new();
         for port in &self.ports {
             let name = || port.name.clone();
-            ensure!(crate::util::valid_ifname(&port.name), PortNameSnafu { name: name() });
+            ensure!(
+                crate::util::valid_ifname(&port.name),
+                PortNameSnafu { name: name() }
+            );
             // Duplicates confuse the sorted merge-join in the reconcile
             // into reporting InterfaceNotFound for a port that exists.
             ensure!(seen.insert(&port.name), DuplicatePortSnafu { name: name() });
-            ensure!(port.name != self.bridge.name, PortIsBridgeSnafu { name: name() });
+            ensure!(
+                port.name != self.bridge.name,
+                PortIsBridgeSnafu { name: name() }
+            );
 
             // The only controller this config defines is its one bridge.
             if let Some(controller) = &port.controller {
@@ -81,10 +85,7 @@ impl DataplaneConfig {
             if let Some(vlan) = port.native_vlan {
                 ensure!(
                     (crate::vlan::VLAN_MIN..=crate::vlan::VLAN_MAX).contains(&vlan),
-                    NativeVlanSnafu {
-                        port: name(),
-                        vlan
-                    }
+                    NativeVlanSnafu { port: name(), vlan }
                 );
             }
         }
@@ -227,15 +228,6 @@ pub struct KernelPortState {
     /// Bridge or bond membership
     pub controller: Option<ControllerId>,
     pub breakout: Option<BreakoutMode>,
-}
-
-impl PortConfig {
-    pub fn new(name: &str) -> Self {
-        Self {
-            name: name.to_string(),
-            ..Self::default()
-        }
-    }
 }
 
 impl Default for PortConfig {
@@ -434,6 +426,15 @@ pub struct RouteConfig;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl PortConfig {
+        pub fn new(name: &str) -> Self {
+            Self {
+                name: name.to_string(),
+                ..Self::default()
+            }
+        }
+    }
 
     fn valid() -> DataplaneConfig {
         let mut config = DataplaneConfig::default();

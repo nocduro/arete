@@ -21,22 +21,29 @@ use std::path::Path;
 /// interrupted earlier write is chmodded explicitly.
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    // Syncing the file only makes its *contents* durable; the rename
-    // lives in the parent directory and can still be lost on a power
-    // cut, silently reverting the write. Without this, "write
-    // succeeded" doesn't mean "survives a reboot".
-    std::fs::File::open(parent_dir(path))?.sync_all()?;
-    Ok(())
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        // Syncing the file only makes its *contents* durable; the rename
+        // lives in the parent directory and can still be lost on a power
+        // cut, silently reverting the write. Without this, "write
+        // succeeded" doesn't mean "survives a reboot".
+        std::fs::File::open(parent_dir(path))?.sync_all()?;
+        Ok(())
+    };
+    write().inspect_err(|_| {
+        // Don't leave a partial temp file lying around for someone to
+        // find (and wonder about) during an incident.
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// The directory holding `path`, for fsyncing a rename into place.
