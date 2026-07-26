@@ -9,7 +9,7 @@ pkgdesc="Linux lts kernel"
 url="https://www.kernel.org"
 depends="initramfs-generator"
 _depends_dev="perl gmp-dev mpc1-dev mpfr-dev elfutils-dev bash flex bison zstd"
-makedepends="$_depends_dev sed installkernel bc linux-headers arete-firmware openssl-dev>3 mawk
+makedepends="$_depends_dev sed installkernel bc linux-headers arete-firmware>=20260519 openssl-dev>3 mawk
 	diffutils elfutils findutils zstd pahole python3 gcc>=13.1.1_git20230624 bpftool"
 options="!strip !check"
 source="https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$_kernver.tar.xz
@@ -267,7 +267,7 @@ _package() {
 
 # main flavor installs in $pkgdir
 package() {
-	depends="$depends arete-firmware"
+	depends="$depends arete-firmware>=20260519"
 
 	_package "$_flavor" "$pkgdir"
 

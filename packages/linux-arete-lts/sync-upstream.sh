@@ -85,9 +85,29 @@ done
 # Replace the firmware dependency: upstream uses linux-firmware-any,
 # which apk resolves to the full linux-firmware metapackage (~300MB
 # of wifi/bluetooth/GPU firmware). arete-firmware ships only the
-# blobs the mlxsw driver declares (see packages/arete-firmware);
-# rootfs/setup.sh verifies the two stay in sync at image build.
-sed -i 's/linux-firmware-any/arete-firmware/' APKBUILD.upstream
+# blobs the mlxsw driver declares (see packages/arete-firmware).
+#
+# The dependency carries a minimum version because rootfs/setup.sh
+# only checks the two agree at image build time. A switch running
+# `apk upgrade` has no such check, and a kernel that lands without
+# the firmware rev it declares gives you an mlxsw driver that cannot
+# load firmware — dead ports on a box that otherwise looks healthy.
+# The pin makes apk refuse that combination on the switch itself.
+#
+# Read from the firmware package rather than hardcoded here so the
+# two cannot drift. Note this pins to whatever firmware exists at
+# sync time: if a kernel bump makes setup.sh's modinfo check fail,
+# bump arete-firmware's pkgver (not just pkgrel — apk can express a
+# minimum on pkgver only) and re-run this script.
+fw_apkbuild="$PKG_DIR/../arete-firmware/APKBUILD"
+fw_ver="$(sed -n 's/^pkgver=//p' "$fw_apkbuild" 2>/dev/null || true)"
+if [ -z "$fw_ver" ]; then
+    echo "ERROR: could not read pkgver from $fw_apkbuild" >&2
+    rm -f APKBUILD.upstream
+    exit 1
+fi
+sed -i "s/linux-firmware-any/arete-firmware>=$fw_ver/" APKBUILD.upstream
+echo "Firmware dependency pinned to arete-firmware>=$fw_ver"
 
 # Install the patched APKBUILD
 mv APKBUILD.upstream APKBUILD
