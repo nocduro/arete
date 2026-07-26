@@ -74,6 +74,11 @@ impl Config {
 pub struct ConfigStore {
     running: Config,
     path: PathBuf,
+    /// `running` is applied but not yet on disk: the previous commit's
+    /// save failed. Without this, retrying an identical commit would
+    /// diff as "no change" and report success while the config still
+    /// can't survive a reboot.
+    unsaved: bool,
     /// Write half of the lock-free snapshot handlers read from.
     /// Republished on every successful commit, so it can never drift
     /// from `running`. Owning the sole [`ConfigPublisher`] makes this
@@ -86,6 +91,7 @@ impl ConfigStore {
         Self {
             running: config,
             path: path.into(),
+            unsaved: false,
             published,
         }
     }
@@ -131,6 +137,14 @@ impl ConfigStore {
         let system_changed = new.system != self.running.system;
         let dataplane_changed = new.dataplane != self.running.dataplane;
         if !system_changed && !dataplane_changed {
+            // "No change" against a running config that never reached
+            // disk is exactly the operator retrying after a failed save;
+            // reporting success without writing would strand the config
+            // in memory until an unrelated edit happened to flush it.
+            if self.unsaved {
+                self.running.save(&self.path)?;
+                self.unsaved = false;
+            }
             return Ok(());
         }
 
@@ -158,7 +172,9 @@ impl ConfigStore {
 
         self.running = new;
         self.publish();
+        self.unsaved = true;
         self.running.save(&self.path)?;
+        self.unsaved = false;
 
         tracing::info!(
             system = system_changed,
@@ -364,6 +380,38 @@ mod tests {
         assert!(matches!(err, CommitError::System { .. }), "got {err}");
         assert_eq!(store.running().system.listen, "0.0.0.0");
         assert!(!path.exists());
+    }
+
+    /// A commit whose apply succeeded but whose save failed leaves the
+    /// config live in memory; the operator's natural next move is to
+    /// retry the identical edit. That retry diffs as "no change" — it
+    /// must retry the write, not report success while the config would
+    /// still be lost on reboot.
+    #[test]
+    fn failed_save_is_retried_by_an_identical_commit() {
+        let dir = std::env::temp_dir().join(format!("areted-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        let config = base_config();
+        let (publisher, _reader) = crate::state::config_channel(config.clone());
+        let mut store = ConfigStore::new(config, &path, publisher);
+
+        // The parent directory doesn't exist, so the save fails after
+        // the commit already applied and republished.
+        let mut new = store.running().clone();
+        new.system.domain = "sw1".into();
+        let err = store.commit(new.clone(), &mut manager()).unwrap_err();
+        assert!(matches!(err, CommitError::Persist { .. }), "got {err}");
+        assert_eq!(store.running().system.domain, "sw1", "config stays live");
+
+        // Once the underlying problem is fixed, retrying the identical
+        // edit must actually write the file.
+        std::fs::create_dir_all(&dir).unwrap();
+        store.commit(new, &mut manager()).unwrap();
+        let on_disk = Config::load(&path).unwrap().unwrap();
+        assert_eq!(on_disk.system.domain, "sw1");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A commit republishes the read snapshot as-is: the snapshot is the
