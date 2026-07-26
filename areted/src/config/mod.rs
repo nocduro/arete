@@ -80,6 +80,21 @@ impl Config {
     }
 }
 
+/// The one operation the store needs from the dataplane: drive the
+/// kernel to a desired state. [`SwitchManager`] is the production impl;
+/// tests substitute a scripted fake, which is the only way to exercise
+/// the rollback branches — they exist for kernels that fail mid-apply,
+/// and a real kernel can't be made to do that on cue.
+pub trait DataplaneApply {
+    fn apply(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError>;
+}
+
+impl DataplaneApply for SwitchManager {
+    fn apply(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
+        dataplane.apply_all(self)
+    }
+}
+
 /// The single writer for [`Config`], and the owner of rollback.
 ///
 /// `running` is what the box has been driven to; it only ever advances
@@ -133,10 +148,10 @@ impl ConfigStore {
     ///
     /// The system section is deliberately not re-applied: the daemon
     /// started with it, so there is nothing to converge.
-    pub fn reapply(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    pub fn reapply(&mut self, manager: &mut impl DataplaneApply) -> Result<(), DataplaneError> {
         ensure!(self.managed(), ManagementDisabledSnafu);
         self.running.dataplane.validate()?;
-        self.running.dataplane.apply_all(manager)?;
+        manager.apply(&self.running.dataplane)?;
         self.needs_reapply = false;
         Ok(())
     }
@@ -153,7 +168,11 @@ impl ConfigStore {
     /// On success the config is persisted and republished. The kernel is
     /// already at the new state by then, so a failed write still leaves
     /// `new` running — the caller just learns it won't survive a restart.
-    pub fn commit(&mut self, new: Config, manager: &mut SwitchManager) -> Result<(), CommitError> {
+    pub fn commit(
+        &mut self,
+        new: Config,
+        manager: &mut impl DataplaneApply,
+    ) -> Result<(), CommitError> {
         let (system_changed, dataplane_changed) = self.changes(&new);
         if !system_changed && !dataplane_changed {
             // "No change" against a running config that never reached
@@ -187,9 +206,9 @@ impl ConfigStore {
             new.dataplane.validate().context(DataplaneSnafu)?;
         }
 
-        if dataplane_changed && let Err(primary) = new.dataplane.apply_all(manager) {
+        if dataplane_changed && let Err(primary) = manager.apply(&new.dataplane) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
-            if let Err(rollback) = self.running.dataplane.apply_all(manager) {
+            if let Err(rollback) = manager.apply(&self.running.dataplane) {
                 tracing::error!(?rollback, "rollback failed; switch is inconsistent");
                 self.needs_reapply = true;
                 return Err(CommitError::RollbackFailed {
@@ -372,6 +391,134 @@ mod tests {
     /// reaches a write, because no dataplane apply is ever allowed to run.
     fn manager() -> SwitchManager {
         SwitchManager::new().expect("netlink init")
+    }
+
+    /// A store whose config is managed, for driving commits through the
+    /// scripted [`FakeApply`] instead of a kernel.
+    fn managed_store(tag: &str) -> (ConfigStore, PathBuf, crate::state::ConfigReader) {
+        let path = temp_path(tag);
+        let _ = std::fs::remove_file(&path);
+        let mut config = base_config();
+        config.system.manage_dataplane = true;
+        let (publisher, reader) = crate::state::config_channel(config.clone());
+        let store = ConfigStore::new(config, &path, publisher);
+        (store, path, reader)
+    }
+
+    /// Scripted dataplane: hands out one prepared result per apply and
+    /// records every desired state it was asked to drive. The recording
+    /// is what lets tests assert the rollback re-applied the *old*
+    /// config rather than merely that an error came back.
+    struct FakeApply {
+        results: Vec<Result<(), DataplaneError>>,
+        applied: Vec<DataplaneConfig>,
+    }
+
+    impl FakeApply {
+        fn scripted(results: Vec<Result<(), DataplaneError>>) -> Self {
+            Self {
+                results,
+                applied: Vec::new(),
+            }
+        }
+
+        /// Any error works; the store only propagates it.
+        fn failure() -> Result<(), DataplaneError> {
+            Err(DataplaneError::ManagementDisabled)
+        }
+    }
+
+    impl DataplaneApply for FakeApply {
+        fn apply(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
+            self.applied.push(dataplane.clone());
+            self.results.remove(0)
+        }
+    }
+
+    /// The path production actually uses: a managed dataplane commit
+    /// applies, persists, and republishes — in that order of importance.
+    #[test]
+    fn managed_dataplane_commit_applies_persists_republishes() {
+        let (mut store, path, published) = managed_store("managed-ok");
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut fake = FakeApply::scripted(vec![Ok(())]);
+        store.commit(new.clone(), &mut fake).unwrap();
+
+        assert_eq!(fake.applied, vec![new.dataplane.clone()]);
+        assert_eq!(store.running(), &new);
+        assert_eq!(published.load().dataplane, new.dataplane);
+        assert_eq!(Config::load(&path).unwrap().unwrap(), new);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A failed apply rolls back by re-applying the *old* dataplane, and
+    /// leaves every observable — running, the published snapshot, the
+    /// file — exactly as before the commit.
+    #[test]
+    fn failed_apply_rolls_back_and_changes_nothing() {
+        let (mut store, path, published) = managed_store("rollback");
+        let before = store.running().clone();
+        let mut new = before.clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure(), Ok(())]);
+        let err = store.commit(new.clone(), &mut fake).unwrap_err();
+
+        assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
+        assert_eq!(
+            fake.applied,
+            vec![new.dataplane, before.dataplane.clone()],
+            "rollback must re-apply the old dataplane"
+        );
+        assert_eq!(store.running(), &before);
+        assert_eq!(published.load().dataplane, before.dataplane);
+        assert!(!path.exists(), "a rolled-back commit must not persist");
+    }
+
+    /// When the rollback fails too, the kernel no longer matches
+    /// `running` — the store must remember that, and the next managed
+    /// commit (even an identical one) must drive a full apply.
+    #[test]
+    fn failed_rollback_forces_the_next_commit_to_reapply() {
+        let (mut store, path, _) = managed_store("rollback-failed");
+        let before = store.running().clone();
+        let mut new = before.clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure(), FakeApply::failure()]);
+        let err = store.commit(new, &mut fake).unwrap_err();
+        assert!(matches!(err, CommitError::RollbackFailed { .. }), "got {err}");
+        assert_eq!(store.running(), &before, "running must not advance");
+
+        // Re-committing the identical config would have diffed as "no
+        // change"; needs_reapply turns it into the convergence retry.
+        let mut retry = FakeApply::scripted(vec![Ok(())]);
+        store.commit(before.clone(), &mut retry).unwrap();
+        assert_eq!(retry.applied, vec![before.dataplane]);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// reapply refuses to touch the kernel while management is off —
+    /// the guard that keeps the manual reconcile button from writing to
+    /// a dev machine — and clears needs_reapply on success.
+    #[test]
+    fn reapply_respects_the_management_gate() {
+        let (mut store, _path, _) = store("reapply-gate");
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.reapply(&mut fake).unwrap_err();
+        assert!(matches!(err, DataplaneError::ManagementDisabled), "got {err}");
+        assert!(fake.applied.is_empty(), "nothing may be applied unmanaged");
+
+        let (mut store, _path, _) = managed_store("reapply-managed");
+        store.needs_reapply = true;
+        let mut fake = FakeApply::scripted(vec![Ok(())]);
+        store.reapply(&mut fake).unwrap();
+        assert_eq!(fake.applied.len(), 1);
+        assert!(!store.needs_reapply);
     }
 
     /// The question this design turns on: a system-only change must not
