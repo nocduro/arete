@@ -38,17 +38,24 @@ pub struct DataplaneConfig {
 
 impl DataplaneConfig {
     /// Drive the kernel to this desired state.
-    pub fn apply_all(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    ///
+    /// `&self` on purpose: the reconcile sorts its inputs, and doing
+    /// that to the caller's config would silently reorder the running
+    /// config away from the published snapshot and the file on disk.
+    /// The ports are cloned into a scratch list instead — trivial next
+    /// to the netlink round-trips this call already makes.
+    pub fn apply_all(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
         let start = Instant::now();
 
         let current_bridges = bridge::read_kernel(manager)?;
         bridge::reconcile(manager, &self.bridge, &current_bridges)?;
 
+        let mut desired_ports = self.ports.clone();
         let mut current_ports = ports::read_kernel(manager)?;
         ports::reconcile_all(
             manager,
             &self.bridge.name,
-            &mut self.ports,
+            &mut desired_ports,
             &mut current_ports,
         )
         .map_err(|e| DataplaneError::PortReconcile { errors: e })?;

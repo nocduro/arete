@@ -112,7 +112,7 @@ impl ConfigStore {
     ///
     /// The system section is deliberately not re-applied: the daemon
     /// started with it, so there is nothing to converge.
-    pub fn reapply(&mut self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    pub fn reapply(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
         ensure!(self.managed(), ManagementDisabledSnafu);
         self.running.dataplane.apply_all(manager)
     }
@@ -129,11 +129,7 @@ impl ConfigStore {
     /// On success the config is persisted and republished. The kernel is
     /// already at the new state by then, so a failed write still leaves
     /// `new` running — the caller just learns it won't survive a restart.
-    pub fn commit(
-        &mut self,
-        mut new: Config,
-        manager: &mut SwitchManager,
-    ) -> Result<(), CommitError> {
+    pub fn commit(&mut self, new: Config, manager: &mut SwitchManager) -> Result<(), CommitError> {
         let system_changed = new.system != self.running.system;
         let dataplane_changed = new.dataplane != self.running.dataplane;
         if !system_changed && !dataplane_changed {

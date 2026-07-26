@@ -103,7 +103,7 @@ async fn main() {
     // accidentally rotate it.
     let (publisher, state) = state::config_channel(config.clone());
     let session_key = Arc::new(auth::HmacKey::generate());
-    let mut store = ConfigStore::new(config, &config_path, publisher);
+    let store = ConfigStore::new(config, &config_path, publisher);
 
     let mut manager = netlink_arena::SwitchManager::new().expect("netlink init");
     if manage_dataplane {
