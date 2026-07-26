@@ -1,5 +1,16 @@
 use std::cmp::Ordering;
 
+/// Whether `name` can name a Linux network interface: non-empty, under
+/// IFNAMSIZ (16 including the NUL), and a conservative charset. The
+/// kernel allows more, but nothing a switch config should contain.
+pub(crate) fn valid_ifname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < 16
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+}
+
 /// Compare two strings by a leading-text + trailing-number key so interface
 /// names sort the way a human reads them (`swp2` before `swp10`, not after).
 ///

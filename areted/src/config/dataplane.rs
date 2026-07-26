@@ -37,6 +37,60 @@ pub struct DataplaneConfig {
 }
 
 impl DataplaneConfig {
+    /// Reject configs that can't describe any switch, before every
+    /// apply. Self-consistency only — whether a port exists or a speed
+    /// is supported needs the kernel and stays in the reconcile. That
+    /// keeps this callable with no netlink socket, and turns a confusing
+    /// mid-apply failure (or a boot with a half-applied dataplane) into
+    /// an error that names the actual mistake.
+    pub fn validate(&self) -> Result<(), InvalidDataplane> {
+        ensure!(
+            crate::util::valid_ifname(&self.bridge.name),
+            BridgeNameSnafu {
+                name: self.bridge.name.clone()
+            }
+        );
+
+        let mut seen = std::collections::HashSet::new();
+        for port in &self.ports {
+            let name = || port.name.clone();
+            ensure!(crate::util::valid_ifname(&port.name), PortNameSnafu { name: name() });
+            // Duplicates confuse the sorted merge-join in the reconcile
+            // into reporting InterfaceNotFound for a port that exists.
+            ensure!(seen.insert(&port.name), DuplicatePortSnafu { name: name() });
+            ensure!(port.name != self.bridge.name, PortIsBridgeSnafu { name: name() });
+
+            // The only controller this config defines is its one bridge.
+            if let Some(controller) = &port.controller {
+                ensure!(
+                    matches!(controller, Controller::Bridge(b) if *b == self.bridge.name),
+                    UnknownControllerSnafu {
+                        port: name(),
+                        controller: controller.name().to_string(),
+                    }
+                );
+            }
+
+            ensure!(
+                (68..=65535).contains(&port.mtu),
+                MtuSnafu {
+                    port: name(),
+                    mtu: port.mtu
+                }
+            );
+            if let Some(vlan) = port.native_vlan {
+                ensure!(
+                    (crate::vlan::VLAN_MIN..=crate::vlan::VLAN_MAX).contains(&vlan),
+                    NativeVlanSnafu {
+                        port: name(),
+                        vlan
+                    }
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Drive the kernel to this desired state.
     ///
     /// `&self` on purpose: the reconcile sorts its inputs, and doing
@@ -65,9 +119,40 @@ impl DataplaneConfig {
     }
 }
 
+/// A config that can't describe any switch, caught before any apply.
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub(crate)))]
+pub enum InvalidDataplane {
+    #[snafu(display("bridge name {name:?} is not a valid interface name"))]
+    BridgeName { name: String },
+
+    #[snafu(display("port name {name:?} is not a valid interface name"))]
+    PortName { name: String },
+
+    #[snafu(display("port {name:?} is configured twice"))]
+    DuplicatePort { name: String },
+
+    #[snafu(display("port {name:?} has the same name as the bridge"))]
+    PortIsBridge { name: String },
+
+    #[snafu(display(
+        "port {port:?} references controller {controller:?}, which this config does not define"
+    ))]
+    UnknownController { port: String, controller: String },
+
+    #[snafu(display("port {port:?} has an impossible MTU ({mtu})"))]
+    Mtu { port: String, mtu: u32 },
+
+    #[snafu(display("port {port:?} has native VLAN {vlan}, outside 1-4094"))]
+    NativeVlan { port: String, vlan: u16 },
+}
+
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 pub enum DataplaneError {
+    #[snafu(transparent)]
+    Invalid { source: InvalidDataplane },
+
     #[snafu(transparent)]
     Bridge { source: bridge::BridgeError },
 
@@ -349,6 +434,57 @@ pub struct RouteConfig;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn valid() -> DataplaneConfig {
+        let mut config = DataplaneConfig::default();
+        let mut port = PortConfig::new("swp1");
+        port.controller = Some(Controller::Bridge(config.bridge.name.clone()));
+        config.ports.push(port);
+        config.ports.push(PortConfig::new("swp2"));
+        config
+    }
+
+    #[test]
+    fn rejects_configs_that_describe_no_switch() {
+        let cases: Vec<(&str, Box<dyn Fn(&mut DataplaneConfig)>)> = vec![
+            (
+                "empty bridge name",
+                Box::new(|c: &mut DataplaneConfig| c.bridge.name.clear()),
+            ),
+            (
+                "bad port name",
+                Box::new(|c: &mut DataplaneConfig| c.ports[0].name = "sw p1".into()),
+            ),
+            (
+                "duplicate port",
+                Box::new(|c: &mut DataplaneConfig| c.ports[1].name = "swp1".into()),
+            ),
+            (
+                "port named as bridge",
+                Box::new(|c: &mut DataplaneConfig| c.ports[1].name = c.bridge.name.clone()),
+            ),
+            (
+                "dangling controller",
+                Box::new(|c: &mut DataplaneConfig| {
+                    c.ports[0].controller = Some(Controller::Bridge("br-nope".into()))
+                }),
+            ),
+            (
+                "impossible mtu",
+                Box::new(|c: &mut DataplaneConfig| c.ports[0].mtu = 0),
+            ),
+            (
+                "native vlan out of range",
+                Box::new(|c: &mut DataplaneConfig| c.ports[0].native_vlan = Some(4095)),
+            ),
+        ];
+        for (name, break_it) in cases {
+            let mut config = valid();
+            break_it(&mut config);
+            assert!(config.validate().is_err(), "{name} should be rejected");
+        }
+        assert!(valid().validate().is_ok());
+    }
 
     /// Configs written before VlanList stored allowed_vlans as a plain
     /// number array; those files must still load. The stale "fec" key is

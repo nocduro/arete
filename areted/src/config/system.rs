@@ -111,16 +111,10 @@ impl SystemConfig {
                 https: self.https_port,
             }
         );
-        // IFNAMSIZ is 16 including the NUL.
-        let iface = &self.mdns_iface;
         ensure!(
-            !iface.is_empty()
-                && iface.len() < 16
-                && iface
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_'),
+            crate::util::valid_ifname(&self.mdns_iface),
             MdnsIfaceSnafu {
-                iface: iface.clone()
+                iface: self.mdns_iface.clone()
             }
         );
         ensure!(!self.users.is_empty(), NoUsersSnafu);

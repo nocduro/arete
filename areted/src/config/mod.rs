@@ -22,7 +22,9 @@ use netlink_arena::SwitchManager;
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
-use crate::config::dataplane::{DataplaneConfig, DataplaneError, ManagementDisabledSnafu};
+use crate::config::dataplane::{
+    DataplaneConfig, DataplaneError, InvalidDataplane, ManagementDisabledSnafu,
+};
 use crate::config::system::{SystemConfig, SystemError};
 use crate::persist::atomic_write_private;
 use crate::state::ConfigPublisher;
@@ -114,6 +116,7 @@ impl ConfigStore {
     /// started with it, so there is nothing to converge.
     pub fn reapply(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
         ensure!(self.managed(), ManagementDisabledSnafu);
+        self.running.dataplane.validate()?;
         self.running.dataplane.apply_all(manager)
     }
 
@@ -153,6 +156,7 @@ impl ConfigStore {
             NotManagedSnafu
         );
         new.system.validate().context(SystemSnafu)?;
+        new.dataplane.validate().context(DataplaneSnafu)?;
 
         if dataplane_changed && let Err(primary) = new.dataplane.apply_all(manager) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
@@ -219,6 +223,9 @@ pub enum PersistError {
 pub enum CommitError {
     #[snafu(display("invalid system config: {source}"))]
     System { source: SystemError },
+
+    #[snafu(display("invalid dataplane config: {source}"))]
+    Dataplane { source: InvalidDataplane },
 
     /// Reuses the dataplane's own wording rather than restating it, so
     /// there is exactly one place this sentence is written.
@@ -361,6 +368,24 @@ mod tests {
         assert!(store.running().dataplane.ports.is_empty());
         assert!(published.load().dataplane.ports.is_empty());
         assert!(!path.exists(), "a refused commit should not write the file");
+    }
+
+    /// An invalid dataplane section is rejected before anything is
+    /// applied — even when the same commit enables management, so the
+    /// unmanaged gate can't be what saved us.
+    #[test]
+    fn invalid_dataplane_config_is_rejected_before_apply() {
+        let (mut store, path, _) = store("invalid-dataplane");
+        let mut new = store.running().clone();
+        new.system.manage_dataplane = true;
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let err = store.commit(new, &mut manager()).unwrap_err();
+
+        assert!(matches!(err, CommitError::Dataplane { .. }), "got {err}");
+        assert!(store.running().dataplane.ports.is_empty());
+        assert!(!path.exists());
     }
 
     /// An invalid system section is rejected before anything is applied,
