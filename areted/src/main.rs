@@ -1,29 +1,15 @@
 use std::sync::Arc;
 
-use auth::AuthGuard;
-use config::{Config, ConfigStore};
 use rust_embed::RustEmbed;
 use salvo::http::{HeaderValue, header};
 use salvo::prelude::*;
 use salvo::serve_static::{EmbeddedFileExt, StaticEmbed};
 use salvo_compression::{Compression, CompressionLevel};
 
-mod api;
-mod auth;
-mod config;
-mod hwmon;
-mod mdns;
-mod page;
-mod pages;
-mod persist;
-mod state;
-mod stats;
-mod tcp;
-mod tls;
-mod util;
-mod vlan;
-
-use state::{InjectState, SharedSwitch, Switch};
+use areted::auth::{self, AuthGuard};
+use areted::config::{self, Config, ConfigStore};
+use areted::state::{self, InjectState, SharedSwitch, Switch};
+use areted::{hwmon, mdns, pages, stats, tcp, tls};
 
 /// The daemon runs with /etc/areted as its working directory; both the
 /// system and dataplane sections live in this one file.
