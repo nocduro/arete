@@ -5,8 +5,10 @@
 //! [`dataplane`] section (the switching hardware). Both live in a single
 //! JSON file so a commit is one atomic write and can't tear.
 //!
-//! [`ConfigStore`] is the only writer. It owns the running config and
-//! the apply/rollback machinery — the transaction is over the *whole*
+//! [`ConfigStore`] is the only writer while the daemon runs — the one
+//! other writer, gen_users, edits the file offline and its docs say to
+//! restart afterwards. The store owns the running config and the
+//! apply/rollback machinery — the transaction is over the *whole*
 //! config, but each section only applies when it actually changed, so
 //! editing a port doesn't re-run the system work.
 

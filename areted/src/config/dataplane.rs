@@ -7,7 +7,7 @@
 //! VLAN filtering enabled and all switch ports added to the bridge.
 //!
 //! This module is only the section and its apply. Persistence, the
-//! running/last-good pair, and rollback live one layer up in
+//! running config, and rollback live one layer up in
 //! [`ConfigStore`](super::ConfigStore), which owns the whole config —
 //! a dataplane failure has to unwind a system change committed
 //! alongside it, so the transaction can't belong to either section.
@@ -20,7 +20,7 @@ use crate::vlan::VlanList;
 use netlink_arena::SwitchManager;
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
-use tokio::time::Instant;
+use std::time::Instant;
 
 /// MTU bounds for a switch port: the IPv6 minimum up to the kernel's
 /// u16 ceiling. The single source for both `validate` and the edit form.

@@ -377,21 +377,6 @@ fn edit_dialog_content(
     }
 }
 
-/// Manually re-apply the whole desired config.
-#[handler]
-pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
-    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut guard = switch.lock().await;
-    let sw = &mut *guard;
-
-    if let Err(e) = sw.store.reapply(&mut sw.manager) {
-        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-        res.render(format!("{e}"));
-        return;
-    }
-    res.render(Redirect::other("/interfaces"));
-}
-
 #[handler]
 pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();

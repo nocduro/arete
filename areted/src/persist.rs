@@ -48,10 +48,11 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The directory holding `path`, for fsyncing a rename into place.
 ///
-/// A bare filename's parent is `Some("")`, not `None` — and the daemon
-/// runs on exactly that, `config.json` relative to /etc/areted. Opening
-/// `""` fails, so the empty parent has to become `.` rather than be
-/// skipped, or the directory sync silently never happens in production.
+/// A bare filename's parent is `Some("")`, not `None` — and gen_users
+/// runs on exactly that, `config.json` relative to /etc/areted (the
+/// daemon resolves its path against the cwd at startup). Opening `""`
+/// fails, so the empty parent has to become `.` rather than be
+/// skipped, or the directory sync silently never happens.
 fn parent_dir(path: &Path) -> &Path {
     match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,

@@ -10,7 +10,8 @@
 //!   4. AdminState  — bring link up/down (always last)
 //!
 //! Apply is forward-only. Failure recovery happens one layer up by
-//! re-applying the last-known-good config; see `DataplaneConfig::apply_or_revert`.
+//! re-applying the last-known-good config; see
+//! [`ConfigStore::commit`](crate::config::ConfigStore::commit).
 
 use std::collections::HashMap;
 
@@ -106,7 +107,7 @@ impl PortOp {
         }
     }
 
-    #[allow(unused)]
+    #[cfg(test)]
     fn label(&self) -> &'static str {
         match self {
             PortOp::SetController { .. } => "set_controller",
