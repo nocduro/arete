@@ -46,13 +46,15 @@ pub enum TlsError {
 fn load_pem_pair(cert_path: &Path, key_path: &Path) -> Option<(String, String)> {
     let cert = fs::read_to_string(cert_path).ok()?;
     let key = fs::read_to_string(key_path).ok()?;
-    restrict_to_owner(key_path);
     Some((cert, key))
 }
 
-/// Tighten a private key to 0600. Keys written by older versions landed
-/// at the umask default (0644), so reuse is the remediation point for
-/// boxes that already have one.
+/// Tighten a private key to 0600. Keys written by older areted versions
+/// landed at the umask default (0644), so reuse is the remediation
+/// point for boxes that already have one. Only applied to the
+/// self-signed key we own — the ACME pair is the operator's (or a
+/// renewal client's) file, and silently rewriting its mode every boot
+/// would be a surprise.
 fn restrict_to_owner(path: &Path) {
     let Ok(meta) = fs::metadata(path) else { return };
     let mut perms = meta.permissions();
@@ -130,6 +132,7 @@ pub fn init_tls(cfg: &SystemConfig) -> Result<RustlsConfig, TlsError> {
     // Try to reuse existing cert
     if let Some(pair) = load_pem_pair(&paths.self_signed_cert, &paths.self_signed_key) {
         tracing::info!("Reusing self-signed cert from {}", cfg.certs_dir);
+        restrict_to_owner(&paths.self_signed_key);
         let acme = load_pem_pair(&paths.acme_cert, &paths.acme_key)
             .map(|(cert, key)| (cfg.domain.clone(), cert, key));
         return Ok(build_config(pair, acme));

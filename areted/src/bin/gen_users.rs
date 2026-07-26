@@ -85,7 +85,9 @@ fn main() {
         eprintln!("Failed to write {path}: {e}");
         std::process::exit(1);
     }
-    println!("{json}");
+    // Deliberately not printing the file: it holds every user's password
+    // hash, and stdout ends up in terminal scrollback and first-boot
+    // console logs.
     // A running areted holds the config in memory: it won't see this
     // change, and its next commit would write the old users back.
     eprintln!("If areted is running, restart it now: rc-service areted restart");

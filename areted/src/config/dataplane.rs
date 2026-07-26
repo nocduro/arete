@@ -82,8 +82,9 @@ impl DataplaneConfig {
                 crate::util::valid_ifname(&port.name),
                 PortNameSnafu { name: name() }
             );
-            // Duplicates confuse the sorted merge-join in the reconcile
-            // into reporting InterfaceNotFound for a port that exists.
+            // The sorted merge-join in the reconcile would pair only the
+            // first duplicate with the kernel port and silently skip the
+            // rest — which entry wins would be ordering luck.
             ensure!(seen.insert(&port.name), DuplicatePortSnafu { name: name() });
             ensure!(
                 port.name != self.bridge.name,

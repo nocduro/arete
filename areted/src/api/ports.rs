@@ -377,7 +377,8 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
 
 /// Plan every port change without touching the kernel: sort, validate
 /// speeds against hardware, resolve controllers, and diff each port.
-/// Pure so the whole decision layer tests without a netlink socket.
+/// No netlink access (it sorts and diffs over the caller's slices), so
+/// the whole decision layer tests without a socket.
 ///
 /// Fail fast: a config the switch can't satisfy — an unsupported speed,
 /// a dangling controller, no bridge — returns the errors and no plans,
