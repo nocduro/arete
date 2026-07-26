@@ -22,6 +22,11 @@ use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 use tokio::time::Instant;
 
+/// MTU bounds for a switch port: the IPv6 minimum up to the kernel's
+/// u16 ceiling. The single source for both `validate` and the edit form.
+pub const MTU_MIN: u32 = 1280;
+pub const MTU_MAX: u32 = 65535;
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct DataplaneConfig {
     #[serde(default)]
@@ -96,8 +101,11 @@ impl DataplaneConfig {
                 );
             }
 
+            // 1280 = the IPv6 minimum; nothing on a switch port should
+            // sit below it. One rule, shared with the edit form, so the
+            // UI and a hand-edited (or future gNMI) config agree.
             ensure!(
-                (68..=65535).contains(&port.mtu),
+                (MTU_MIN..=MTU_MAX).contains(&port.mtu),
                 MtuSnafu {
                     port: name(),
                     mtu: port.mtu
@@ -167,7 +175,7 @@ pub enum InvalidDataplane {
     ))]
     UnknownController { port: String, controller: String },
 
-    #[snafu(display("port {port:?} has an impossible MTU ({mtu})"))]
+    #[snafu(display("port {port:?} has MTU {mtu}, outside {MTU_MIN}-{MTU_MAX}"))]
     Mtu { port: String, mtu: u32 },
 
     #[snafu(display("port {port:?} has native VLAN {vlan}, outside 1-4094"))]

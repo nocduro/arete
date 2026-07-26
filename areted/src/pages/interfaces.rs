@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::{
     config::{
         CommitError, Config,
-        dataplane::{Controller, DataplaneError, PortConfig, PortSpeed},
+        dataplane::{Controller, DataplaneError, MTU_MAX, MTU_MIN, PortConfig, PortSpeed},
     },
     page::{Fragment, Page},
     state::SharedSwitch,
@@ -46,10 +46,9 @@ impl FieldErrors {
 }
 
 #[derive(Debug)]
-#[allow(unused)]
 struct ValidatedEdit {
     enabled: bool,
-    mtu: u16,
+    mtu: u32,
     speed: PortSpeed,
     vlans: VlanList,
     native_vlan: Option<u16>,
@@ -60,10 +59,10 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
 
     let enabled = form.enabled == "on";
 
-    let mtu = match form.mtu.parse::<u16>() {
-        Ok(v) if v >= 1280 => Some(v),
+    let mtu = match form.mtu.parse::<u32>() {
+        Ok(v) if (MTU_MIN..=MTU_MAX).contains(&v) => Some(v),
         Ok(_) => {
-            errors.mtu = Some("MTU must be at least 1280".into());
+            errors.mtu = Some(format!("MTU must be between {MTU_MIN} and {MTU_MAX}"));
             None
         }
         Err(_) => {
@@ -471,7 +470,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
     port.admin_up = validated.enabled;
-    port.mtu = validated.mtu as u32;
+    port.mtu = validated.mtu;
     port.speed = validated.speed;
     port.allowed_vlans = validated.vlans;
     port.native_vlan = validated.native_vlan;
