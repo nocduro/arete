@@ -166,7 +166,15 @@ impl ConfigStore {
     pub fn reapply(&mut self, manager: &mut impl DataplaneApply) -> Result<(), DataplaneError> {
         ensure!(self.managed(), ManagementDisabledSnafu);
         self.running.dataplane.validate()?;
-        manager.apply(&self.running.dataplane)?;
+        if let Err(e) = manager.apply(&self.running.dataplane) {
+            // The port reconcile keeps going past per-port failures, so
+            // a failed apply means partially applied — the kernel may no
+            // longer match `running`. This is the boot path and the
+            // manual reconcile, the two most likely places to diverge;
+            // without this, only a failed rollback raised the flag.
+            self.needs_reapply = true;
+            return Err(e);
+        }
         self.needs_reapply = false;
         Ok(())
     }
@@ -534,6 +542,19 @@ mod tests {
         store.reapply(&mut fake).unwrap();
         assert_eq!(fake.applied.len(), 1);
         assert!(!store.needs_reapply);
+    }
+
+    /// A failed reapply means partially applied — the port reconcile
+    /// continues past per-port failures — so it must raise the same
+    /// flag a failed rollback does. This is the boot path: without it,
+    /// a switch whose startup apply failed showed no banner and a
+    /// system-only commit would never force convergence.
+    #[test]
+    fn failed_reapply_sets_needs_reapply() {
+        let (mut store, _path, _) = managed_store("reapply-failed");
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure()]);
+        store.reapply(&mut fake).unwrap_err();
+        assert!(store.needs_reapply());
     }
 
     /// The question this design turns on: a system-only change must not
