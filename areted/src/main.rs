@@ -15,6 +15,7 @@ mod hwmon;
 mod mdns;
 mod page;
 mod pages;
+mod persist;
 mod state;
 mod stats;
 mod tcp;
@@ -180,13 +181,11 @@ async fn main() {
         .hoop(AuthGuard)
         .get(pages::index::index)
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
-        .push(Router::with_path("interfaces/reconcile").post(pages::interfaces::reconcile))
         .push(Router::with_path("interfaces/edit/{name}").put(pages::interfaces::edit_interface))
         .push(Router::with_path("system/panel").get(pages::system_visualization::panel))
         .push(Router::with_path("routes").get(pages::routes::html))
         .push(Router::with_path("stats").get(pages::stats::stats))
         .push(Router::with_path("stats/stream").get(pages::stats::stream))
-        .push(Router::with_path("bridge").get(pages::bridge::html))
         .push(Router::with_path("debug").get(pages::debug::html))
         .push(Router::with_path("debug/reconcile_all").post(pages::debug::reconcile_all))
         .push(Router::with_path("logout").get(pages::login::logout));

@@ -1,4 +1,3 @@
-pub mod bridge;
 pub mod debug;
 #[cfg(debug_assertions)]
 pub mod debug_panels;
