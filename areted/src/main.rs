@@ -119,15 +119,9 @@ async fn main() {
             .expect("spawn stats sampler");
     }
 
-    // mDNS responder: makes https://<hostname>.local work with zero
-    // infrastructure. Failure to start (no such interface on a dev
-    // machine, port taken) is a warning, not fatal.
+    // mDNS responder: makes https://<hostname>.local work
     if mdns_enabled {
-        tokio::spawn(async move {
-            if let Err(e) = mdns::run(mdns_iface, https_port).await {
-                tracing::warn!("mdns responder disabled: {e}");
-            }
-        });
+        tokio::spawn(mdns::run(mdns_iface, https_port));
     }
 
     let inject = InjectState {
