@@ -111,6 +111,28 @@ Run the helper script on the switch to tell the switch to run ONIE install again
 arete-reinstall
 ```
 
+### Stopping ONIE auto-discovery
+
+In install mode ONIE loops forever trying to find an installer (local
+partitions, then DHCP/TFTP/HTTP). To take over, at the ONIE console:
+
+```sh
+onie-stop
+```
+
+Note: `EXT4-fs (sdaN): couldn't mount as ext3 due to feature
+incompatibilities` during discovery is expected noise — the kernel tries
+ext3 before ext4 on every partition. It does not mean the mount failed.
+
+With discovery stopped, check what ONIE actually sees on the config
+partition and run the installer directly:
+
+```sh
+mkdir -p /mnt/config && mount /dev/sda4 /mnt/config
+ls -la /mnt/config
+onie-nos-install /mnt/config/onie-installer.bin
+```
+
 ## questions
 
 * instructions for building the ONIE operating system
