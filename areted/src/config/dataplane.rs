@@ -39,10 +39,6 @@ pub struct DataplaneConfig {
     pub delete_foreign_bridges: bool,
     #[serde(default)]
     pub ports: Vec<PortConfig>,
-    #[serde(default)]
-    pub addresses: Vec<AddressConfig>,
-    #[serde(default)]
-    pub routes: Vec<RouteConfig>,
 }
 
 fn default_true() -> bool {
@@ -55,8 +51,6 @@ impl Default for DataplaneConfig {
             bridge: BridgeConfig::default(),
             delete_foreign_bridges: true,
             ports: Vec::new(),
-            addresses: Vec::new(),
-            routes: Vec::new(),
         }
     }
 }
@@ -230,7 +224,6 @@ pub struct PortConfig {
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
     pub controller: Option<Controller>,
-    pub breakout: Option<BreakoutMode>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -259,7 +252,6 @@ pub struct KernelPortState {
     pub native_vlan: Option<u16>,
     /// Bridge or bond membership
     pub controller: Option<ControllerId>,
-    pub breakout: Option<BreakoutMode>,
 }
 
 impl Default for PortConfig {
@@ -273,16 +265,8 @@ impl Default for PortConfig {
             allowed_vlans: VlanList::from(vec![1]),
             native_vlan: Some(1),
             controller: None,
-            breakout: None,
         }
     }
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
-pub enum BreakoutMode {
-    B4x10G,
-    B4x25G,
-    B2x50G,
 }
 
 /// Controller (master) membership by interface name. The config stores
@@ -450,10 +434,10 @@ impl std::str::FromStr for PortSpeed {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
-pub struct AddressConfig;
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
-pub struct RouteConfig;
+// No addresses, routes, or breakout config yet: fields that are
+// accepted, persisted, and silently ignored are the one failure mode a
+// desired-state system must not have (and a hand-written address in a
+// placeholder field used to abort boot). They return with their apply.
 
 #[cfg(test)]
 mod tests {
@@ -520,8 +504,9 @@ mod tests {
     }
 
     /// Configs written before VlanList stored allowed_vlans as a plain
-    /// number array; those files must still load. The stale "fec" key is
-    /// intentional: configs written before FEC was dropped must also load.
+    /// number array; those files must still load. The stale "fec" and
+    /// "breakout" keys are intentional: configs written before those
+    /// fields were dropped must also load.
     #[test]
     fn port_config_accepts_legacy_vlan_array() {
         let json = r#"{

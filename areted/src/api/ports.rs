@@ -367,7 +367,6 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
                 allowed_vlans,
                 native_vlan,
                 controller,
-                breakout: None,
             }
         })
         .collect();
@@ -586,7 +585,6 @@ mod tests {
             allowed_vlans: vec![1].into(),
             native_vlan: Some(1),
             controller: Some(ControllerId::Bridge(100)),
-            breakout: None,
         }
     }
 
