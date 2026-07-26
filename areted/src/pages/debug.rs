@@ -14,30 +14,6 @@ pub async fn html(res: &mut Response) {
                 button type="submit" { "Reconcile all" }
             }
         }
-
-        section {
-            h3 { "Bridge" }
-            form action="/bridge/reconcile" method="POST" {
-                button type="submit" { "Reconcile default bridge" }
-            }
-            form action="/bridge/delete" method="POST" {
-                button type="submit" { "Delete default bridge" }
-            }
-            form action="/bridge/add_port" method="POST" {
-                label for="port_name" { "Port name:" }
-                input type="text" id="port_name" name="port_name";
-
-                button type="submit" { "Add" }
-            }
-        }
-
-        section {
-            h3 { "Interfaces" }
-            form action="/interfaces/reconcile" method="POST" {
-                button type="submit" { "Reconcile all interfaces" }
-            }
-        }
-
     };
     res.render(Page::new("Debug", content));
 }
