@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rcgen::{CertificateParams, DnType, KeyPair};
@@ -6,6 +7,7 @@ use salvo::conn::rustls::{Keycert, RustlsConfig};
 use snafu::prelude::*;
 
 use crate::config::system::SystemConfig;
+use crate::persist::atomic_write_private;
 
 struct CertPaths {
     dir: PathBuf,
@@ -44,7 +46,22 @@ pub enum TlsError {
 fn load_pem_pair(cert_path: &Path, key_path: &Path) -> Option<(String, String)> {
     let cert = fs::read_to_string(cert_path).ok()?;
     let key = fs::read_to_string(key_path).ok()?;
+    restrict_to_owner(key_path);
     Some((cert, key))
+}
+
+/// Tighten a private key to 0600. Keys written by older versions landed
+/// at the umask default (0644), so reuse is the remediation point for
+/// boxes that already have one.
+fn restrict_to_owner(path: &Path) {
+    let Ok(meta) = fs::metadata(path) else { return };
+    let mut perms = meta.permissions();
+    if perms.mode() & 0o077 != 0 {
+        perms.set_mode(0o600);
+        if let Err(e) = fs::set_permissions(path, perms) {
+            tracing::warn!("could not restrict {} to owner: {e}", path.display());
+        }
+    }
 }
 
 fn save_pem_pair(
@@ -54,11 +71,21 @@ fn save_pem_pair(
     cert_pem: &str,
     key_pem: &str,
 ) -> Result<(), TlsError> {
-    fs::create_dir_all(dir).context(CreateDirSnafu)?;
-    fs::write(cert_path, cert_pem).context(WriteFileSnafu {
+    // 0700 on create; an existing directory keeps its mode (the key
+    // itself is 0600 either way).
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .context(CreateDirSnafu)?;
+    // Both writes are atomic so a power cut can't leave a torn PEM that
+    // parses at load and fails at serve time. The cert has nothing to
+    // hide, but the 0600 that rides along is harmless: only the daemon
+    // reads these.
+    atomic_write_private(cert_path, cert_pem.as_bytes()).context(WriteFileSnafu {
         path: cert_path.display().to_string(),
     })?;
-    fs::write(key_path, key_pem).context(WriteFileSnafu {
+    atomic_write_private(key_path, key_pem.as_bytes()).context(WriteFileSnafu {
         path: key_path.display().to_string(),
     })?;
     Ok(())
