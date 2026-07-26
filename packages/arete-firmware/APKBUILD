@@ -1,0 +1,86 @@
+# Mellanox Spectrum firmware for the Arete kernel
+#
+# Replaces Alpine's linux-firmware-mellanox (~100MB carrying every
+# mlxsw firmware rev ever shipped) with only the blobs Arete needs.
+# rootfs/setup.sh cross-checks _fw_declared against the installed
+# kernel's `modinfo mlxsw_spectrum` at image build time, so a kernel
+# bump that changes the required firmware rev fails the rootfs build
+# until this package is updated.
+#
+# Blobs are fetched from linux-firmware.git, which is where NVIDIA
+# publishes them for Linux; the same files also appear on
+# https://switchdev.mellanox.com/firmware/ (bit-identical, verified),
+# but that server sends an incomplete TLS chain that abuild-fetch
+# rejects — use it to discover new releases, not as source=.
+#
+# pkgver is the linux-firmware.git tag the blobs are fetched from.
+# Blob filenames embed their exact version and their content never
+# changes upstream, so the tag only needs to be recent enough to
+# contain every file listed below.
+
+pkgname=arete-firmware
+pkgver=20260519
+pkgrel=0
+pkgdesc="Mellanox Spectrum firmware for the Arete kernel"
+url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
+arch="noarch"
+license="custom:redistributable"
+makedepends="zstd"
+options="!check"
+
+# Blobs the driver declares (modinfo -F firmware mlxsw_spectrum):
+# the minimum rev per ASIC generation, auto-flashed at probe if the
+# running firmware is older. Keep in sync with the kernel in
+# packages/linux-arete-lts; rootfs/setup.sh asserts these exist.
+_fw_declared="
+	mlxsw_spectrum-13.2010.1006.mfa2
+	mlxsw_spectrum2-29.2010.1006.mfa2
+	mlxsw_spectrum3-30.2010.1006.mfa2
+	lc_ini_bundle_2010_1006.bin
+	"
+
+# Newer firmware for explicit upgrades. The driver only enforces a
+# minimum within the same major branch, so these run fine; they are
+# never auto-flashed. Apply on the switch with e.g.:
+#   devlink dev flash pci/0000:03:00.0 file mellanox/mlxsw_spectrum-13.2016.3900.mfa2
+# then reboot to activate.
+_fw_extra="
+	mlxsw_spectrum-13.2016.3900.mfa2
+	mlxsw_spectrum2-29.2016.3900.mfa2
+	mlxsw_spectrum3-30.2016.3900.mfa2
+	"
+
+_fw_files="$_fw_declared $_fw_extra"
+
+# cgit serves single files, so this avoids the ~400MB linux-firmware
+# release tarball.
+_baseurl="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mellanox"
+source=""
+for _f in $_fw_files; do
+	source="$source $_f::$_baseurl/$_f?id=$pkgver"
+done
+
+package() {
+	# /lib/firmware (not /usr/lib) matches both the kernel's search
+	# path and Alpine's own linux-firmware package on this release.
+	# abuild's postcheck warns about /lib because only packages
+	# named linux-firmware* are whitelisted; the warning is benign.
+	for _f in $_fw_files; do
+		install -Dm644 "$srcdir/$_f" \
+			"$pkgdir"/lib/firmware/mellanox/"$_f"
+	done
+	# The kernel firmware loader decompresses zstd transparently —
+	# same on-disk layout as Alpine's linux-firmware packages,
+	# roughly half the size of the raw blobs.
+	zstd -q -19 --rm "$pkgdir"/lib/firmware/mellanox/*
+}
+
+sha512sums="
+4d9a3f4d2676abe67be1920cf6588e32199a3154c065a540e07c0b3254f25155d9350c171865f08f26ff5b7e39e3fc93e93ce2a4dc3d2e5466bfc97a47e05a3b  mlxsw_spectrum-13.2010.1006.mfa2
+f0019feb4d10a38f91dcb554b4e4c0caef54bfce90ff6a9ffb807a157e426335d7d6a80591d38886d56363157a9843c39afbd958c98cb5b607793798336a9544  mlxsw_spectrum2-29.2010.1006.mfa2
+193122c2758c559718575a2b50e38747cd5064de6537d7449fe786e5d5749a23cac8b3430273cd920c46a846b299180e81a3b8fc70238d522210cb1c3751d528  mlxsw_spectrum3-30.2010.1006.mfa2
+bf29d6ae424a930e2389728d145df8164e05bb269755a4752a9071a9d4fbb94e664662ba8988fe6e63ec9a5801ebcf64a43309af45f716d74b3314dbc4948190  lc_ini_bundle_2010_1006.bin
+cd7666f100da8b78e97453ebb5c89af05ac0d38ce4d8aabe9a7029eb87dc5cd3b4a90411d32e02b42f634958f9d19ad5f392c21ce334b65b34de9c2d6926c5da  mlxsw_spectrum-13.2016.3900.mfa2
+3e855bbc44acb1c6c9189ae982b36c83ea7b7c3e99c125279f6cf472fe2c9b5c128d177f22e6bdf0db049fd185393b0ca20814f8e8eb491d6471821388d4af02  mlxsw_spectrum2-29.2016.3900.mfa2
+08d50e34a77b85043d392466854089471b61096df19017be36de28d8e8f1e30d80b02abac5f7bfd567d38a2f993ca456b7d42cce793cdafac3687e8f2f52b608  mlxsw_spectrum3-30.2016.3900.mfa2
+"

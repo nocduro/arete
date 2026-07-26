@@ -57,6 +57,34 @@ for f in /boot/vmlinuz-arete /boot/initramfs-arete; do
 done
 echo "  Initramfs: initramfs-arete ($kernel_ver)"
 
+# --- Firmware completeness check ---
+# arete-firmware ships only the blobs the mlxsw driver declares,
+# and the two packages are versioned independently. This is the
+# first place both are installed together, so verify here that
+# every blob the driver can request exists in the image — a kernel
+# bump that changes the required firmware rev fails the build until
+# _fw_files in packages/arete-firmware/APKBUILD is updated.
+kmod=$(find "/lib/modules/$kernel_ver" -name 'mlxsw_spectrum.ko*' | head -1)
+if [ -z "$kmod" ]; then
+    echo "ERROR: mlxsw_spectrum module not found in /lib/modules/$kernel_ver" >&2
+    exit 1
+fi
+fw_list=$(modinfo "$kmod" | sed -n 's/^firmware:[[:space:]]*//p')
+if [ -z "$fw_list" ]; then
+    echo "ERROR: could not read firmware list from $kmod" >&2
+    echo "(modinfo output changed, or unsupported module compression?)" >&2
+    exit 1
+fi
+for fw in $fw_list; do
+    if [ ! -e "/lib/firmware/$fw" ] && [ ! -e "/lib/firmware/$fw.zst" ] \
+        && [ ! -e "/lib/firmware/$fw.xz" ]; then
+        echo "ERROR: driver requests firmware $fw but the image lacks it" >&2
+        echo "Update _fw_files in packages/arete-firmware/APKBUILD" >&2
+        exit 1
+    fi
+done
+echo "  Firmware: all mlxsw blobs present ($(echo "$fw_list" | wc -l) declared)"
+
 # Kernel debug files not needed on the switch
 rm -f /boot/System.map-* /boot/config-*
 

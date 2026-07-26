@@ -1,18 +1,26 @@
 # Arete build orchestrator
 #
-# Typical flow:
-#   make kernel      — build the custom kernel package (slow, ~hours)
-#   make packages    — build the other arete packages
-#   make rootfs      — build the Alpine rootfs tarball (needs doas)
-#   make installer   — wrap the rootfs into an ONIE installer .bin
+# `make` / `make installer` rebuilds only what's stale: it walks the
+# dependency graph (package sources -> apk stamps -> rootfs tarball
+# -> installer .bin) and re-runs just the steps whose inputs changed.
+#
+# Aliases for building a single stage (these also skip when fresh):
+#   make kernel      — the custom kernel package
+#   make firmware    — the mlxsw firmware package
+#   make packages    — firmware + areted packages
+#   make rootfs      — the Alpine rootfs tarball (needs doas)
+#
+# Forcing a rebuild:
+#   rm .build/<stamp>            — redo one package build
+#   rm rootfs/arete-rootfs.tar.gz — redo the rootfs (e.g. to pick up
+#                                   updated upstream Alpine packages,
+#                                   which make can't see)
+#   rm -rf .build                — after wiping ~/packages, so the
+#                                   stamps don't claim builds exist
 #
 # Maintenance:
 #   make kernel-sync             — pull kernel APKBUILD/patches from aports
 #   make alpine-make-rootfs-sync — re-fetch the vendored rootfs tool
-#
-# `make` / `make all` builds the installer, building the rootfs
-# first if the tarball is missing. Packages are built separately
-# because the kernel takes hours and rarely changes.
 
 # Single source of truth for the Alpine release, shared with
 # rootfs/build-rootfs.sh and packages/*/linux-arete-lts/sync-upstream.sh
@@ -39,39 +47,90 @@ DISTFILES_MIRROR := https://distfiles.alpinelinux.org/distfiles/v$(ALPINE_VERSIO
 # Same effect as running `make kernel -j$(nproc)` by hand.
 MAKEFLAGS += --jobs=$(shell nproc)
 
+# ...but run our own recipes one at a time. Concurrent abuilds would
+# race on the shared APKINDEX in $(REPODEST). Sub-makes (the kernel)
+# and cargo still parallelize internally via the inherited -j.
+.NOTPARALLEL:
+
 # Pinned release of the vendored rootfs/alpine-make-rootfs tool.
 # To upgrade: bump this tag, run `make alpine-make-rootfs-sync`,
 # test `make rootfs`, and commit both.
 AMR_VERSION := v0.8.1
 
-.PHONY: all kernel packages rootfs installer clean \
+# abuild output filenames embed pkgver-pkgrel, so the .apk files
+# can't be make targets directly. Each package build touches a stamp
+# in .build/ instead; the stamp's prerequisites are the package's
+# real inputs.
+STAMPS := .build
+
+# Kernel inputs: the config for our flavor and the patches. The other
+# lts.*.config files are in the APKBUILD's source= list, so touching
+# them re-checksums the APKBUILD and triggers through that.
+KERNEL_SRC := packages/linux-arete-lts/APKBUILD \
+	packages/linux-arete-lts/arete.x86_64.config \
+	$(wildcard packages/linux-arete-lts/*.patch)
+
+FIRMWARE_SRC := $(wildcard packages/arete-firmware/*)
+
+# The areted package builds from the source tree in this repo, so the
+# apk is stale whenever the Rust source or packaging files change —
+# including the local netlink crate it path-depends on.
+ARETED_SRC := $(wildcard packages/areted/*) \
+	areted/Cargo.toml areted/Cargo.lock areted/build.rs \
+	netlink/Cargo.toml \
+	$(shell find areted/src areted/static netlink/src -type f)
+
+ROOTFS_SRC := rootfs/build-rootfs.sh rootfs/setup.sh \
+	rootfs/alpine-make-rootfs ALPINE_VERSION \
+	$(shell find rootfs/overlay -type f)
+
+ONIE_SRC := onie/build-installer.sh onie/install.sh onie/sharch_body.sh
+
+.PHONY: all kernel firmware packages rootfs installer clean \
 	kernel-sync alpine-make-rootfs-sync
 
 all: installer
 
-kernel:
+kernel: $(STAMPS)/kernel
+firmware: $(STAMPS)/firmware
+packages: $(STAMPS)/firmware $(STAMPS)/areted
+rootfs: $(ROOTFS_TARBALL)
+installer: $(STAMPS)/installer
+
+$(STAMPS):
+	mkdir -p $@
+
+$(STAMPS)/firmware: $(FIRMWARE_SRC) | $(STAMPS)
+	cd packages/arete-firmware && REPODEST=$(REPODEST) abuild -r
+	touch $@
+
+# arete-firmware is in the kernel's makedepends (the sync script
+# rewrites upstream's linux-firmware-any), so build it first.
+$(STAMPS)/kernel: $(STAMPS)/firmware $(KERNEL_SRC) | $(STAMPS)
 	cd packages/linux-arete-lts && REPODEST=$(REPODEST) \
 		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild -r
+	touch $@
 
 # arete-fwcheck is excluded until it's ready — build it manually
 # with: cd packages/arete-fwcheck && REPODEST=$(REPODEST) abuild -r
-packages:
+$(STAMPS)/areted: $(ARETED_SRC) | $(STAMPS)
 	cd packages/areted && REPODEST=$(REPODEST) abuild -r
+	touch $@
 
-# Phony target: always rebuilds the rootfs.
-rootfs:
+$(ROOTFS_TARBALL): $(STAMPS)/kernel $(STAMPS)/firmware $(STAMPS)/areted \
+		$(ROOTFS_SRC)
 	cd rootfs && $(DOAS) ./build-rootfs.sh
 
-# File rule: only builds the rootfs if the tarball doesn't exist.
-# Run `make rootfs` to force a rebuild after changing its inputs.
-$(ROOTFS_TARBALL):
-	cd rootfs && $(DOAS) ./build-rootfs.sh
-
-installer: $(ROOTFS_TARBALL)
+# The .bin name is date-stamped, so the target is a stamp, not the
+# file. If you delete a .bin without touching anything else, remove
+# .build/installer too so make rebuilds it.
+$(STAMPS)/installer: $(ROOTFS_TARBALL) $(ONIE_SRC) | $(STAMPS)
 	cd onie && ./build-installer.sh ../$(ROOTFS_TARBALL)
+	touch $@
 
 clean:
 	rm -f $(ROOTFS_TARBALL) onie/onie-installer-arete-x86_64-*.bin
+	rm -rf $(STAMPS)
 
 # Sync the kernel APKBUILD + patches from upstream aports (branch
 # from the ALPINE_VERSION file) and refresh checksums, which

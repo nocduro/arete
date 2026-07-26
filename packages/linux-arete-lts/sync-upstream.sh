@@ -84,9 +84,10 @@ done
 #
 # Replace the firmware dependency: upstream uses linux-firmware-any,
 # which apk resolves to the full linux-firmware metapackage (~300MB
-# of wifi/bluetooth/GPU firmware). We only need Mellanox firmware
-# for our switch hardware.
-sed -i 's/linux-firmware-any/linux-firmware-mellanox/' APKBUILD.upstream
+# of wifi/bluetooth/GPU firmware). arete-firmware ships only the
+# blobs the mlxsw driver declares (see packages/arete-firmware);
+# rootfs/setup.sh verifies the two stay in sync at image build.
+sed -i 's/linux-firmware-any/arete-firmware/' APKBUILD.upstream
 
 # Install the patched APKBUILD
 mv APKBUILD.upstream APKBUILD

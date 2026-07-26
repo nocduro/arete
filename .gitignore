@@ -4,6 +4,8 @@ CLAUDE.md
 *.bin
 kb
 __pycache__
+# make build stamps
+.build/
 # transient alpine-make-rootfs working directory (left behind only
 # if a rootfs build crashes)
 rootfs/arete-rootfs/
