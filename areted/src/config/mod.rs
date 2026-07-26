@@ -142,6 +142,19 @@ impl ConfigStore {
         self.running.system.manage_dataplane
     }
 
+    /// The running config is not on disk (a save failed) and will be
+    /// lost on reboot. Surfaced so the UI can say so instead of leaving
+    /// the one dismissed error toast as the only evidence.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// The kernel may not match `running` (a rollback failed partway).
+    /// The next managed commit or reapply converges and clears it.
+    pub fn needs_reapply(&self) -> bool {
+        self.needs_reapply
+    }
+
     /// Force a full re-apply of the running dataplane config, ignoring
     /// diffs. Used at boot and by the manual reconcile action, where the
     /// kernel — not the previous config — is what may have drifted.

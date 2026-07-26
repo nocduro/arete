@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
     config::{
-        Config,
+        CommitError, Config,
         dataplane::{Controller, DataplaneError, PortConfig, PortSpeed},
     },
     page::{Fragment, Page},
@@ -159,6 +159,14 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
 
     let content = html! {
         h2 { "Interfaces" }
+        // Failure states an operator must not have to grep logs for:
+        // both mean "what you see running is not what survives".
+        @if sw.store.needs_reapply() {
+            mark { "A rollback failed: the switch may not match the running config. Editing any port (or Reconcile all on the debug page) re-applies it." }
+        }
+        @if sw.store.unsaved() {
+            mark { "The running config is not saved to disk and will be lost on reboot. Re-submit your last edit to retry the save." }
+        }
         p { "Loaded " (ports.len()) " ports in " (format!("{:?}", timing)) }
 
         table {
@@ -469,8 +477,26 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     port.native_vlan = validated.native_vlan;
 
     if let Err(e) = sw.store.commit(new_config, &mut sw.manager) {
-        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-        res.render(format!("commit: {e}"));
+        // Four very different outcomes hide behind one error type; the
+        // operator needs to know which happened, not just that one did.
+        let (status, msg) = match &e {
+            // Rejected up front: nothing was applied or written.
+            CommitError::System { .. } | CommitError::Dataplane { .. } => {
+                (StatusCode::BAD_REQUEST, format!("invalid: {e}"))
+            }
+            CommitError::NotManaged => (StatusCode::FORBIDDEN, e.to_string()),
+            // Applied and live, only the save failed — the opposite of
+            // "nothing happened", which is what a bare 500 reads as.
+            CommitError::Persist { .. } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"),
+            ),
+            CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
+                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+            }
+        };
+        res.status_code(status);
+        res.render(msg);
         return;
     }
 
