@@ -374,12 +374,17 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
     Ok(results)
 }
 
-pub fn reconcile_all(
-    manager: &mut SwitchManager,
+/// Plan every port change without touching the kernel: sort, validate
+/// speeds against hardware, resolve controllers, and diff each port.
+/// Pure so the whole decision layer tests without a netlink socket.
+///
+/// Fail fast: a config that references missing ports or controllers
+/// returns the errors and no plans, so nothing is half-applied.
+fn plan_all(
     bridge_name: &str,
     desired_ports: &mut [PortConfig],
     actual_ports: &mut [KernelPortState],
-) -> Result<(), Vec<PortsError>> {
+) -> Result<Vec<PortPlan>, Vec<PortsError>> {
     desired_ports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     actual_ports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
@@ -446,17 +451,27 @@ pub fn reconcile_all(
             continue;
         }
 
-        tracing::info!(%plan);
         plans.push(plan);
     }
 
-    // Fail fast: a config that references missing ports or controllers
-    // aborts before any kernel mutation rather than half-applying.
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    if errors.is_empty() { Ok(plans) } else { Err(errors) }
+}
 
+pub fn reconcile_all(
+    manager: &mut SwitchManager,
+    bridge_name: &str,
+    desired_ports: &mut [PortConfig],
+    actual_ports: &mut [KernelPortState],
+) -> Result<(), Vec<PortsError>> {
+    let plans = plan_all(bridge_name, desired_ports, actual_ports)?;
+
+    // Apply keeps going after a per-port failure: the ports are
+    // independent, and converging the rest beats stopping at the first
+    // EINVAL. Everything that can be rejected up front already was, in
+    // plan_all.
+    let mut errors: Vec<PortsError> = Vec::new();
     for plan in &plans {
+        tracing::info!(%plan);
         if let Err(e) = apply_plan(manager, plan) {
             tracing::warn!(port = %plan.port_name, err = %e, "reconciliation failed");
             errors.push(e);
@@ -586,6 +601,15 @@ mod tests {
             native_vlan: Some(1),
             controller: Some(ControllerId::Bridge(100)),
         }
+    }
+
+    /// The bridge as it appears in the kernel dump: index 100, matching
+    /// the ControllerId::Bridge(100) the port fixtures are enslaved to.
+    fn kernel_bridge(name: &str) -> KernelPortState {
+        let mut bridge = kernel_port(name);
+        bridge.index = 100;
+        bridge.controller = None;
+        bridge
     }
 
     fn op_labels(plan: &PortPlan) -> Vec<&'static str> {
@@ -1087,5 +1111,58 @@ mod tests {
 
         let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
         assert_before(&plan, "set_speed", "set_admin");
+    }
+
+    /// A kernel swp* port with no config entry is driven to the default
+    /// PortConfig on the configured bridge — the out-of-the-box policy.
+    #[test]
+    fn plan_all_adopts_unconfigured_swp_ports() {
+        let mut actual = vec![kernel_bridge("bridge"), kernel_port("swp1")];
+        actual[1].admin_up = false; // differs from the default (up)
+
+        let plans = plan_all("bridge", &mut [], &mut actual).unwrap();
+
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].port_name, "swp1");
+        assert_eq!(op_labels(&plans[0]), vec!["set_admin"]);
+    }
+
+    /// Interfaces that aren't switch ports (eth0, lo, the bridge itself)
+    /// are never adopted, no matter how far from defaults they sit.
+    #[test]
+    fn plan_all_ignores_non_switch_interfaces() {
+        let mut actual = vec![kernel_bridge("bridge"), kernel_port("eth0")];
+        actual[1].admin_up = false;
+
+        let plans = plan_all("bridge", &mut [], &mut actual).unwrap();
+        assert!(plans.is_empty(), "got {plans:?}");
+    }
+
+    /// The bridge must exist in the kernel before ports can be planned
+    /// onto it; apply_all creates it first, so a missing bridge here is
+    /// a real failure, not a config choice.
+    #[test]
+    fn plan_all_requires_the_bridge() {
+        let errors = plan_all("bridge", &mut [], &mut [kernel_port("swp1")]).unwrap_err();
+        assert!(
+            matches!(&errors[..], [PortsError::InterfaceNotFound { name }] if name == "bridge"),
+            "got {errors:?}"
+        );
+    }
+
+    /// A configured port the kernel doesn't have fails the whole plan —
+    /// including suppressing valid plans for other ports, so nothing is
+    /// half-applied.
+    #[test]
+    fn plan_all_fails_on_a_configured_port_missing_from_the_kernel() {
+        let mut desired = vec![port_config("swp9")];
+        let mut actual = vec![kernel_bridge("bridge"), kernel_port("swp1")];
+        actual[1].admin_up = false; // swp1 would otherwise get a plan
+
+        let errors = plan_all("bridge", &mut desired, &mut actual).unwrap_err();
+        assert!(
+            matches!(&errors[..], [PortsError::InterfaceNotFound { name }] if name == "swp9"),
+            "got {errors:?}"
+        );
     }
 }
