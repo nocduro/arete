@@ -1,3 +1,6 @@
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
 use argon2::password_hash::SaltString;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::{Argon2, PasswordHasher};
@@ -9,11 +12,24 @@ struct User {
     password_hash: String,
 }
 
-#[derive(Serialize, Deserialize)]
+/// Only the users list is modelled; everything else in the file is
+/// carried through verbatim so this tool can't drop config it doesn't
+/// know about. The flatten is at both levels: the root keeps the
+/// dataplane section, the system section keeps its own settings.
+#[derive(Serialize, Deserialize, Default)]
 struct Config {
+    #[serde(default)]
+    system: System,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct System {
+    #[serde(default)]
     users: Vec<User>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 fn main() {
@@ -32,20 +48,29 @@ fn main() {
         .expect("Failed to hash password")
         .to_string();
 
+    // Default only when the file is absent. A parse error must be fatal:
+    // falling back to defaults here and writing would replace the whole
+    // switch config — dataplane included — with a users-only file.
     let path = "config.json";
-    let mut config: Config = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|data| serde_json::from_str(&data).ok())
-        .unwrap_or(Config {
-            rest: serde_json::Map::new(),
-            users: vec![],
-        });
+    let mut config: Config = match std::fs::read_to_string(path) {
+        Ok(data) => serde_json::from_str(&data).unwrap_or_else(|e| {
+            eprintln!("{path} is not valid JSON: {e}");
+            eprintln!("Refusing to overwrite it; fix the file and retry.");
+            std::process::exit(1);
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => {
+            eprintln!("Failed to read {path}: {e}");
+            std::process::exit(1);
+        }
+    };
 
-    if let Some(user) = config.users.iter_mut().find(|u| u.username == *username) {
+    let users = &mut config.system.users;
+    if let Some(user) = users.iter_mut().find(|u| u.username == *username) {
         user.password_hash = hash;
         eprintln!("Updated password for user '{username}'");
     } else {
-        config.users.push(User {
+        users.push(User {
             username: username.clone(),
             password_hash: hash,
         });
@@ -53,6 +78,19 @@ fn main() {
     }
 
     let json = serde_json::to_string_pretty(&config).unwrap();
-    std::fs::write(path, &json).expect("Failed to write config.json");
+    // 0600 explicitly: this file holds password hashes. `mode()` only
+    // applies when creating, so an existing file is chmodded too rather
+    // than left at whatever it happened to be.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .expect("Failed to open config.json");
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .expect("Failed to secure config.json");
+    file.write_all(json.as_bytes())
+        .expect("Failed to write config.json");
     println!("{json}");
 }

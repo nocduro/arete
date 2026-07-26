@@ -2,7 +2,7 @@ use maud::html;
 use netlink_arena::{BVec, Bump, protocol::rtnetlink::route::RT_TABLE_MAIN};
 use salvo::{Depot, Response, handler};
 
-use crate::{config::daemon::SharedSwitch, page::Page};
+use crate::{page::Page, state::SharedSwitch};
 
 #[handler]
 pub async fn html(depot: &mut Depot, res: &mut Response) {

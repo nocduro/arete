@@ -1,7 +1,12 @@
 use maud::html;
 use salvo::{Depot, Request, Response, handler, http::StatusCode, writing::Redirect};
 
-use crate::{auth, config::daemon::SharedState, page::Page, pages::safe_redirect};
+use crate::{
+    auth,
+    page::Page,
+    pages::safe_redirect,
+    state::{ConfigReader, SessionKey},
+};
 
 fn login_page_content(error: Option<&str>, next: Option<&str>) -> Page {
     let head_extra = html! {
@@ -45,10 +50,9 @@ fn login_page_content(error: Option<&str>, next: Option<&str>) -> Page {
 
 #[handler]
 pub async fn login_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let state = depot.obtain::<SharedState>().unwrap();
-    let state = state.load();
+    let key = depot.obtain::<SessionKey>().unwrap();
 
-    if auth::has_valid_session(req, &state) {
+    if auth::has_valid_session(req, key) {
         let next: Option<String> = req.query("next");
         res.render(Redirect::other(safe_redirect(next.as_deref())));
         return;
@@ -60,17 +64,18 @@ pub async fn login_page(req: &mut Request, depot: &mut Depot, res: &mut Response
 
 #[handler]
 pub async fn login_submit(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let state = depot.obtain::<SharedState>().unwrap();
-    let state = state.load();
+    let state = depot.obtain::<ConfigReader>().unwrap();
+    let key = depot.obtain::<SessionKey>().unwrap();
+    let config = state.load();
 
     let username: String = req.form("username").await.unwrap_or_default();
     let password: String = req.form("password").await.unwrap_or_default();
     let next: Option<String> = req.form("next").await;
 
-    if let Some(user) = state.find_user(&username)
+    if let Some(user) = config.system.find_user(&username)
         && auth::verify_password(&password, &user.password_hash)
     {
-        auth::set_session_cookie(res, &user.username, &state);
+        auth::set_session_cookie(res, &user.username, key);
         res.render(Redirect::other(safe_redirect(next.as_deref())));
         return;
     }
@@ -88,12 +93,13 @@ pub async fn login_debug(req: &mut Request, depot: &mut Depot, res: &mut Respons
         return;
     }
 
-    let state = depot.obtain::<SharedState>().unwrap();
-    let state = state.load();
+    let state = depot.obtain::<ConfigReader>().unwrap();
+    let key = depot.obtain::<SessionKey>().unwrap();
+    let config = state.load();
     let next: Option<String> = req.form("next").await;
 
-    if let Some(user) = state.config.users.first() {
-        auth::set_session_cookie(res, &user.username, &state);
+    if let Some(user) = config.system.users.first() {
+        auth::set_session_cookie(res, &user.username, key);
         res.render(Redirect::other(safe_redirect(next.as_deref())));
     } else {
         res.render(login_page_content(Some("No users configured"), None));

@@ -10,7 +10,7 @@ use salvo::http::cookie;
 use salvo::prelude::*;
 use sha2::Sha256;
 
-use crate::config::daemon::{AppState, SharedState};
+use crate::state::SessionKey;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -37,6 +37,7 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 
 // --- HMAC key ---
 
+#[derive(Clone)]
 pub struct HmacKey(pub [u8; 32]);
 
 impl HmacKey {
@@ -96,12 +97,11 @@ impl AuthGuard {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        let state = depot.obtain::<SharedState>().unwrap();
-        let state = state.load();
+        let key = depot.obtain::<SessionKey>().unwrap();
 
         let username = req
             .cookie(SESSION_COOKIE)
-            .and_then(|c| verify_signed_cookie(c.value(), &state.hmac_key.0));
+            .and_then(|c| verify_signed_cookie(c.value(), &key.0));
 
         if let Some(username) = username {
             depot.insert("current_user", username);
@@ -128,14 +128,14 @@ impl AuthGuard {
 
 // --- Session helpers ---
 
-pub fn has_valid_session(req: &Request, state: &AppState) -> bool {
+pub fn has_valid_session(req: &Request, key: &HmacKey) -> bool {
     req.cookie(SESSION_COOKIE)
-        .and_then(|c| verify_signed_cookie(c.value(), &state.hmac_key.0))
+        .and_then(|c| verify_signed_cookie(c.value(), &key.0))
         .is_some()
 }
 
-pub fn set_session_cookie(res: &mut Response, username: &str, state: &AppState) {
-    let cookie_value = create_signed_cookie(username, &state.hmac_key.0);
+pub fn set_session_cookie(res: &mut Response, username: &str, key: &HmacKey) {
+    let cookie_value = create_signed_cookie(username, &key.0);
     let cookie = cookie::Cookie::build((SESSION_COOKIE, cookie_value))
         .path("/")
         .http_only(true)

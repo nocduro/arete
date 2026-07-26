@@ -25,7 +25,7 @@ fn validate_vid(vid: u16) -> Result<(), String> {
 ///
 /// Displays (and serializes) in the compact range form (`1-5,7,100-200`).
 /// Deserializes from either that form or a plain JSON array of IDs — the
-/// array form is what dataplane.json files stored before this type existed.
+/// array form is what the dataplane config stored before this type existed.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct VlanList(Vec<u16>);
 
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn deserialize_from_number_array() {
-        // The legacy dataplane.json format: a plain array of IDs.
+        // The legacy dataplane format: a plain array of IDs.
         let list: VlanList = serde_json::from_str("[1, 2, 3, 4, 5, 100]").unwrap();
         assert_eq!(vids(&list), &[1, 2, 3, 4, 5, 100]);
     }

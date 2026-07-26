@@ -3,7 +3,7 @@ use itertools::Itertools;
 use netlink_arena::{
     Bump, SwitchManager,
     error::TransportError,
-    protocol::rtnetlink::link::{LinkInfo, SetBridge, SetLink},
+    protocol::rtnetlink::link::{LinkInfo, SetBridge},
     types::LinkData,
 };
 use snafu::prelude::*;
@@ -30,13 +30,6 @@ pub enum BridgeError {
     Modify {
         source: TransportError,
         name: String,
-    },
-
-    #[snafu(display("Failed to add port {port} to bridge {bridge}"))]
-    AddPort {
-        source: TransportError,
-        port: String,
-        bridge: String,
     },
 
     #[snafu(display("Interface `{name}` not found"))]
@@ -191,39 +184,6 @@ pub fn delete(manager: &mut SwitchManager, name: &str) -> Result<(), BridgeError
     manager.delete_link(bridge.index).context(DeleteSnafu {
         name: name.to_string(),
     })
-}
-
-/// Add a port to a bridge based on their names
-pub fn add_port_name(
-    manager: &mut SwitchManager,
-    bridge_name: &str,
-    port_name: &str,
-) -> Result<(), BridgeError> {
-    info!("Adding {port_name} to {bridge_name}");
-
-    let arena = Bump::new();
-    let bridge = manager
-        .get_link_by_name(&arena, bridge_name)
-        .context(ReadSnafu)?
-        .ok_or_else(|| BridgeError::InterfaceNotFound {
-            name: bridge_name.to_string(),
-        })?;
-    let port = manager
-        .get_link_by_name(&arena, port_name)
-        .context(ReadSnafu)?
-        .ok_or_else(|| BridgeError::InterfaceNotFound {
-            name: port_name.to_string(),
-        })?;
-
-    add_port_idx(manager, bridge.index, port.index).context(AddPortSnafu {
-        bridge: bridge_name.to_string(),
-        port: port_name.to_string(),
-    })
-}
-
-/// Add a port to a bridge based on their indexes
-fn add_port_idx(manager: &mut SwitchManager, bridge: u32, port: u32) -> Result<(), TransportError> {
-    manager.set_link(SetLink::new(port).controller(bridge))
 }
 
 #[cfg(test)]

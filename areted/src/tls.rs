@@ -5,7 +5,7 @@ use rcgen::{CertificateParams, DnType, KeyPair};
 use salvo::conn::rustls::{Keycert, RustlsConfig};
 use snafu::prelude::*;
 
-use crate::config::daemon::DaemonConfig;
+use crate::config::system::SystemConfig;
 
 struct CertPaths {
     dir: PathBuf,
@@ -81,7 +81,7 @@ fn build_config(
 }
 
 /// Build the SANs list from config: domain + localhost + any extra SANs.
-fn build_sans(cfg: &DaemonConfig) -> Vec<String> {
+fn build_sans(cfg: &SystemConfig) -> Vec<String> {
     let mut sans = Vec::new();
     sans.push(cfg.domain.clone());
     sans.push("localhost".to_string());
@@ -97,7 +97,7 @@ fn build_sans(cfg: &DaemonConfig) -> Vec<String> {
 ///
 /// Reuses the existing cert on disk if present. Generates a new one covering
 /// the configured domain, localhost, and any extra SANs from config.
-pub fn init_tls(cfg: &DaemonConfig) -> Result<RustlsConfig, TlsError> {
+pub fn init_tls(cfg: &SystemConfig) -> Result<RustlsConfig, TlsError> {
     let paths = CertPaths::new(&cfg.certs_dir);
 
     // Try to reuse existing cert

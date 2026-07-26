@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use auth::AuthGuard;
-use config::daemon::{AppState, DaemonConfig, InjectState, SharedSwitch, Switch};
-use config::dataplane::Dataplane;
+use config::{Config, ConfigStore};
 use rust_embed::RustEmbed;
 use salvo::http::{HeaderValue, header};
 use salvo::prelude::*;
@@ -17,11 +15,18 @@ mod hwmon;
 mod mdns;
 mod page;
 mod pages;
+mod state;
 mod stats;
 mod tcp;
 mod tls;
 mod util;
 mod vlan;
+
+use state::{InjectState, SharedSwitch, Switch};
+
+/// The daemon runs with /etc/areted as its working directory; both the
+/// system and dataplane sections live in this one file.
+const CONFIG_PATH: &str = "config.json";
 
 #[derive(RustEmbed)]
 #[folder = "static"]
@@ -67,21 +72,41 @@ async fn main() {
     ));
     tracing_subscriber::fmt().with_timer(timer).init();
 
-    let cfg = DaemonConfig::load("config.json").expect("Failed to load config.json");
-    let domain = cfg.domain.clone();
-    let listen = cfg.listen.clone();
-    let https_port = cfg.https_port;
-    let http_port = cfg.http_port;
-    let mdns_enabled = cfg.mdns;
-    let mdns_iface = cfg.mdns_iface.clone();
+    // Resolved against the cwd once, at startup. The operator reading a
+    // failure here is on a serial console, and "config.json not found"
+    // doesn't say where to look; it also keeps every later path
+    // operation — notably the post-rename directory fsync in save() —
+    // independent of the process working directory.
+    let config_path = std::env::current_dir()
+        .map(|d| d.join(CONFIG_PATH))
+        .unwrap_or_else(|_| CONFIG_PATH.into());
+    let config = Config::load(&config_path)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("no config file at {}", config_path.display()));
+    let sys = &config.system;
+    let domain = sys.domain.clone();
+    let listen = sys.listen.clone();
+    let https_port = sys.https_port;
+    let http_port = sys.http_port;
+    let mdns_enabled = sys.mdns;
+    let mdns_iface = sys.mdns_iface.clone();
+    let manage_dataplane = sys.manage_dataplane;
+    let manage_sensors = sys.manage_sensors;
 
-    let tls_config = tls::init_tls(&cfg).expect("Failed to initialize TLS");
+    let tls_config = tls::init_tls(sys).expect("Failed to initialize TLS");
 
-    let mut dataplane = Dataplane::load(&cfg.dataplane_path, cfg.manage_dataplane)
-        .expect("Failed to load dataplane config");
+    // The store owns the write half of the snapshot and publishes on
+    // every commit, so what handlers read can never drift from what the
+    // box is driven to. The session key lives outside the snapshot: it
+    // never changes after startup, so republishing config can't
+    // accidentally rotate it.
+    let (publisher, state) = state::config_channel(config.clone());
+    let session_key = Arc::new(auth::HmacKey::generate());
+    let mut store = ConfigStore::new(config, &config_path, publisher);
+
     let mut manager = netlink_arena::SwitchManager::new().expect("netlink init");
-    if cfg.manage_dataplane {
-        if let Err(e) = dataplane.apply(&mut manager) {
+    if manage_dataplane {
+        if let Err(e) = store.reapply(&mut manager) {
             tracing::error!("startup dataplane apply failed: {e}");
         }
     } else {
@@ -89,15 +114,14 @@ async fn main() {
     }
 
     let model = config::device_map::SwitchModel::detect();
-    if cfg.manage_sensors {
+    if manage_sensors {
         hwmon::ensure_platform_sensors(model);
     } else {
         tracing::info!("manage_sensors disabled; not instantiating platform i2c sensors");
     }
-    let state = Arc::new(ArcSwap::from_pointee(AppState::new(cfg)));
     let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(Switch {
         manager,
-        dataplane,
+        store,
         model,
     }));
 
@@ -126,6 +150,7 @@ async fn main() {
 
     let inject = InjectState {
         state,
+        session_key,
         switch,
         sample,
     };
@@ -162,9 +187,6 @@ async fn main() {
         .push(Router::with_path("stats").get(pages::stats::stats))
         .push(Router::with_path("stats/stream").get(pages::stats::stream))
         .push(Router::with_path("bridge").get(pages::bridge::html))
-        .push(Router::with_path("bridge/reconcile").post(pages::bridge::reconcile))
-        .push(Router::with_path("bridge/delete").post(pages::bridge::delete))
-        .push(Router::with_path("bridge/add_port").post(pages::bridge::add_port))
         .push(Router::with_path("debug").get(pages::debug::html))
         .push(Router::with_path("debug/reconcile_all").post(pages::debug::reconcile_all))
         .push(Router::with_path("logout").get(pages::login::logout));

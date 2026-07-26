@@ -1,7 +1,7 @@
 use maud::html;
 use salvo::prelude::*;
 
-use crate::{config::daemon::SharedSwitch, page::Page};
+use crate::{page::Page, state::SharedSwitch};
 
 #[handler]
 pub async fn html(res: &mut Response) {
@@ -48,7 +48,7 @@ pub async fn reconcile_all(depot: &mut Depot, res: &mut Response) {
     let mut guard = switch.lock().await;
     let sw = &mut *guard;
 
-    match sw.dataplane.apply(&mut sw.manager) {
+    match sw.store.reapply(&mut sw.manager) {
         Ok(_) => tracing::info!("applied desired config"),
         Err(e) => {
             tracing::error!("Applying config: {e}")

@@ -17,7 +17,6 @@ use salvo::prelude::*;
 
 use crate::{
     config::{
-        daemon::SharedSwitch,
         dataplane::PortSpeed,
         platforms_gen::{
             CageOrder, CageType, MgmtFace, PanelLayout, PanelWidth, PlatformDef, RearItem,
@@ -25,6 +24,7 @@ use crate::{
     },
     hwmon::{PSU_UNKNOWN, PlatformStatus, PsuInfo, PsuStatus},
     page::Fragment,
+    state::SharedSwitch,
 };
 
 // --- Panel geometry ---
@@ -680,7 +680,7 @@ pub(crate) fn readout_markup(platform: &PlatformStatus) -> Markup {
     }
 }
 
-fn render_panel(sw: &mut crate::config::daemon::Switch) -> Result<Markup, String> {
+fn render_panel(sw: &mut crate::state::Switch) -> Result<Markup, String> {
     // Sensor reads are firmware/i2c transactions (~6ms even parallelized
     // internally), so overlap them with the netlink dump: sensors on a
     // scoped thread, interfaces on this one, join before rendering.
@@ -707,7 +707,7 @@ fn render_panel(sw: &mut crate::config::daemon::Switch) -> Result<Markup, String
 /// The embeddable visualization block: polled panel, legend, caption.
 /// A render error surfaces inline so the host page still works. Pages
 /// embedding this must put [`head_script`] in their `head_extra`.
-pub fn content(sw: &mut crate::config::daemon::Switch) -> Markup {
+pub fn content(sw: &mut crate::state::Switch) -> Markup {
     let rendered = render_panel(sw);
     let caption = if sw.model.def().is_some() {
         "Port side above, FRU side below. Hover anything for details. Split ports share their parent cage. Updates every 2 s."

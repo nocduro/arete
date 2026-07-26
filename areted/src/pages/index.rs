@@ -1,7 +1,7 @@
 use maud::html;
 use salvo::{Depot, Response, handler};
 
-use crate::{config::daemon::SharedSwitch, page::Page, pages::system_visualization};
+use crate::{page::Page, pages::system_visualization, state::SharedSwitch};
 
 #[handler]
 pub async fn index(depot: &mut Depot, res: &mut Response) {

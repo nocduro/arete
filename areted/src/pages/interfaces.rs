@@ -5,10 +5,11 @@ use serde::Deserialize;
 
 use crate::{
     config::{
-        daemon::SharedSwitch,
-        dataplane::{Controller, PortConfig, PortSpeed},
+        Config,
+        dataplane::{Controller, DataplaneError, PortConfig, PortSpeed},
     },
     page::{Fragment, Page},
+    state::SharedSwitch,
     util::nat_cmp,
     vlan::{VLAN_MAX, VLAN_MIN, VlanList},
 };
@@ -176,7 +177,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
             }
             tbody {
                 @for port in ports.iter() {
-                    (port_row(port, sw.dataplane.config.ports.iter().find(|c| c.name == port.name)))
+                    (port_row(port, sw.store.running().dataplane.ports.iter().find(|c| c.name == port.name)))
                 }
             }
         }
@@ -376,7 +377,7 @@ pub async fn reconcile(depot: &mut Depot, res: &mut Response) {
     let mut guard = switch.lock().await;
     let sw = &mut *guard;
 
-    if let Err(e) = sw.dataplane.apply(&mut sw.manager) {
+    if let Err(e) = sw.store.reapply(&mut sw.manager) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("{e}"));
         return;
@@ -390,9 +391,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     let mut guard = switch.lock().await;
     let sw = &mut *guard;
 
-    if !sw.dataplane.managed() {
+    if !sw.store.managed() {
         res.status_code(StatusCode::FORBIDDEN);
-        res.render("dataplane management is disabled (manage_dataplane in config.json)");
+        res.render(DataplaneError::ManagementDisabled.to_string());
         return;
     }
 
@@ -444,17 +445,21 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
 
     // Edit the desired config, not the kernel — commit below applies it
     // and persists on success. A port name the kernel doesn't have fails
-    // validation inside commit before anything is applied.
-    let mut new_config = sw.dataplane.config.clone();
-    let port = match new_config.ports.iter_mut().find(|p| p.name == port_name) {
+    // validation inside commit before anything is applied. The candidate
+    // is the whole config; commit sees only the dataplane section changed
+    // and leaves the system section alone.
+    let mut new_config: Config = sw.store.running().clone();
+    let dp = &mut new_config.dataplane;
+    let port = match dp.ports.iter_mut().find(|p| p.name == port_name) {
         Some(port) => port,
         None => {
-            new_config.ports.push(PortConfig {
+            let bridge = dp.bridge.name.clone();
+            dp.ports.push(PortConfig {
                 name: port_name.clone(),
-                controller: Some(Controller::Bridge(new_config.bridge.name.clone())),
+                controller: Some(Controller::Bridge(bridge)),
                 ..PortConfig::default()
             });
-            new_config.ports.last_mut().unwrap()
+            dp.ports.last_mut().unwrap()
         }
     };
     port.admin_up = validated.enabled;
@@ -463,7 +468,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     port.allowed_vlans = validated.vlans;
     port.native_vlan = validated.native_vlan;
 
-    if let Err(e) = sw.dataplane.commit(new_config, &mut sw.manager) {
+    if let Err(e) = sw.store.commit(new_config, &mut sw.manager) {
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("commit: {e}"));
         return;
@@ -493,8 +498,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     res.headers_mut()
         .insert("HX-Trigger", "closeDialog".parse().unwrap());
     let cfg = sw
+        .store
+        .running()
         .dataplane
-        .config
         .ports
         .iter()
         .find(|c| c.name == port_name);
