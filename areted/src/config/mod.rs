@@ -133,8 +133,7 @@ impl ConfigStore {
     /// already at the new state by then, so a failed write still leaves
     /// `new` running — the caller just learns it won't survive a restart.
     pub fn commit(&mut self, new: Config, manager: &mut SwitchManager) -> Result<(), CommitError> {
-        let system_changed = new.system != self.running.system;
-        let dataplane_changed = new.dataplane != self.running.dataplane;
+        let (system_changed, dataplane_changed) = self.changes(&new);
         if !system_changed && !dataplane_changed {
             // "No change" against a running config that never reached
             // disk is exactly the operator retrying after a failed save;
@@ -182,6 +181,21 @@ impl ConfigStore {
             "committed config"
         );
         Ok(())
+    }
+
+    /// Which sections a commit has to act on: (system, dataplane).
+    ///
+    /// Mostly a plain diff, with one exception: enabling
+    /// `manage_dataplane` is a system-section edit with a dataplane
+    /// consequence — the kernel was never converged while management
+    /// was off, so the flip forces an apply even though the dataplane
+    /// section itself is unchanged. Disabling it forces nothing: the
+    /// whole point of turning it off is that the kernel isn't touched.
+    fn changes(&self, new: &Config) -> (bool, bool) {
+        let system = new.system != self.running.system;
+        let dataplane = new.dataplane != self.running.dataplane
+            || (new.system.manage_dataplane && !self.running.system.manage_dataplane);
+        (system, dataplane)
     }
 
     /// Republish the read snapshot. A plain store: the snapshot is just
@@ -433,6 +447,34 @@ mod tests {
         assert_eq!(on_disk.system.domain, "sw1");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Enabling management must count as a dataplane change even though
+    /// it lives in the system section: the kernel was never converged
+    /// while it was off, so the enabling commit has to run the apply.
+    /// Disabling it must not — turning management off is precisely the
+    /// promise not to touch the kernel.
+    #[test]
+    fn enabling_management_forces_a_dataplane_apply() {
+        let (mut store, _path, _) = store("enable-managed");
+
+        let mut enable = store.running().clone();
+        enable.system.manage_dataplane = true;
+        let (system, dataplane) = store.changes(&enable);
+        assert!(system);
+        assert!(dataplane, "the flip alone must schedule an apply");
+
+        // Flag already on and staying on: back to a plain diff.
+        store.running.system.manage_dataplane = true;
+        let (_, dataplane) = store.changes(&enable);
+        assert!(!dataplane);
+
+        // Turning it off applies nothing.
+        let mut disable = store.running().clone();
+        disable.system.manage_dataplane = false;
+        let (system, dataplane) = store.changes(&disable);
+        assert!(system);
+        assert!(!dataplane);
     }
 
     /// A commit republishes the read snapshot as-is: the snapshot is the
