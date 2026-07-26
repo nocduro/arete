@@ -22,16 +22,43 @@ use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 use tokio::time::Instant;
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct DataplaneConfig {
     #[serde(default)]
     pub bridge: BridgeConfig,
+    /// Delete kernel bridges this config doesn't name. On by default:
+    /// the switch runs exactly one bridge, and a leftover from an old
+    /// config would silently keep forwarding. Turning it off makes the
+    /// reconcile log-and-skip foreign bridges instead — for boxes that
+    /// host bridges areted doesn't own — at the cost that renaming the
+    /// configured bridge then leaves the old one behind.
+    ///
+    /// Lives in the dataplane section on purpose: flipping it diffs as
+    /// a dataplane change, so the commit that changes it also applies it.
+    #[serde(default = "default_true")]
+    pub delete_foreign_bridges: bool,
     #[serde(default)]
     pub ports: Vec<PortConfig>,
     #[serde(default)]
     pub addresses: Vec<AddressConfig>,
     #[serde(default)]
     pub routes: Vec<RouteConfig>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for DataplaneConfig {
+    fn default() -> Self {
+        Self {
+            bridge: BridgeConfig::default(),
+            delete_foreign_bridges: true,
+            ports: Vec::new(),
+            addresses: Vec::new(),
+            routes: Vec::new(),
+        }
+    }
 }
 
 impl DataplaneConfig {
@@ -103,7 +130,12 @@ impl DataplaneConfig {
         let start = Instant::now();
 
         let current_bridges = bridge::read_kernel(manager)?;
-        bridge::reconcile(manager, &self.bridge, &current_bridges)?;
+        bridge::reconcile(
+            manager,
+            &self.bridge,
+            &current_bridges,
+            self.delete_foreign_bridges,
+        )?;
 
         let mut desired_ports = self.ports.clone();
         let mut current_ports = ports::read_kernel(manager)?;
