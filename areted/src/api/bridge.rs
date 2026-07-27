@@ -73,10 +73,12 @@ impl std::fmt::Display for BridgeOp {
 /// The configured bridge is never deleted — attribute drift is fixed in
 /// place so a config apply doesn't flap the dataplane.
 ///
-/// `delete_foreign` decides what happens to bridges the config doesn't
-/// name: delete them (the single-bridge switch policy, and how a rename
-/// cleans up its old bridge) or leave them alone with a log line.
-pub fn plan(desired: &BridgeConfig, actual: &[BridgeConfig], delete_foreign: bool) -> Vec<BridgeOp> {
+/// Every other bridge is deleted, unconditionally. This box is a
+/// switch: it runs exactly one bridge, areted owns bridge lifecycle,
+/// and a leftover from an old config would silently keep forwarding.
+/// It's also how a rename cleans up its old bridge. Dev machines are
+/// protected by `manage_dataplane` defaulting off, not by this layer.
+pub fn plan(desired: &BridgeConfig, actual: &[BridgeConfig]) -> Vec<BridgeOp> {
     let mut ops = Vec::new();
     let mut found = false;
     for bridge in actual {
@@ -90,15 +92,10 @@ pub fn plan(desired: &BridgeConfig, actual: &[BridgeConfig], delete_foreign: boo
                     enabled: desired.vlan_filtering,
                 });
             }
-        } else if delete_foreign {
+        } else {
             ops.push(BridgeOp::Delete {
                 name: bridge.name.clone(),
             });
-        } else {
-            tracing::info!(
-                "leaving foreign bridge {} alone (delete_foreign_bridges is off)",
-                bridge.name
-            );
         }
     }
     if !found {
@@ -121,9 +118,8 @@ pub fn reconcile(
     manager: &mut SwitchManager,
     desired: &BridgeConfig,
     actual: &[BridgeConfig],
-    delete_foreign: bool,
 ) -> Result<(), BridgeError> {
-    let ops = plan(desired, actual, delete_foreign);
+    let ops = plan(desired, actual);
     if ops.is_empty() {
         return Ok(());
     }
@@ -210,14 +206,14 @@ mod tests {
     #[test]
     fn noop_when_bridge_matches() {
         let desired = bridge("bridge", true);
-        let ops = plan(&desired, &[bridge("bridge", true)], true);
+        let ops = plan(&desired, &[bridge("bridge", true)]);
         assert!(ops.is_empty());
     }
 
     #[test]
     fn create_when_no_bridges() {
         let desired = bridge("bridge", true);
-        let ops = plan(&desired, &[], true);
+        let ops = plan(&desired, &[]);
         assert_eq!(
             ops,
             vec![BridgeOp::Create {
@@ -229,7 +225,7 @@ mod tests {
     #[test]
     fn vlan_filtering_drift_is_fixed_in_place() {
         let desired = bridge("bridge", true);
-        let ops = plan(&desired, &[bridge("bridge", false)], true);
+        let ops = plan(&desired, &[bridge("bridge", false)]);
         assert_eq!(
             ops,
             vec![BridgeOp::SetVlanFiltering {
@@ -242,11 +238,7 @@ mod tests {
     #[test]
     fn stray_bridge_is_deleted_matching_kept() {
         let desired = bridge("bridge", true);
-        let ops = plan(
-            &desired,
-            &[bridge("br-old", true), bridge("bridge", true)],
-            true,
-        );
+        let ops = plan(&desired, &[bridge("br-old", true), bridge("bridge", true)]);
         assert_eq!(
             ops,
             vec![BridgeOp::Delete {
@@ -258,7 +250,7 @@ mod tests {
     #[test]
     fn rename_deletes_stray_and_creates() {
         let desired = bridge("bridge", true);
-        let ops = plan(&desired, &[bridge("br-old", true)], true);
+        let ops = plan(&desired, &[bridge("br-old", true)]);
         assert_eq!(
             ops,
             vec![
@@ -272,31 +264,5 @@ mod tests {
         );
     }
 
-    /// With the sweep off, a bridge areted doesn't own must survive an
-    /// apply untouched — no delete, and no other op invented for it.
-    #[test]
-    fn foreign_bridge_kept_when_sweep_disabled() {
-        let desired = bridge("bridge", true);
-        let ops = plan(
-            &desired,
-            &[bridge("docker0", false), bridge("bridge", true)],
-            false,
-        );
-        assert!(ops.is_empty(), "got {ops:?}");
-    }
 
-    /// The documented cost of turning the sweep off: renaming the
-    /// configured bridge leaves the old one behind rather than deleting
-    /// it, because nothing distinguishes it from a foreign bridge.
-    #[test]
-    fn rename_with_sweep_disabled_leaves_old_bridge() {
-        let desired = bridge("bridge", true);
-        let ops = plan(&desired, &[bridge("br-old", true)], false);
-        assert_eq!(
-            ops,
-            vec![BridgeOp::Create {
-                config: desired.clone(),
-            }]
-        );
-    }
 }
