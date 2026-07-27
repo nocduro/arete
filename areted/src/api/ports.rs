@@ -1154,6 +1154,31 @@ mod tests {
         );
     }
 
+    /// The merge-join only works over sorted inputs and plan_all owns
+    /// the sort — so the order the caller happens to hold ports in must
+    /// not change what gets planned.
+    #[test]
+    fn plan_all_sorts_unsorted_inputs() {
+        let mut desired = vec![port_config("swp2"), port_config("swp1")];
+        for d in &mut desired {
+            d.admin_up = false; // differs from the kernel (up)
+            d.controller = Some(Controller::Bridge("bridge".into()));
+        }
+        let mut actual = vec![
+            kernel_port("swp2"),
+            kernel_bridge("bridge"),
+            kernel_port("swp1"),
+        ];
+
+        let plans = plan_all("bridge", &mut desired, &mut actual).unwrap();
+
+        let names: Vec<_> = plans.iter().map(|p| p.port_name.as_str()).collect();
+        assert_eq!(names, ["swp1", "swp2"]);
+        for plan in &plans {
+            assert_eq!(op_labels(plan), vec!["set_admin"]);
+        }
+    }
+
     /// A configured port the kernel doesn't have is transient state, not
     /// a config error: it's skipped with a warning and the rest of the
     /// dataplane still converges. One stale entry (a config copied from

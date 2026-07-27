@@ -102,4 +102,47 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
     }
+
+    /// The module's core guarantee, exercised on the failure path: a
+    /// write that can't complete leaves the previous contents intact
+    /// and no temp file behind. (Assumes the tests don't run as root,
+    /// which ignores permission bits.)
+    #[test]
+    fn failed_write_leaves_the_previous_contents_intact() {
+        let dir = std::env::temp_dir().join(format!("areted-persist-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data");
+        atomic_write_private(&path, b"old").unwrap();
+
+        // Read-only directory: creating the temp file fails.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = atomic_write_private(&path, b"new");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        result.unwrap_err();
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert!(!path.with_extension("tmp").exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A failure after the temp file was written (here: the rename,
+    /// because the target is a directory) must clean the temp file up
+    /// rather than leave it for someone to find during an incident.
+    #[test]
+    fn failed_rename_cleans_up_the_temp_file() {
+        let dir = std::env::temp_dir().join(format!("areted-persist-isdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("target");
+        std::fs::create_dir(&path).unwrap(); // rename file -> dir fails
+
+        atomic_write_private(&path, b"x").unwrap_err();
+
+        assert!(!path.with_extension("tmp").exists());
+        assert!(path.is_dir(), "the existing target must be untouched");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

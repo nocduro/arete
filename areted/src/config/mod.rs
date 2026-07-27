@@ -390,6 +390,34 @@ mod tests {
         assert_eq!(config.dataplane, DataplaneConfig::default());
     }
 
+    /// The invariant load's doc calls load-bearing: a file that exists
+    /// but doesn't parse must be an error, never a fallback to defaults
+    /// — defaults would wipe the switch's real config on the next apply.
+    #[test]
+    fn malformed_config_file_is_an_error_not_defaults() {
+        let path = temp_path("malformed");
+        std::fs::write(&path, "{ not json").unwrap();
+
+        let err = Config::load(&path).unwrap_err();
+
+        assert!(matches!(err, PersistError::Parse { .. }), "got {err}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A file that parses but fails system validation is rejected at
+    /// load: `{}` is valid JSON whose defaults have no users, and a box
+    /// nobody can log in to must not boot quietly.
+    #[test]
+    fn config_failing_system_validation_is_rejected_at_load() {
+        let path = temp_path("invalid-system");
+        std::fs::write(&path, "{}").unwrap();
+
+        let err = Config::load(&path).unwrap_err();
+
+        assert!(matches!(err, PersistError::Validate { .. }), "got {err}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
     fn base_config() -> Config {
         let mut config = Config::default();
         config.system.users.push(UserEntry {
@@ -558,6 +586,107 @@ mod tests {
         let mut fake = FakeApply::scripted(vec![FakeApply::failure()]);
         store.reapply(&mut fake).unwrap_err();
         assert!(store.needs_reapply());
+    }
+
+    /// The claim the UI makes on a failed save — "the change is live
+    /// now" — pinned: after CommitError::Persist the new config was
+    /// applied, is the running config, and is the published snapshot.
+    /// Only durability failed.
+    #[test]
+    fn persist_failure_leaves_the_new_config_live_and_published() {
+        let dir = std::env::temp_dir().join(format!("areted-persist-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        let mut config = base_config();
+        config.system.manage_dataplane = true;
+        let (publisher, published) = crate::state::config_channel(config.clone());
+        let mut store = ConfigStore::new(config, &path, publisher);
+
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+
+        // The parent directory doesn't exist, so the save fails after
+        // the apply already succeeded.
+        let mut fake = FakeApply::scripted(vec![Ok(())]);
+        let err = store.commit(new.clone(), &mut fake).unwrap_err();
+
+        assert!(matches!(err, CommitError::Persist { .. }), "got {err}");
+        assert_eq!(fake.applied, vec![new.dataplane.clone()]);
+        assert_eq!(store.running(), &new);
+        assert_eq!(published.load().dataplane, new.dataplane);
+    }
+
+    /// A successful rollback IS a full apply of `running` — exactly the
+    /// convergence a pending needs_reapply was waiting for, so it
+    /// clears the flag even though the commit itself failed.
+    #[test]
+    fn successful_rollback_clears_needs_reapply() {
+        let (mut store, _path, _) = managed_store("rollback-clears");
+        store.needs_reapply = true;
+
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure(), Ok(())]);
+        let err = store.commit(new, &mut fake).unwrap_err();
+
+        assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
+        assert!(!store.needs_reapply());
+    }
+
+    /// A pending save must survive an unrelated rolled-back commit: the
+    /// rollback path returns before the save, so `unsaved` stays set
+    /// and the eventual identical re-commit still retries the write.
+    #[test]
+    fn unsaved_survives_a_rolled_back_commit() {
+        let dir = std::env::temp_dir().join(format!("areted-unsaved-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        let mut config = base_config();
+        config.system.manage_dataplane = true;
+        let (publisher, _reader) = crate::state::config_channel(config.clone());
+        let mut store = ConfigStore::new(config, &path, publisher);
+
+        // Commit A: system-only, applies nothing, save fails (no dir).
+        let mut a = store.running().clone();
+        a.system.domain = "sw1".into();
+        let err = store
+            .commit(a.clone(), &mut FakeApply::scripted(vec![]))
+            .unwrap_err();
+        assert!(matches!(err, CommitError::Persist { .. }), "got {err}");
+        assert!(store.unsaved());
+
+        // Commit B: a dataplane change whose apply fails and rolls back.
+        let mut b = store.running().clone();
+        b.dataplane.ports.push(PortConfig::new("swp1"));
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure(), Ok(())]);
+        let err = store.commit(b, &mut fake).unwrap_err();
+        assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
+        assert!(store.unsaved(), "rollback must not clear the pending save");
+
+        // Disk fixed: the identical no-change commit retries the write,
+        // with no apply (empty script would panic on one).
+        std::fs::create_dir_all(&dir).unwrap();
+        store.commit(a, &mut FakeApply::scripted(vec![])).unwrap();
+        assert!(!store.unsaved());
+        assert_eq!(&Config::load(&path).unwrap().unwrap(), store.running());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// reapply validates before applying, so an invalid running config
+    /// (inheritable from a hand-edited file) is refused with zero
+    /// applies rather than driven at the kernel.
+    #[test]
+    fn reapply_rejects_an_invalid_running_config() {
+        let (mut store, _path, _) = managed_store("reapply-invalid");
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.reapply(&mut fake).unwrap_err();
+
+        assert!(matches!(err, DataplaneError::Invalid { .. }), "got {err}");
+        assert!(fake.applied.is_empty());
     }
 
     /// The question this design turns on: a system-only change must not
