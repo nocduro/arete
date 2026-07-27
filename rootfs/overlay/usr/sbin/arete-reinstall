@@ -24,12 +24,16 @@ ONIE_MOUNT="/mnt/onie-boot"
 
 # --- Find installer ---
 
-INSTALLER=$(ls /mnt/config/onie*.bin 2>/dev/null)
+# `|| true`: under set -e, a failing ls inside the assignment would
+# otherwise exit the script before the "not found" message prints.
+INSTALLER=$(ls /mnt/config/onie*.bin 2>/dev/null || true)
 if [ -z "$INSTALLER" ]; then
-    echo "No installer matching onie*.bin found in /mnt/config/"
+    echo "No installer found in /mnt/config/ (any onie*.bin name works)."
     echo ""
-    echo "Copy one first:"
-    echo "  scp onie-installer.bin root@\$(hostname):/mnt/config/"
+    echo "Copy a build there first — from the repo root:"
+    echo "  scp onie/onie-installer-arete-x86_64-<date>.bin root@$(hostname):/mnt/config/"
+    echo ""
+    echo "Then run arete-reinstall again."
     exit 1
 fi
 if [ "$(echo "$INSTALLER" | wc -l)" -ne 1 ]; then
