@@ -91,6 +91,9 @@ Exit picocom with: Ctrl-a Ctrl-x
 
 ### Connecting over SSH
 
+After a reinstall the switch generates new host keys, so drop the old one first or ssh will refuse with an identity-change warning:
+`ssh-keygen -R 192.168.0.236`
+
 Copy your SSH key to the switch `ssh-copy-id root@192.168.0.236`
 
 Then SSH without entering password: `ssh root@192.168.0.236`
