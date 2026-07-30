@@ -233,6 +233,22 @@ impl NetlinkRouteSocket {
         self.exec_ack()
     }
 
+    /// Create a VLAN subinterface over `parent_index`.
+    pub fn create_vlan(
+        &mut self,
+        name: &str,
+        parent_index: u32,
+        vid: u16,
+    ) -> Result<(), TransportError> {
+        use crate::protocol::rtnetlink::link::NewLink;
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        NewLink::new(name)
+            .vlan(parent_index, vid)
+            .build(&mut self.0.send_buf, seq);
+        self.exec_ack()
+    }
+
     /// Modify an existing link. Uses the `SetLink` builder.
     pub fn set_link(&mut self, link: SetLink) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
@@ -565,6 +581,17 @@ impl SwitchManager {
         vlan_filtering: bool,
     ) -> Result<(), TransportError> {
         self.route.create_bridge(name, vlan_filtering)
+    }
+
+    /// Create a VLAN subinterface over `parent_index`. Admin state is left to
+    /// the kernel, which binds a vlan's state to its lower device.
+    pub fn create_vlan(
+        &mut self,
+        name: &str,
+        parent_index: u32,
+        vid: u16,
+    ) -> Result<(), TransportError> {
+        self.route.create_vlan(name, parent_index, vid)
     }
 
     /// Modify an existing link. Uses the `SetLink` builder.

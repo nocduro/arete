@@ -461,6 +461,17 @@ pub struct Bridge {
     vlan_filtering: Option<bool>,
 }
 
+/// VLAN link kind. Obtained via `.vlan(parent_index, vid)`.
+///
+/// Both values are taken by the transition rather than by later setters: the
+/// kernel rejects a vlan RTM_NEWLINK that is missing either IFLA_LINK or
+/// IFLA_VLAN_ID, so requiring them up front makes a half-specified vlan
+/// unrepresentable instead of a runtime EINVAL.
+pub struct Vlan {
+    parent: u32,
+    vid: u16,
+}
+
 /// Builder for RTM_NEWLINK requests, parameterized by link kind.
 ///
 /// Shared methods (`mtu`, `up`) are available on all variants.
@@ -469,6 +480,8 @@ pub struct Bridge {
 /// ```ignore
 /// // Bridge with VLAN filtering
 /// NewLink::new("br0").bridge().vlan_filtering(true).up().build(&mut buf, seq);
+/// // VLAN subinterface: br0.100 on the bridge, or eth0.100 on a mgmt port
+/// NewLink::new("br0.100").vlan(br0_index, 100).up().build(&mut buf, seq);
 /// ```
 pub struct NewLink<'a, K = Generic> {
     name: &'a str,
@@ -542,6 +555,23 @@ impl<'a> NewLink<'a, Generic> {
             },
         }
     }
+
+    /// Transition to a vlan-specific builder over `parent_index`.
+    ///
+    /// `parent_index` is an ifindex, not a name, because the caller has
+    /// already resolved the parent to decide it exists — the same reason
+    /// [`SetLink::controller`] takes one.
+    pub fn vlan(self, parent_index: u32, vid: u16) -> NewLink<'a, Vlan> {
+        NewLink {
+            name: self.name,
+            mtu: self.mtu,
+            up: self.up,
+            kind: Vlan {
+                parent: parent_index,
+                vid,
+            },
+        }
+    }
 }
 
 impl<'a> NewLink<'a, Bridge> {
@@ -564,6 +594,35 @@ impl<'a> NewLink<'a, Bridge> {
             let len = buf.len();
             finish_nested(buf, info_data, len);
         }
+
+        let len = buf.len();
+        finish_nested(buf, linkinfo, len);
+
+        patch_length(buf, header_offset);
+        buf.len() - start
+    }
+}
+
+impl<'a> NewLink<'a, Vlan> {
+    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
+    ///
+    /// No IFLA_VLAN_PROTOCOL is written: the kernel defaults to 802.1Q, which
+    /// is the only protocol a management VLAN uses here. Writing it explicitly
+    /// would mean carrying a field with exactly one possible value.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
+        let (start, header_offset) = self.begin_msg(buf, seq);
+
+        // The lower device. A vlan link with no IFLA_LINK is rejected with
+        // EINVAL, which is why `vlan()` demands it.
+        write_attr_u32(buf, IFLA_LINK, self.kind.parent);
+
+        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
+        write_attr_str(buf, IFLA_INFO_KIND, "vlan");
+
+        let info_data = begin_nested(buf, IFLA_INFO_DATA);
+        write_attr_u16(buf, IFLA_VLAN_ID, self.kind.vid);
+        let len = buf.len();
+        finish_nested(buf, info_data, len);
 
         let len = buf.len();
         finish_nested(buf, linkinfo, len);

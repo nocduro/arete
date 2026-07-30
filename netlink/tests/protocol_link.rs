@@ -4,6 +4,7 @@ use netlink_arena::error::ParseError;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::*;
 use netlink_arena::types::Mac;
+use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 // ---- Helper to build a single RTM_NEWLINK message ----
 
@@ -385,6 +386,112 @@ fn new_link_bridge_up() {
     let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
     assert_eq!(ifinfo.flags & IFF_UP, IFF_UP);
     assert_eq!(ifinfo.change & IFF_UP, IFF_UP);
+}
+
+/// Collect the attributes at one nesting level into (type, payload) pairs.
+/// Lets the vlan tests below assert on the actual wire bytes rather than
+/// just the message header, which is where a nested-attribute length bug
+/// would hide.
+fn collect_attrs(data: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    struct Collector(Vec<(u16, Vec<u8>)>);
+    impl AttributeVisitor for Collector {
+        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+            self.0.push((attr_type, data.to_vec()));
+            Ok(())
+        }
+    }
+    let mut c = Collector(Vec::new());
+    walk_attributes(data, &mut c).unwrap();
+    c.0
+}
+
+fn find_attr(attrs: &[(u16, Vec<u8>)], want: u16) -> &[u8] {
+    attrs
+        .iter()
+        .find(|(t, _)| *t == want)
+        .map(|(_, d)| d.as_slice())
+        .unwrap_or_else(|| {
+            panic!(
+                "attribute {want} missing, have {:?}",
+                attrs.iter().map(|(t, _)| *t).collect::<Vec<_>>()
+            )
+        })
+}
+
+/// The whole vlan request, decoded attribute by attribute. A vlan link is
+/// rejected with EINVAL if either IFLA_LINK or the nested IFLA_VLAN_ID is
+/// missing, and the failure at the kernel says nothing about which — so the
+/// wire format is pinned here instead.
+#[test]
+fn new_link_vlan_wire_format() {
+    let mut buf = Vec::new();
+    let len = NewLink::new("br0.100").vlan(7, 100).build(&mut buf, 12);
+
+    assert_eq!(buf.len(), len);
+
+    let hdr = NlMsgHeader::read_from(&buf).unwrap();
+    assert_eq!(hdr.r#type, RTM_NEWLINK);
+    assert!(hdr.flags & NLM_F_REQUEST != 0);
+    assert!(hdr.flags & NLM_F_CREATE != 0);
+    assert!(hdr.flags & NLM_F_EXCL != 0);
+    assert_eq!(hdr.seq, 12);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.index, 0, "a new link has no index yet");
+
+    let attrs = collect_attrs(&buf[NLMSG_HEADER_SIZE + IFINFOMSG_SIZE..]);
+    assert_eq!(find_attr(&attrs, IFLA_IFNAME), b"br0.100\0");
+    assert_eq!(
+        u32::from_ne_bytes(find_attr(&attrs, IFLA_LINK).try_into().unwrap()),
+        7,
+        "IFLA_LINK must carry the parent ifindex"
+    );
+
+    let linkinfo = collect_attrs(find_attr(&attrs, IFLA_LINKINFO));
+    assert_eq!(find_attr(&linkinfo, IFLA_INFO_KIND), b"vlan\0");
+
+    let info_data = collect_attrs(find_attr(&linkinfo, IFLA_INFO_DATA));
+    assert_eq!(
+        u16::from_ne_bytes(find_attr(&info_data, IFLA_VLAN_ID).try_into().unwrap()),
+        100
+    );
+    // Left to the kernel default (802.1Q); writing it would mean carrying a
+    // field with exactly one possible value.
+    assert!(
+        !info_data.iter().any(|(t, _)| *t == IFLA_VLAN_PROTOCOL),
+        "IFLA_VLAN_PROTOCOL should not be written"
+    );
+}
+
+/// `create_vlan` brings the link up in the same message. Without this the
+/// interface would exist but be unusable until a follow-up SETLINK.
+#[test]
+fn new_link_vlan_up() {
+    let mut buf = Vec::new();
+    NewLink::new("eth0.100")
+        .vlan(2, 100)
+        .up()
+        .build(&mut buf, 1);
+
+    let ifinfo = IfInfoMsg::read_from(&buf[NLMSG_HEADER_SIZE..]).unwrap();
+    assert_eq!(ifinfo.flags & IFF_UP, IFF_UP);
+    assert_eq!(ifinfo.change & IFF_UP, IFF_UP);
+}
+
+/// 4094 is the highest usable vid and the one most likely to expose a
+/// truncation to u8 somewhere in the attribute write path.
+#[test]
+fn new_link_vlan_max_vid() {
+    let mut buf = Vec::new();
+    NewLink::new("eth0.4094").vlan(2, 4094).build(&mut buf, 1);
+
+    let attrs = collect_attrs(&buf[NLMSG_HEADER_SIZE + IFINFOMSG_SIZE..]);
+    let linkinfo = collect_attrs(find_attr(&attrs, IFLA_LINKINFO));
+    let info_data = collect_attrs(find_attr(&linkinfo, IFLA_INFO_DATA));
+    assert_eq!(
+        u16::from_ne_bytes(find_attr(&info_data, IFLA_VLAN_ID).try_into().unwrap()),
+        4094
+    );
 }
 
 #[test]
