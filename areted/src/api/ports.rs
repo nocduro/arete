@@ -458,7 +458,11 @@ fn plan_all(
         plans.push(plan);
     }
 
-    if errors.is_empty() { Ok(plans) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(plans)
+    } else {
+        Err(errors)
+    }
 }
 
 pub fn reconcile_all(

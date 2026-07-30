@@ -494,7 +494,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             // "nothing happened", which is what a bare 500 reads as.
             CommitError::Persist { .. } => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"),
+                format!(
+                    "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+                ),
             ),
             CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
                 (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())

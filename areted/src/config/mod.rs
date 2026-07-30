@@ -541,7 +541,10 @@ mod tests {
 
         let mut fake = FakeApply::scripted(vec![FakeApply::failure(), FakeApply::failure()]);
         let err = store.commit(new, &mut fake).unwrap_err();
-        assert!(matches!(err, CommitError::RollbackFailed { .. }), "got {err}");
+        assert!(
+            matches!(err, CommitError::RollbackFailed { .. }),
+            "got {err}"
+        );
         assert_eq!(store.running(), &before, "running must not advance");
 
         // Re-committing the identical config would have diffed as "no
@@ -564,7 +567,10 @@ mod tests {
         let (mut store, _path, _) = store("reapply-gate");
         let mut fake = FakeApply::scripted(vec![]);
         let err = store.reapply(&mut fake).unwrap_err();
-        assert!(matches!(err, DataplaneError::ManagementDisabled), "got {err}");
+        assert!(
+            matches!(err, DataplaneError::ManagementDisabled),
+            "got {err}"
+        );
         assert!(fake.applied.is_empty(), "nothing may be applied unmanaged");
 
         let (mut store, _path, _) = managed_store("reapply-managed");
