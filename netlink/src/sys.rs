@@ -80,8 +80,13 @@ unsafe extern "C" {
     pub fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
     pub fn bind(sockfd: i32, addr: *const SockaddrNl, addrlen: u32) -> i32;
     pub fn getsockname(sockfd: i32, addr: *mut SockaddrNl, addrlen: *mut u32) -> i32;
-    pub fn setsockopt(sockfd: i32, level: i32, optname: i32, optval: *const i32, optlen: u32)
-    -> i32;
+    pub fn setsockopt(
+        sockfd: i32,
+        level: i32,
+        optname: i32,
+        optval: *const i32,
+        optlen: u32,
+    ) -> i32;
     pub fn send(sockfd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
     pub fn recvmsg(sockfd: i32, msg: *mut Msghdr, flags: i32) -> isize;
     pub fn close(fd: i32) -> i32;
