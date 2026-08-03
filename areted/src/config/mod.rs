@@ -286,11 +286,18 @@ impl ConfigStore {
             new.dataplane == self.running.dataplane || new.bootstrap.manage_dataplane,
             NotManagedSnafu
         );
-        // No mirror guard for the system section yet: every current
-        // system field also acts inside the daemon (users, the mDNS/TLS
-        // identity), so no edit is a silent no-op with manage_system
-        // off. The first OS-only field — root password, management
-        // addressing — adds the guard here.
+        // The system-section mirror guard covers only the fields whose
+        // sole effect is OS mutation — with manage_system off they
+        // would be accepted and never applied. hostname and domain stay
+        // editable unmanaged: they also act inside the daemon (mDNS
+        // name, TLS identity), so the edit is meaningful without
+        // touching /etc. Management addressing joins this list when it
+        // lands.
+        ensure!(
+            new.system.root_password_hash == self.running.system.root_password_hash
+                || new.bootstrap.manage_system,
+            SystemNotManagedSnafu
+        );
 
         // The system section is validated unconditionally: it configures
         // the daemon itself, managed or not. The dataplane only reaches
@@ -378,6 +385,9 @@ pub enum CommitError {
     /// there is exactly one place this sentence is written.
     #[snafu(display("{}", DataplaneError::ManagementDisabled))]
     NotManaged,
+
+    #[snafu(display("system management is disabled (bootstrap.manage_system in config.json)"))]
+    SystemNotManaged,
 
     #[snafu(display(
         "bootstrap settings (listeners, TLS, manage gates) are read-only \
@@ -1085,6 +1095,48 @@ mod tests {
         let loaded = Config::load(&path).unwrap().unwrap();
         assert_eq!(loaded.dataplane.ports.len(), 2);
 
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The system-section guard has teeth only for OS-only fields: a
+    /// root password with manage_system off would be accepted and never
+    /// written to /etc/shadow, so it is refused — while a hostname edit
+    /// on the same unmanaged store commits fine, because the hostname
+    /// also acts inside the daemon (mDNS name, TLS identity).
+    #[test]
+    fn os_only_system_edit_refused_when_system_unmanaged() {
+        let (mut store, path, _) = store("sys-guard");
+        let before = store.running().clone();
+
+        let mut new = before.clone();
+        new.system.root_password_hash = Some("$6$new$hash".into());
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.commit(new, &mut fake).unwrap_err();
+        assert!(matches!(err, CommitError::SystemNotManaged), "got {err}");
+        assert!(fake.applied.is_empty());
+        assert_eq!(store.running(), &before);
+        assert!(!path.exists());
+
+        let mut rename = before.clone();
+        rename.system.hostname = "leaf-01".into();
+        store
+            .commit(rename, &mut FakeApply::scripted(vec![]))
+            .unwrap();
+        assert_eq!(store.running().system.hostname, "leaf-01");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// With manage_system on, the same edit drives the system apply.
+    #[test]
+    fn root_password_edit_applies_when_system_managed() {
+        let (mut store, path, _) = system_managed_store("sys-root");
+        let mut new = store.running().clone();
+        new.system.root_password_hash = Some("$6$new$hash".into());
+
+        let mut fake = FakeApply::scripted_both(vec![], vec![Ok(())]);
+        store.commit(new.clone(), &mut fake).unwrap();
+
+        assert_eq!(fake.applied, vec![Applied::System(new.system)]);
         std::fs::remove_file(&path).unwrap();
     }
 

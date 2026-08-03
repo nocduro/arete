@@ -497,9 +497,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             CommitError::System { .. } | CommitError::Dataplane { .. } => {
                 (StatusCode::BAD_REQUEST, format!("invalid: {e}"))
             }
-            CommitError::NotManaged | CommitError::BootstrapChanged => {
-                (StatusCode::FORBIDDEN, e.to_string())
-            }
+            CommitError::NotManaged
+            | CommitError::SystemNotManaged
+            | CommitError::BootstrapChanged => (StatusCode::FORBIDDEN, e.to_string()),
             // Applied and live, only the save failed — the opposite of
             // "nothing happened", which is what a bare 500 reads as.
             CommitError::Persist { .. } => (

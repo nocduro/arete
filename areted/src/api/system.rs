@@ -11,6 +11,7 @@
 //! directory — the seam `arete-apply-config`'s `ARETE_ROOT` was supposed
 //! to provide and never had tests for.
 
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use itertools::Itertools;
@@ -61,6 +62,10 @@ impl SystemFiles {
         self.path("etc/hosts")
     }
 
+    fn shadow(&self) -> PathBuf {
+        self.path("etc/shadow")
+    }
+
     /// The running kernel's hostname. Writing this is `sethostname(2)`
     /// by another name, and needs no FFI.
     fn live_hostname(&self) -> PathBuf {
@@ -78,6 +83,9 @@ pub struct SystemState {
     pub live_hostname: String,
     /// Verbatim `/etc/hosts`. Empty if absent.
     pub hosts: String,
+    /// Root's password field from `/etc/shadow`. None if the file or
+    /// the root line is absent.
+    pub root_hash: Option<String>,
 }
 
 /// A single change to the OS. Each variant is one observable fact, not
@@ -89,6 +97,7 @@ pub struct SystemState {
 pub enum SystemOp {
     SetHostname(String),
     WriteHosts(String),
+    SetRootPassword(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,12 +105,15 @@ enum Phase {
     /// First: later ops (and, once management addressing lands, dhcpcd's
     /// DHCP option 12) want the new name already in place.
     Hostname = 0,
+    /// Independent of everything else; ordered only to be deterministic.
+    RootPassword = 1,
 }
 
 impl SystemOp {
     fn phase(&self) -> Phase {
         match self {
             SystemOp::SetHostname(_) | SystemOp::WriteHosts(_) => Phase::Hostname,
+            SystemOp::SetRootPassword(_) => Phase::RootPassword,
         }
     }
 
@@ -110,6 +122,7 @@ impl SystemOp {
         match self {
             SystemOp::SetHostname(_) => "set_hostname",
             SystemOp::WriteHosts(_) => "write_hosts",
+            SystemOp::SetRootPassword(_) => "set_root_password",
         }
     }
 }
@@ -119,6 +132,8 @@ impl std::fmt::Display for SystemOp {
         match self {
             SystemOp::SetHostname(name) => write!(f, "hostname={name}"),
             SystemOp::WriteHosts(_) => write!(f, "rewrite /etc/hosts"),
+            // Never the hash itself: this line lands in the log.
+            SystemOp::SetRootPassword(_) => write!(f, "set root password"),
         }
     }
 }
@@ -160,6 +175,15 @@ pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
         ops.push(SystemOp::WriteHosts(hosts));
     }
 
+    // None means "leave root's entry entirely alone", not "no
+    // password": absence must never plan a write, or a config that
+    // simply omits the field would lock root out.
+    if let Some(hash) = &desired.root_password_hash
+        && actual.root_hash.as_deref() != Some(hash)
+    {
+        ops.push(SystemOp::SetRootPassword(hash.clone()));
+    }
+
     ops.sort_by_key(|op| op.phase());
     ops
 }
@@ -173,7 +197,15 @@ pub fn read_current(files: &SystemFiles) -> Result<SystemState, SystemApplyError
         hostname: read_trimmed(&files.hostname())?,
         live_hostname: read_trimmed(&files.live_hostname())?,
         hosts: read_optional(&files.hosts())?,
+        root_hash: root_hash_of(&read_optional(&files.shadow())?),
     })
+}
+
+/// Root's password field from shadow file contents, or None if there
+/// is no root line.
+fn root_hash_of(shadow: &str) -> Option<String> {
+    let rest = shadow.lines().find_map(|l| l.strip_prefix("root:"))?;
+    Some(rest.split(':').next().unwrap_or("").to_string())
 }
 
 fn read_optional(path: &Path) -> Result<String, SystemApplyError> {
@@ -207,7 +239,55 @@ fn execute_op(files: &SystemFiles, op: &SystemOp) -> Result<(), SystemApplyError
             std::fs::write(&path, name.as_bytes()).context(WriteSnafu { path })
         }
         SystemOp::WriteHosts(contents) => write_file(&files.hosts(), contents.as_bytes()),
+        SystemOp::SetRootPassword(hash) => set_root_password(files, hash),
     }
+}
+
+/// Replace root's password field in the shadow file, leaving every
+/// other line — and every other field of root's line — untouched.
+///
+/// Unlike the other writes, a missing file or a missing root line is an
+/// error, not something to create: fabricating an /etc/shadow would
+/// mean inventing entries for every system account, and a box in that
+/// state needs an operator, not a guess.
+fn set_root_password(files: &SystemFiles, hash: &str) -> Result<(), SystemApplyError> {
+    let path = files.shadow();
+    let read_err = |source| SystemApplyError::Read {
+        source,
+        path: path.clone(),
+    };
+    let current = std::fs::read_to_string(&path).map_err(read_err)?;
+
+    let mut found = false;
+    let rewritten: String = current
+        .lines()
+        .map(|line| match line.strip_prefix("root:") {
+            Some(rest) => {
+                found = true;
+                let aging = rest.split_once(':').map_or("", |(_, aging)| aging);
+                format!("root:{hash}:{aging}\n")
+            }
+            None => format!("{line}\n"),
+        })
+        .collect();
+    ensure!(found, NoRootEntrySnafu { path: path.clone() });
+
+    // The write must not change what it doesn't own: shadow is not
+    // 0644-world-readable like the other files here, and its group
+    // (shadow on Alpine) came from the package, not from us — so both
+    // mode and ownership are carried over from the existing file.
+    let meta = std::fs::metadata(&path).map_err(read_err)?;
+    let write_err = |source| SystemApplyError::Write {
+        source,
+        path: path.clone(),
+    };
+    atomic_write(
+        &path,
+        rewritten.as_bytes(),
+        meta.permissions().mode() & 0o7777,
+    )
+    .map_err(write_err)?;
+    std::os::unix::fs::chown(&path, Some(meta.uid()), Some(meta.gid())).map_err(write_err)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SystemApplyError> {
@@ -261,6 +341,9 @@ pub enum SystemApplyError {
         source: std::io::Error,
         path: PathBuf,
     },
+
+    #[snafu(display("{} has no root entry to set a password on", path.display()))]
+    NoRootEntry { path: PathBuf },
 }
 
 #[cfg(test)]
@@ -311,6 +394,7 @@ mod tests {
             hostname: "leaf-01".into(),
             live_hostname: "leaf-01".into(),
             hosts: render_hosts(&desired),
+            root_hash: None,
         };
         assert!(plan(&desired, &actual).is_empty());
     }
@@ -334,6 +418,7 @@ mod tests {
             hostname: "leaf-01".into(),
             live_hostname: "leaf-99".into(),
             hosts: render_hosts(&desired),
+            root_hash: None,
         };
         assert_eq!(
             plan(&desired, &actual),
@@ -351,6 +436,7 @@ mod tests {
             hostname: "leaf-01".into(),
             live_hostname: "leaf-01".into(),
             hosts: "127.0.0.1 something-else\n".into(),
+            root_hash: None,
         };
         assert_eq!(op_labels(&plan(&desired, &actual)), vec!["write_hosts"]);
     }
@@ -458,6 +544,112 @@ mod tests {
         assert_eq!(actual.hostname, "leaf-01");
         assert_eq!(actual.live_hostname, "leaf-01");
 
+        cleanup(&files);
+    }
+
+    const SHADOW_FIXTURE: &str = "root:!::0:::::\n\
+                                  bin:!::0:::::\n\
+                                  operator:$6$other$hash:19000:0:99999:7:::\n";
+
+    /// None is "leave root alone", not "no password" — a config that
+    /// omits the field must never plan a shadow write, whatever the
+    /// box's current hash is.
+    #[test]
+    fn absent_root_hash_never_plans_a_shadow_write() {
+        let desired = config("leaf-01", "");
+        let actual = SystemState {
+            hostname: "leaf-01".into(),
+            live_hostname: "leaf-01".into(),
+            hosts: render_hosts(&desired),
+            root_hash: Some("$6$whatever$is-there".into()),
+        };
+        assert!(plan(&desired, &actual).is_empty());
+    }
+
+    #[test]
+    fn root_password_planned_only_when_the_hash_differs() {
+        let mut desired = config("leaf-01", "");
+        desired.root_password_hash = Some("$6$new$hash".into());
+        let converged = SystemState {
+            hostname: "leaf-01".into(),
+            live_hostname: "leaf-01".into(),
+            hosts: render_hosts(&desired),
+            root_hash: Some("$6$new$hash".into()),
+        };
+        assert!(plan(&desired, &converged).is_empty());
+
+        let stale = SystemState {
+            root_hash: Some("$6$old$hash".into()),
+            ..converged
+        };
+        assert_eq!(
+            op_labels(&plan(&desired, &stale)),
+            vec!["set_root_password"]
+        );
+    }
+
+    /// Phase order: the hostname ops come first (dhcpcd's option 12
+    /// wants the new name in place); the password is independent but
+    /// must sort deterministically.
+    #[test]
+    fn root_password_sorts_after_the_hostname_ops() {
+        let mut desired = config("leaf-01", "");
+        desired.root_password_hash = Some("$6$new$hash".into());
+        let ops = plan(&desired, &SystemState::default());
+        assert_eq!(
+            op_labels(&ops),
+            vec!["set_hostname", "write_hosts", "set_root_password"]
+        );
+    }
+
+    /// The write touches exactly one field of one line: other accounts,
+    /// root's aging fields, and the file's own mode all survive — this
+    /// file belongs to the OS, areted only owns root's second field.
+    #[test]
+    fn set_root_password_rewrites_only_roots_hash_field() {
+        let files = scratch("shadow");
+        std::fs::write(files.shadow(), SHADOW_FIXTURE).unwrap();
+        std::fs::set_permissions(files.shadow(), std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let mut desired = config("leaf-01", "");
+        desired.root_password_hash = Some("$6$new$hash".into());
+        apply_all(&files, &desired).unwrap();
+
+        let shadow = std::fs::read_to_string(files.shadow()).unwrap();
+        assert_eq!(
+            shadow,
+            "root:$6$new$hash::0:::::\n\
+             bin:!::0:::::\n\
+             operator:$6$other$hash:19000:0:99999:7:::\n"
+        );
+        let mode = std::fs::metadata(files.shadow())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o640, "shadow must keep its own mode");
+
+        // And the loop closes: a re-read plans nothing.
+        let actual = read_current(&files).unwrap();
+        assert!(plan(&desired, &actual).is_empty());
+
+        cleanup(&files);
+    }
+
+    /// A shadow file without a root entry is broken in a way areted
+    /// must not paper over by inventing one — error, naming the file.
+    #[test]
+    fn shadow_without_root_entry_is_an_error() {
+        let files = scratch("shadow-no-root");
+        std::fs::write(files.shadow(), "bin:!::0:::::\n").unwrap();
+
+        let mut desired = config("leaf-01", "");
+        desired.root_password_hash = Some("$6$new$hash".into());
+        let err = apply_all(&files, &desired).unwrap_err();
+
+        assert!(
+            matches!(err, SystemApplyError::NoRootEntry { .. }),
+            "got {err}"
+        );
         cleanup(&files);
     }
 

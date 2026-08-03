@@ -34,6 +34,15 @@ pub struct SystemConfig {
     /// on it at all.
     #[serde(default)]
     pub domain: String,
+    /// Root's password hash for `/etc/shadow`, in crypt format
+    /// (`$6$...`) or a lock marker (`!`, `*`). None leaves root's
+    /// entry entirely alone — absent is "not managed", not "locked".
+    ///
+    /// The only system field with no effect inside the daemon, so it is
+    /// also the field the `manage_system` commit guard protects: with
+    /// management off it would be accepted and silently never applied.
+    #[serde(default)]
+    pub root_password_hash: Option<String>,
     #[serde(default)]
     pub users: Vec<UserEntry>,
 }
@@ -43,6 +52,7 @@ impl Default for SystemConfig {
         Self {
             hostname: default_hostname(),
             domain: String::new(),
+            root_password_hash: None,
             users: Vec::new(),
         }
     }
@@ -68,6 +78,16 @@ impl SystemConfig {
                 domain: self.domain.clone()
             }
         );
+        if let Some(hash) = &self.root_password_hash {
+            // A colon or newline would corrupt the shadow line format;
+            // requiring a crypt prefix or lock marker catches the
+            // likelier mistake of pasting the plaintext password.
+            ensure!(
+                (hash.starts_with('$') || hash == "!" || hash == "*")
+                    && !hash.contains([':', '\n']),
+                RootHashSnafu
+            );
+        }
         ensure!(!self.users.is_empty(), NoUsersSnafu);
         Ok(())
     }
@@ -109,13 +129,15 @@ fn valid_label(label: &str) -> bool {
         && !label.ends_with('-')
 }
 
-fn valid_hostname(hostname: &str) -> bool {
+/// Shared with the settings form, so the field-level error and the
+/// commit-level rejection can never disagree.
+pub(crate) fn valid_hostname(hostname: &str) -> bool {
     valid_label(hostname)
 }
 
 /// Whether `domain` is a usable DNS domain: empty (none), or dot-joined
-/// labels within the 253-byte name limit.
-fn valid_domain(domain: &str) -> bool {
+/// labels within the 253-byte name limit. Shared with the settings form.
+pub(crate) fn valid_domain(domain: &str) -> bool {
     domain.is_empty() || (domain.len() <= 253 && domain.split('.').all(valid_label))
 }
 
@@ -129,6 +151,12 @@ pub enum SystemError {
 
     #[snafu(display("domain {domain:?} is not a valid DNS domain"))]
     Domain { domain: String },
+
+    #[snafu(display(
+        "root_password_hash must be a crypt hash ($6$...) or a lock marker (! or *), \
+         not a plaintext password"
+    ))]
+    RootHash,
 
     #[snafu(display("at least one user must be configured, or nobody can log in"))]
     NoUsers,
@@ -186,6 +214,22 @@ mod tests {
                 "domain with a trailing dot",
                 Box::new(|c: &mut SystemConfig| c.domain = "example.net.".into()),
             ),
+            // The mistake this rule exists for: a plaintext password
+            // where the hash belongs would lock root out silently.
+            (
+                "plaintext root password",
+                Box::new(|c: &mut SystemConfig| c.root_password_hash = Some("hunter2".into())),
+            ),
+            (
+                "root hash with a colon",
+                Box::new(|c: &mut SystemConfig| {
+                    c.root_password_hash = Some("$6$a:b".into());
+                }),
+            ),
+            (
+                "empty root hash",
+                Box::new(|c: &mut SystemConfig| c.root_password_hash = Some(String::new())),
+            ),
         ];
         for (name, break_it) in cases {
             let mut config = valid();
@@ -203,6 +247,15 @@ mod tests {
         assert_eq!(config.domain, "");
         assert!(config.validate().is_ok());
         assert_eq!(config.fqdn(), "arete");
+    }
+
+    #[test]
+    fn accepts_crypt_hashes_and_lock_markers_for_root() {
+        for hash in ["$6$rounds=5000$salt$digest", "$6$s$d", "!", "*"] {
+            let mut config = valid();
+            config.root_password_hash = Some(hash.into());
+            assert!(config.validate().is_ok(), "{hash} should be accepted");
+        }
     }
 
     #[test]
