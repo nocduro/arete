@@ -5,6 +5,7 @@ pub mod index;
 pub mod interfaces;
 pub mod login;
 pub mod routes;
+pub mod settings;
 pub mod stats;
 pub mod system_visualization;
 

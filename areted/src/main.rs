@@ -211,6 +211,11 @@ async fn main() {
         .push(Router::with_path("interfaces/edit/{name}").put(pages::interfaces::edit_interface))
         .push(Router::with_path("system/panel").get(pages::system_visualization::panel))
         .push(Router::with_path("routes").get(pages::routes::html))
+        .push(
+            Router::with_path("settings")
+                .get(pages::settings::settings)
+                .put(pages::settings::edit),
+        )
         .push(Router::with_path("stats").get(pages::stats::stats))
         .push(Router::with_path("stats/stream").get(pages::stats::stream))
         .push(Router::with_path("debug").get(pages::debug::html))

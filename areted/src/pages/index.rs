@@ -15,6 +15,7 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
         ul {
             li { a href="/interfaces" { "interfaces" } }
             li { a href="/routes" { "routes" } }
+            li { a href="/settings" { "settings" } }
             li { a href="/stats" { "stats" } }
             li { a href="/debug" { "debug" } }
         }
