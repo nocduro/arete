@@ -688,7 +688,7 @@ fn render_panel(sw: &mut crate::state::Switch) -> Result<Markup, String> {
     let model = sw.model;
     let (ifaces, platform) = std::thread::scope(|s| {
         let sensors = s.spawn(move || crate::hwmon::read_platform(model));
-        let ifaces = sw.manager.dump_interfaces(&arena);
+        let ifaces = sw.kernel.manager.dump_interfaces(&arena);
         (ifaces, sensors.join())
     });
     let ifaces = ifaces.map_err(|e| format!("netlink read: {e}"))?;

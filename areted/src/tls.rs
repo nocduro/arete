@@ -6,7 +6,7 @@ use rcgen::{CertificateParams, DnType, KeyPair};
 use salvo::conn::rustls::{Keycert, RustlsConfig};
 use snafu::prelude::*;
 
-use crate::config::system::SystemConfig;
+use crate::config::Config;
 use crate::persist::atomic_write_private;
 
 struct CertPaths {
@@ -110,11 +110,11 @@ fn build_config(
 }
 
 /// Build the SANs list from config: domain + localhost + any extra SANs.
-fn build_sans(cfg: &SystemConfig) -> Vec<String> {
+fn build_sans(cfg: &Config) -> Vec<String> {
     let mut sans = Vec::new();
-    sans.push(cfg.domain.clone());
+    sans.push(cfg.system.domain.clone());
     sans.push("localhost".to_string());
-    for s in &cfg.sans {
+    for s in &cfg.bootstrap.sans {
         if !sans.contains(s) {
             sans.push(s.clone());
         }
@@ -126,15 +126,15 @@ fn build_sans(cfg: &SystemConfig) -> Vec<String> {
 ///
 /// Reuses the existing cert on disk if present. Generates a new one covering
 /// the configured domain, localhost, and any extra SANs from config.
-pub fn init_tls(cfg: &SystemConfig) -> Result<RustlsConfig, TlsError> {
-    let paths = CertPaths::new(&cfg.certs_dir);
+pub fn init_tls(cfg: &Config) -> Result<RustlsConfig, TlsError> {
+    let paths = CertPaths::new(&cfg.bootstrap.certs_dir);
 
     // Try to reuse existing cert
     if let Some(pair) = load_pem_pair(&paths.self_signed_cert, &paths.self_signed_key) {
-        tracing::info!("Reusing self-signed cert from {}", cfg.certs_dir);
+        tracing::info!("Reusing self-signed cert from {}", cfg.bootstrap.certs_dir);
         restrict_to_owner(&paths.self_signed_key);
         let acme = load_pem_pair(&paths.acme_cert, &paths.acme_key)
-            .map(|(cert, key)| (cfg.domain.clone(), cert, key));
+            .map(|(cert, key)| (cfg.system.domain.clone(), cert, key));
         return Ok(build_config(pair, acme));
     }
 
@@ -159,7 +159,7 @@ pub fn init_tls(cfg: &SystemConfig) -> Result<RustlsConfig, TlsError> {
     )?;
 
     let acme = load_pem_pair(&paths.acme_cert, &paths.acme_key)
-        .map(|(cert, key)| (cfg.domain.clone(), cert, key));
+        .map(|(cert, key)| (cfg.system.domain.clone(), cert, key));
 
     Ok(build_config((cert_pem, key_pem), acme))
 }

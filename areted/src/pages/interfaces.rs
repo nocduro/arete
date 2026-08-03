@@ -140,7 +140,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
     let start = std::time::Instant::now();
 
     let arena = Bump::new();
-    let ifaces = match sw.manager.dump_interfaces(&arena) {
+    let ifaces = match sw.kernel.manager.dump_interfaces(&arena) {
         Ok(i) => i,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -383,7 +383,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     let mut guard = switch.lock().await;
     let sw = &mut *guard;
 
-    if !sw.store.managed() {
+    if !sw.store.manages_dataplane() {
         res.status_code(StatusCode::FORBIDDEN);
         res.render(DataplaneError::ManagementDisabled.to_string());
         return;
@@ -413,7 +413,11 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             // Re-read the port for the speed options; on failure fall back
             // to just the submitted value so the form stays usable.
             let arena = Bump::new();
-            let speed_opts = match sw.manager.get_full_interface_by_name(&arena, &port_name) {
+            let speed_opts = match sw
+                .kernel
+                .manager
+                .get_full_interface_by_name(&arena, &port_name)
+            {
                 Ok(Some(port)) => speed_options(&port),
                 _ => form
                     .speed
@@ -442,7 +446,11 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     // module — would be committed and persisted as a phantom entry.
     {
         let arena = Bump::new();
-        match sw.manager.get_full_interface_by_name(&arena, &port_name) {
+        match sw
+            .kernel
+            .manager
+            .get_full_interface_by_name(&arena, &port_name)
+        {
             Ok(Some(_)) => {}
             Ok(None) => {
                 res.status_code(StatusCode::NOT_FOUND);
@@ -481,7 +489,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     port.allowed_vlans = validated.vlans;
     port.native_vlan = validated.native_vlan;
 
-    if let Err(e) = sw.store.commit(new_config, &mut sw.manager) {
+    if let Err(e) = sw.store.commit(new_config, &mut sw.kernel) {
         // Four very different outcomes hide behind one error type; the
         // operator needs to know which happened, not just that one did.
         let (status, msg) = match &e {
@@ -489,7 +497,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             CommitError::System { .. } | CommitError::Dataplane { .. } => {
                 (StatusCode::BAD_REQUEST, format!("invalid: {e}"))
             }
-            CommitError::NotManaged => (StatusCode::FORBIDDEN, e.to_string()),
+            CommitError::NotManaged | CommitError::BootstrapChanged => {
+                (StatusCode::FORBIDDEN, e.to_string())
+            }
             // Applied and live, only the save failed — the opposite of
             // "nothing happened", which is what a bare 500 reads as.
             CommitError::Persist { .. } => (
@@ -508,7 +518,11 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     }
 
     let arena = Bump::new();
-    let port = match sw.manager.get_full_interface_by_name(&arena, &port_name) {
+    let port = match sw
+        .kernel
+        .manager
+        .get_full_interface_by_name(&arena, &port_name)
+    {
         Ok(Some(p)) => p,
         Ok(None) => {
             res.status_code(StatusCode::NOT_FOUND);

@@ -8,7 +8,7 @@ use crate::{page::Page, state::SharedSwitch};
 pub async fn html(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
     let mut sw = switch.lock().await;
-    let manager = &mut sw.manager;
+    let manager = &mut sw.kernel.manager;
     let arena = Bump::new();
 
     let routes = manager

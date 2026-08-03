@@ -1,17 +1,23 @@
 //! Switch configuration: one file, one transaction.
 //!
-//! [`Config`] is the whole desired state of the box, split into a
-//! [`system`] section (the daemon and the OS around it) and a
-//! [`dataplane`] section (the switching hardware). Both live in a single
-//! JSON file so a commit is one atomic write and can't tear.
+//! [`Config`] is the whole desired state of the box, split by *when*
+//! each field acts: a [`bootstrap`] section (consumed once at startup,
+//! immutable while the daemon runs), a [`system`] section (the daemon
+//! and the OS around it, reconciled at runtime), and a [`dataplane`]
+//! section (the switching hardware, reconciled at runtime). All three
+//! live in a single JSON file so a commit is one atomic write and can't
+//! tear.
 //!
 //! [`ConfigStore`] is the only writer while the daemon runs — the one
 //! other writer, gen_users, edits the file offline and its docs say to
-//! restart afterwards. The store owns the running config and the
-//! apply/rollback machinery — the transaction is over the *whole*
-//! config, but each section only applies when it actually changed, so
-//! editing a port doesn't re-run the system work.
+//! restart afterwards. The store owns the running config, the
+//! transaction, and rollback. It deliberately does *not* diff old
+//! config against new: the section applies are themselves reconcilers,
+//! each planning against observed state, so applying a converged
+//! section costs a read and an empty plan. Skipping work is the plan
+//! layer's job; the store's job is the transaction.
 
+pub mod bootstrap;
 pub mod dataplane;
 pub mod device_map;
 pub mod platforms_gen;
@@ -20,13 +26,12 @@ pub mod system;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use netlink_arena::SwitchManager;
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
-use crate::config::dataplane::{
-    DataplaneConfig, DataplaneError, InvalidDataplane, ManagementDisabledSnafu,
-};
+use crate::api::system::SystemApplyError;
+use crate::config::bootstrap::{BootConfig, BootError};
+use crate::config::dataplane::{DataplaneConfig, DataplaneError, InvalidDataplane};
 use crate::config::system::{SystemConfig, SystemError};
 use crate::persist::atomic_write_private;
 use crate::state::ConfigPublisher;
@@ -34,6 +39,10 @@ use crate::state::ConfigPublisher;
 /// The complete desired state of the switch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
+    /// Startup-only settings, immutable while the daemon runs — see
+    /// [`bootstrap`]. Commit refuses any change to this section.
+    #[serde(default)]
+    pub bootstrap: BootConfig,
     #[serde(default)]
     pub system: SystemConfig,
     #[serde(default)]
@@ -58,13 +67,22 @@ impl Config {
             }
         };
         let config: Self = serde_json::from_str(&data).context(ParseSnafu { path })?;
+        // Bootstrap and system stay fatal: the daemon can't listen on a
+        // bad bootstrap, and a box nobody can log in to must not boot
+        // quietly. Bootstrap is never re-validated after this — the
+        // section is immutable while the daemon runs.
+        config
+            .bootstrap
+            .validate()
+            .context(ValidateBootstrapSnafu { path })?;
         config.system.validate().context(ValidateSnafu { path })?;
         // A bad dataplane section is loud but not fatal: the daemon has
         // to boot and serve the UI so the operator can fix it. Nothing
         // applies the section while it's invalid — reapply and commit
-        // both validate first — and commit only checks sections it's
-        // acting on, so system edits still work meanwhile. A bad system
-        // section stays fatal above: the daemon can't even listen on it.
+        // both re-check it before it can reach the kernel — so it sits
+        // inert until fixed, and system edits still work meanwhile. A
+        // bad system section stays fatal above: the daemon can't even
+        // listen on it.
         if let Err(e) = config.dataplane.validate() {
             tracing::error!(
                 "config {}: invalid dataplane section, it will not be applied until fixed: {e}",
@@ -82,19 +100,29 @@ impl Config {
     }
 }
 
-/// The one operation the store needs from the dataplane: drive the
-/// kernel to a desired state. [`SwitchManager`] is the production impl;
-/// tests substitute a scripted fake, which is the only way to exercise
-/// the rollback branches — they exist for kernels that fail mid-apply,
-/// and a real kernel can't be made to do that on cue.
-pub trait DataplaneApply {
-    fn apply(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError>;
+/// The operations the store needs to drive the box to a desired state,
+/// one per section. [`KernelApply`](crate::state::KernelApply) is the
+/// production impl; tests substitute a scripted fake, which is the only
+/// way to exercise the rollback branches — they exist for a kernel or an
+/// `/etc` that fails mid-apply, and neither can be made to do that on cue.
+///
+/// One trait rather than two so a single fake records both sections in
+/// order, which is what lets a test assert that a failed system apply
+/// unwound the dataplane change committed alongside it.
+pub trait SwitchApply {
+    fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError>;
+    fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError>;
 }
 
-impl DataplaneApply for SwitchManager {
-    fn apply(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
-        dataplane.apply_all(self)
-    }
+/// Which section's apply failed. Both rollback variants carry this
+/// because either section can be the one that broke.
+#[derive(Debug, Snafu)]
+pub enum ApplyError {
+    #[snafu(transparent)]
+    Dataplane { source: DataplaneError },
+
+    #[snafu(transparent)]
+    System { source: SystemApplyError },
 }
 
 /// The single writer for [`Config`], and the owner of rollback.
@@ -106,15 +134,15 @@ pub struct ConfigStore {
     running: Config,
     path: PathBuf,
     /// `running` is applied but not yet on disk: the previous commit's
-    /// save failed. Without this, retrying an identical commit would
-    /// diff as "no change" and report success while the config still
-    /// can't survive a reboot.
+    /// save failed. Purely informational — surfaced as a banner — since
+    /// every commit ends in a save unconditionally, so the retry needs
+    /// no flag to route it.
     unsaved: bool,
-    /// The kernel may not match `running`: an apply failed AND the
-    /// rollback failed partway. Without this, the operator's natural
-    /// recovery — re-committing the known-good config — would diff as
-    /// "no change" and report success without touching the kernel.
-    /// Cleared by any full apply of `running` that succeeds.
+    /// The box may not match `running`: an apply (or its rollback)
+    /// failed partway. Also purely informational: every commit and
+    /// reapply converges everything managed regardless, so there is no
+    /// skipped work for this flag to force. Cleared by any successful
+    /// converge.
     needs_reapply: bool,
     /// Write half of the lock-free snapshot handlers read from.
     /// Republished on every successful commit, so it can never drift
@@ -140,8 +168,17 @@ impl ConfigStore {
     }
 
     /// Whether the daemon is allowed to touch kernel network state.
-    pub fn managed(&self) -> bool {
-        self.running.system.manage_dataplane
+    /// Bootstrap is immutable while the daemon runs, so this is a
+    /// process-lifetime constant.
+    pub fn manages_dataplane(&self) -> bool {
+        self.running.bootstrap.manage_dataplane
+    }
+
+    /// Whether the daemon is allowed to touch OS state outside its own
+    /// config file: hostname, `/etc/hosts`, management addressing.
+    /// A process-lifetime constant, like `manages_dataplane`.
+    pub fn manages_system(&self) -> bool {
+        self.running.bootstrap.manage_system
     }
 
     /// The running config is not on disk (a save failed) and will be
@@ -151,27 +188,31 @@ impl ConfigStore {
         self.unsaved
     }
 
-    /// The kernel may not match `running` (a rollback failed partway).
-    /// The next managed commit or reapply converges and clears it.
+    /// The box may not match `running` (an apply or rollback failed
+    /// partway). The next successful commit or reapply converges and
+    /// clears it.
     pub fn needs_reapply(&self) -> bool {
         self.needs_reapply
     }
 
-    /// Force a full re-apply of the running dataplane config, ignoring
-    /// diffs. Used at boot and by the manual reconcile action, where the
-    /// kernel — not the previous config — is what may have drifted.
-    ///
-    /// The system section is deliberately not re-applied: the daemon
-    /// started with it, so there is nothing to converge.
-    pub fn reapply(&mut self, manager: &mut impl DataplaneApply) -> Result<(), DataplaneError> {
-        ensure!(self.managed(), ManagementDisabledSnafu);
-        self.running.dataplane.validate()?;
-        if let Err(e) = manager.apply(&self.running.dataplane) {
-            // The port reconcile keeps going past per-port failures, so
-            // a failed apply means partially applied — the kernel may no
-            // longer match `running`. This is the boot path and the
-            // manual reconcile, the two most likely places to diverge;
-            // without this, only a failed rollback raised the flag.
+    /// Converge the box to the running config. Used at boot and by the
+    /// manual reconcile action, where the box — not the config — is what
+    /// may have drifted. A config that manages nothing converges
+    /// trivially: this is then a successful no-op, not an error.
+    pub fn reapply(&mut self, applier: &mut impl SwitchApply) -> Result<(), ApplyError> {
+        // The running system section is always valid — load and commit
+        // both insist on it — but the dataplane section can be inherited
+        // invalid from a hand-edited file, and must not reach the kernel.
+        if self.running.bootstrap.manage_dataplane {
+            self.running
+                .dataplane
+                .validate()
+                .map_err(DataplaneError::from)?;
+        }
+        // The reconciles keep going past per-item failures, so a failed
+        // apply means partially applied — the box may no longer match
+        // `running` until a later converge succeeds.
+        if let Err(e) = Self::apply(applier, &self.running) {
             self.needs_reapply = true;
             return Err(e);
         }
@@ -179,74 +220,103 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// Converge the box to `config`: each managed section applied,
+    /// dataplane before system — an in-band management VLAN hangs off
+    /// the bridge, so the bridge and its VLAN membership must exist
+    /// first.
+    ///
+    /// The manage gates come from the bootstrap section, which is
+    /// immutable while the daemon runs — so within any commit, the
+    /// forward apply and the rollback are guaranteed to run under the
+    /// same gates. There is no "which config's flags govern the unwind"
+    /// question; the states that posed it are unrepresentable.
+    fn apply(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
+        if config.bootstrap.manage_dataplane {
+            applier.apply_dataplane(&config.dataplane)?;
+        }
+        if config.bootstrap.manage_system {
+            applier.apply_system(&config.system)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::apply`] in reverse section order, for the unwind: the
+    /// system section may reference dataplane objects, so it lets go
+    /// before the dataplane reverts.
+    fn rollback(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
+        if config.bootstrap.manage_system {
+            applier.apply_system(&config.system)?;
+        }
+        if config.bootstrap.manage_dataplane {
+            applier.apply_dataplane(&config.dataplane)?;
+        }
+        Ok(())
+    }
+
     /// Apply `new` as one transaction and make it the running config.
     ///
-    /// Sections only apply when they actually changed — diffing is free,
-    /// applying is not. Today only the dataplane has anything to apply:
-    /// every system field is either read from the published snapshot on
-    /// use (`users`) or consumed once at startup. A system setting that
-    /// grows real runtime effect (hostname, management addressing) adds
-    /// its apply — and its unwind — here.
+    /// Every commit converges everything the new config manages; there
+    /// is no change-detection here, because the applies plan against
+    /// observed state and are no-ops when converged. The one diff that
+    /// remains is a *guard*, not flow control: an edit to a section the
+    /// daemon doesn't manage would be accepted but never applied — the
+    /// failure mode a desired-state system must not have — so it is
+    /// refused outright.
     ///
-    /// On success the config is persisted and republished. The kernel is
+    /// On success the config is persisted and republished. The box is
     /// already at the new state by then, so a failed write still leaves
-    /// `new` running — the caller just learns it won't survive a restart.
+    /// `new` running — the caller just learns it won't survive a
+    /// restart.
     pub fn commit(
         &mut self,
         new: Config,
-        manager: &mut impl DataplaneApply,
+        applier: &mut impl SwitchApply,
     ) -> Result<(), CommitError> {
-        let (system_changed, dataplane_changed) = self.changes(&new);
-        if !system_changed && !dataplane_changed {
-            // "No change" against a running config that never reached
-            // disk is exactly the operator retrying after a failed save;
-            // reporting success without writing would strand the config
-            // in memory until an unrelated edit happened to flush it.
-            if self.unsaved {
-                self.running.save(&self.path)?;
-                self.unsaved = false;
-            }
-            return Ok(());
-        }
-
-        // Refuse up front, before anything is applied. Both inputs are
-        // known here, so an unmanaged dataplane edit never reaches a
-        // state that needs unwinding. The new value governs: a commit
-        // that enables management and changes ports in one go applies.
+        // Bootstrap is read-only at runtime: its fields were consumed at
+        // startup (listeners, TLS, the manage gates), so accepting an
+        // edit here would take effect only on some future restart —
+        // accepted-but-not-applied, the failure mode this store exists
+        // to rule out. Refusing also means it never needs re-validation:
+        // the running bootstrap was validated fatally at load.
         ensure!(
-            !dataplane_changed || new.system.manage_dataplane,
+            new.bootstrap == self.running.bootstrap,
+            BootstrapChangedSnafu
+        );
+        ensure!(
+            new.dataplane == self.running.dataplane || new.bootstrap.manage_dataplane,
             NotManagedSnafu
         );
-        // Only the sections this commit acts on are validated, so a bad
-        // dataplane inherited from a hand-edited file can't hold system
-        // edits hostage: it sits inert until a commit actually touches
-        // it. `dataplane_changed` includes the forced-apply cases, which
-        // is exactly when an unchanged section still needs to be valid.
-        if system_changed {
-            new.system.validate().context(SystemSnafu)?;
-        }
-        if dataplane_changed {
+        // No mirror guard for the system section yet: every current
+        // system field also acts inside the daemon (users, the mDNS/TLS
+        // identity), so no edit is a silent no-op with manage_system
+        // off. The first OS-only field — root password, management
+        // addressing — adds the guard here.
+
+        // The system section is validated unconditionally: it configures
+        // the daemon itself, managed or not. The dataplane only reaches
+        // the kernel when managed, so that's also when it must be valid
+        // — an invalid inherited section stays inert otherwise.
+        new.system.validate().context(SystemSnafu)?;
+        if new.bootstrap.manage_dataplane {
             new.dataplane.validate().context(DataplaneSnafu)?;
         }
 
-        if dataplane_changed && let Err(primary) = manager.apply(&new.dataplane) {
+        if let Err(primary) = Self::apply(applier, &new) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
-            if let Err(rollback) = manager.apply(&self.running.dataplane) {
-                tracing::error!(?rollback, "rollback failed; switch is inconsistent");
+            if let Err(rollback) = Self::rollback(applier, &self.running) {
+                tracing::error!(?rollback, "rollback failed; the box is inconsistent");
                 self.needs_reapply = true;
                 return Err(CommitError::RollbackFailed {
                     primary: Box::new(primary),
                     rollback: Box::new(rollback),
                 });
             }
-            // A successful rollback IS a full apply of `running`, which
-            // is exactly what any pending reapply was waiting for.
+            // A successful rollback IS a full converge of `running` —
+            // exactly what any pending reapply was waiting for.
             self.needs_reapply = false;
             return Err(CommitError::RolledBack { primary });
         }
-        if dataplane_changed {
-            self.needs_reapply = false;
-        }
+        self.needs_reapply = false;
 
         self.running = new;
         self.publish();
@@ -254,32 +324,8 @@ impl ConfigStore {
         self.running.save(&self.path)?;
         self.unsaved = false;
 
-        tracing::info!(
-            system = system_changed,
-            dataplane = dataplane_changed,
-            "committed config"
-        );
+        tracing::info!("committed config");
         Ok(())
-    }
-
-    /// Which sections a commit has to act on: (system, dataplane).
-    ///
-    /// Mostly a plain diff, with one exception: enabling
-    /// `manage_dataplane` is a system-section edit with a dataplane
-    /// consequence — the kernel was never converged while management
-    /// was off, so the flip forces an apply even though the dataplane
-    /// section itself is unchanged. Disabling it forces nothing: the
-    /// whole point of turning it off is that the kernel isn't touched.
-    fn changes(&self, new: &Config) -> (bool, bool) {
-        let system = new.system != self.running.system;
-        // `needs_reapply` only forces an apply the commit is allowed to
-        // run: with management off, forcing it would turn the operator's
-        // escape hatch (disable management, stop touching the kernel)
-        // into a NotManaged dead end.
-        let dataplane = new.dataplane != self.running.dataplane
-            || (new.system.manage_dataplane && !self.running.system.manage_dataplane)
-            || (self.needs_reapply && new.system.manage_dataplane);
-        (system, dataplane)
     }
 
     /// Republish the read snapshot. A plain store: the snapshot is just
@@ -307,6 +353,9 @@ pub enum PersistError {
     #[snafu(display("invalid config {}: {source}", path.display()))]
     Validate { source: SystemError, path: PathBuf },
 
+    #[snafu(display("invalid config {}: {source}", path.display()))]
+    ValidateBootstrap { source: BootError, path: PathBuf },
+
     #[snafu(display("failed to serialize config"))]
     Serialize { source: serde_json::Error },
 
@@ -330,18 +379,24 @@ pub enum CommitError {
     #[snafu(display("{}", DataplaneError::ManagementDisabled))]
     NotManaged,
 
-    #[snafu(display("apply failed; rolled back to the running config: {primary}"))]
-    RolledBack { primary: DataplaneError },
+    #[snafu(display(
+        "bootstrap settings (listeners, TLS, manage gates) are read-only \
+         while the daemon runs; edit config.json and restart areted"
+    ))]
+    BootstrapChanged,
 
-    /// Boxed: carrying two `DataplaneError`s inline would make every
+    #[snafu(display("apply failed; rolled back to the running config: {primary}"))]
+    RolledBack { primary: ApplyError },
+
+    /// Boxed: carrying two `ApplyError`s inline would make every
     /// commit's `Result` pay for the rarest, most terminal outcome.
     #[snafu(display(
         "apply failed AND rollback failed; the switch is inconsistent. \
          primary: {primary}; rollback: {rollback}"
     ))]
     RollbackFailed {
-        primary: Box<DataplaneError>,
-        rollback: Box<DataplaneError>,
+        primary: Box<ApplyError>,
+        rollback: Box<ApplyError>,
     },
 
     #[snafu(transparent)]
@@ -380,13 +435,13 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Both sections live in one file; a config that omits a section
+    /// All sections live in one file; a config that omits a section
     /// falls back to that section's defaults rather than failing.
     #[test]
     fn missing_section_uses_defaults() {
         let config: Config = serde_json::from_str(r#"{"system": {"domain": "sw1"}}"#).unwrap();
         assert_eq!(config.system.domain, "sw1");
-        assert_eq!(config.system.https_port, 443);
+        assert_eq!(config.bootstrap, BootConfig::default());
         assert_eq!(config.dataplane, DataplaneConfig::default());
     }
 
@@ -427,48 +482,76 @@ mod tests {
         config
     }
 
-    /// A store over a temp file. `manage_dataplane` stays false so the
-    /// dataplane path can be asserted on without writing to the kernel.
+    /// A store managing nothing, so an empty-scripted [`FakeApply`] is
+    /// the standing assertion that no apply ever runs through it.
     fn store(tag: &str) -> (ConfigStore, PathBuf, crate::state::ConfigReader) {
-        let path = temp_path(tag);
-        let _ = std::fs::remove_file(&path);
-        let config = base_config();
-        let (publisher, reader) = crate::state::config_channel(config.clone());
-        let store = ConfigStore::new(config, &path, publisher);
-        (store, path, reader)
+        store_with(tag, base_config())
     }
 
-    /// Opening a netlink socket is unprivileged; nothing in these tests
-    /// reaches a write, because no dataplane apply is ever allowed to run.
-    fn manager() -> SwitchManager {
-        SwitchManager::new().expect("netlink init")
-    }
-
-    /// A store whose config is managed, for driving commits through the
-    /// scripted [`FakeApply`] instead of a kernel.
+    /// A store whose config manages the dataplane.
     fn managed_store(tag: &str) -> (ConfigStore, PathBuf, crate::state::ConfigReader) {
+        let mut config = base_config();
+        config.bootstrap.manage_dataplane = true;
+        store_with(tag, config)
+    }
+
+    /// A store whose config manages the OS but not the dataplane.
+    fn system_managed_store(tag: &str) -> (ConfigStore, PathBuf, crate::state::ConfigReader) {
+        let mut config = base_config();
+        config.bootstrap.manage_system = true;
+        store_with(tag, config)
+    }
+
+    /// A store whose config manages both sections.
+    fn both_managed_store(tag: &str) -> (ConfigStore, PathBuf, crate::state::ConfigReader) {
+        let mut config = base_config();
+        config.bootstrap.manage_dataplane = true;
+        config.bootstrap.manage_system = true;
+        store_with(tag, config)
+    }
+
+    fn store_with(tag: &str, config: Config) -> (ConfigStore, PathBuf, crate::state::ConfigReader) {
         let path = temp_path(tag);
         let _ = std::fs::remove_file(&path);
-        let mut config = base_config();
-        config.system.manage_dataplane = true;
         let (publisher, reader) = crate::state::config_channel(config.clone());
         let store = ConfigStore::new(config, &path, publisher);
         (store, path, reader)
     }
 
-    /// Scripted dataplane: hands out one prepared result per apply and
-    /// records every desired state it was asked to drive. The recording
-    /// is what lets tests assert the rollback re-applied the *old*
-    /// config rather than merely that an error came back.
+    /// Which section an apply drove, with the desired state it was asked
+    /// to drive. One shared recording in call order: the ordering
+    /// assertions (dataplane before system, unwind reversed) read it.
+    #[derive(Debug, Clone, PartialEq)]
+    enum Applied {
+        Dataplane(DataplaneConfig),
+        System(SystemConfig),
+    }
+
+    /// Scripted applier: hands out one prepared result per call, per
+    /// section, and records every desired state it was asked to drive.
+    /// The recording is what lets tests assert the rollback re-applied
+    /// the *old* config rather than merely that an error came back; an
+    /// empty script panics on any call, which is the positive assertion
+    /// that no apply ran at all.
     struct FakeApply {
-        results: Vec<Result<(), DataplaneError>>,
-        applied: Vec<DataplaneConfig>,
+        dataplane_results: Vec<Result<(), DataplaneError>>,
+        system_results: Vec<Result<(), SystemApplyError>>,
+        applied: Vec<Applied>,
     }
 
     impl FakeApply {
-        fn scripted(results: Vec<Result<(), DataplaneError>>) -> Self {
+        /// Dataplane-only script; any system apply panics.
+        fn scripted(dataplane: Vec<Result<(), DataplaneError>>) -> Self {
+            Self::scripted_both(dataplane, vec![])
+        }
+
+        fn scripted_both(
+            dataplane: Vec<Result<(), DataplaneError>>,
+            system: Vec<Result<(), SystemApplyError>>,
+        ) -> Self {
             Self {
-                results,
+                dataplane_results: dataplane,
+                system_results: system,
                 applied: Vec::new(),
             }
         }
@@ -477,12 +560,24 @@ mod tests {
         fn failure() -> Result<(), DataplaneError> {
             Err(DataplaneError::ManagementDisabled)
         }
+
+        fn system_failure() -> Result<(), SystemApplyError> {
+            Err(SystemApplyError::Write {
+                source: std::io::Error::other("scripted failure"),
+                path: "/scripted".into(),
+            })
+        }
     }
 
-    impl DataplaneApply for FakeApply {
-        fn apply(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
-            self.applied.push(dataplane.clone());
-            self.results.remove(0)
+    impl SwitchApply for FakeApply {
+        fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
+            self.applied.push(Applied::Dataplane(dataplane.clone()));
+            self.dataplane_results.remove(0)
+        }
+
+        fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError> {
+            self.applied.push(Applied::System(system.clone()));
+            self.system_results.remove(0)
         }
     }
 
@@ -497,10 +592,76 @@ mod tests {
         let mut fake = FakeApply::scripted(vec![Ok(())]);
         store.commit(new.clone(), &mut fake).unwrap();
 
-        assert_eq!(fake.applied, vec![new.dataplane.clone()]);
+        assert_eq!(
+            fake.applied,
+            vec![Applied::Dataplane(new.dataplane.clone())]
+        );
         assert_eq!(store.running(), &new);
         assert_eq!(published.load().dataplane, new.dataplane);
         assert_eq!(Config::load(&path).unwrap().unwrap(), new);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The system section goes through the same transaction: with
+    /// manage_system on, a hostname edit drives a system apply, then
+    /// persists and republishes.
+    #[test]
+    fn system_managed_commit_applies_the_system_section() {
+        let (mut store, path, published) = system_managed_store("system-ok");
+        let mut new = store.running().clone();
+        new.system.hostname = "leaf-01".into();
+
+        let mut fake = FakeApply::scripted_both(vec![], vec![Ok(())]);
+        store.commit(new.clone(), &mut fake).unwrap();
+
+        assert_eq!(fake.applied, vec![Applied::System(new.system.clone())]);
+        assert_eq!(published.load().system.hostname, "leaf-01");
+        assert_eq!(Config::load(&path).unwrap().unwrap(), new);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The transaction across both sections, order pinned: dataplane
+    /// before system (an in-band management VLAN hangs off the bridge),
+    /// and the unwind exactly reversed — a failed commit's recording
+    /// reads as a palindrome.
+    #[test]
+    fn sections_apply_in_order_and_unwind_in_reverse() {
+        let (mut store, path, _) = both_managed_store("ordering");
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        new.system.hostname = "leaf-01".into();
+
+        let mut fake = FakeApply::scripted_both(vec![Ok(())], vec![Ok(())]);
+        store.commit(new.clone(), &mut fake).unwrap();
+        assert_eq!(
+            fake.applied,
+            vec![
+                Applied::Dataplane(new.dataplane.clone()),
+                Applied::System(new.system.clone()),
+            ]
+        );
+
+        let mut worse = new.clone();
+        worse.system.hostname = "leaf-02".into();
+        let mut fake = FakeApply::scripted_both(
+            vec![Ok(()), Ok(())],
+            vec![FakeApply::system_failure(), Ok(())],
+        );
+        let err = store.commit(worse.clone(), &mut fake).unwrap_err();
+
+        assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
+        assert_eq!(
+            fake.applied,
+            vec![
+                Applied::Dataplane(worse.dataplane.clone()),
+                Applied::System(worse.system.clone()),
+                Applied::System(new.system.clone()),
+                Applied::Dataplane(new.dataplane.clone()),
+            ],
+            "the unwind must run the sections in reverse"
+        );
 
         std::fs::remove_file(&path).unwrap();
     }
@@ -521,7 +682,10 @@ mod tests {
         assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
         assert_eq!(
             fake.applied,
-            vec![new.dataplane, before.dataplane.clone()],
+            vec![
+                Applied::Dataplane(new.dataplane),
+                Applied::Dataplane(before.dataplane.clone()),
+            ],
             "rollback must re-apply the old dataplane"
         );
         assert_eq!(store.running(), &before);
@@ -529,11 +693,42 @@ mod tests {
         assert!(!path.exists(), "a rolled-back commit must not persist");
     }
 
-    /// When the rollback fails too, the kernel no longer matches
-    /// `running` — the store must remember that, and the next managed
-    /// commit (even an identical one) must drive a full apply.
+    /// The bootstrap section is read-only at runtime: its fields were
+    /// consumed at startup, so a commit changing one would take effect
+    /// only on some future restart — accepted-but-not-applied. Refused
+    /// before anything is validated, applied, or written. This is also
+    /// what makes the manage gates process-lifetime constants, which is
+    /// what deletes the "commit flipped a gate and then failed" family
+    /// of rollback edge cases.
     #[test]
-    fn failed_rollback_forces_the_next_commit_to_reapply() {
+    fn bootstrap_changes_are_refused() {
+        let (mut store, path, published) = store("bootstrap-immutable");
+        let before = store.running().clone();
+
+        for break_it in [
+            |c: &mut Config| c.bootstrap.manage_dataplane = true,
+            |c: &mut Config| c.bootstrap.manage_system = true,
+            |c: &mut Config| c.bootstrap.https_port = 8443,
+            |c: &mut Config| c.bootstrap.listen = "127.0.0.1".into(),
+        ] {
+            let mut new = before.clone();
+            break_it(&mut new);
+            let mut fake = FakeApply::scripted(vec![]);
+            let err = store.commit(new, &mut fake).unwrap_err();
+            assert!(matches!(err, CommitError::BootstrapChanged), "got {err}");
+            assert!(fake.applied.is_empty());
+        }
+        assert_eq!(store.running(), &before);
+        assert_eq!(*published.load().clone(), before);
+        assert!(!path.exists(), "a refused commit must not write the file");
+    }
+
+    /// When the rollback fails too, the box no longer matches `running`
+    /// — the store must remember that for the UI. Recovery needs no
+    /// special routing: the next commit converges everything managed
+    /// anyway, even an identical config.
+    #[test]
+    fn failed_rollback_is_converged_by_the_next_commit() {
         let (mut store, path, _) = managed_store("rollback-failed");
         let before = store.running().clone();
         let mut new = before.clone();
@@ -545,34 +740,39 @@ mod tests {
             matches!(err, CommitError::RollbackFailed { .. }),
             "got {err}"
         );
+        assert!(store.needs_reapply());
         assert_eq!(store.running(), &before, "running must not advance");
 
-        // Re-committing the identical config would have diffed as "no
-        // change"; needs_reapply turns it into the convergence retry —
-        // which must also clear the flag and persist.
+        // The operator's natural recovery: re-commit the known-good
+        // config. It converges, clears the flag, and persists.
         let mut retry = FakeApply::scripted(vec![Ok(())]);
         store.commit(before.clone(), &mut retry).unwrap();
-        assert_eq!(retry.applied, vec![before.dataplane.clone()]);
+        assert_eq!(
+            retry.applied,
+            vec![Applied::Dataplane(before.dataplane.clone())]
+        );
         assert!(!store.needs_reapply());
         assert_eq!(Config::load(&path).unwrap().unwrap(), before);
 
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// reapply refuses to touch the kernel while management is off —
-    /// the guard that keeps the manual reconcile button from writing to
-    /// a dev machine — and clears needs_reapply on success.
+    /// With nothing managed there is nothing to converge: reapply is a
+    /// successful no-op, not an error. The empty script is the proof no
+    /// apply ran — the guard that keeps the manual reconcile button
+    /// from writing to a dev machine.
     #[test]
-    fn reapply_respects_the_management_gate() {
-        let (mut store, _path, _) = store("reapply-gate");
+    fn unmanaged_reapply_converges_nothing() {
+        let (mut store, _path, _) = store("reapply-unmanaged");
         let mut fake = FakeApply::scripted(vec![]);
-        let err = store.reapply(&mut fake).unwrap_err();
-        assert!(
-            matches!(err, DataplaneError::ManagementDisabled),
-            "got {err}"
-        );
-        assert!(fake.applied.is_empty(), "nothing may be applied unmanaged");
+        store.reapply(&mut fake).unwrap();
+        assert!(fake.applied.is_empty());
+    }
 
+    /// A managed reapply drives the full running config and clears
+    /// needs_reapply — this is the boot path and the manual reconcile.
+    #[test]
+    fn managed_reapply_applies_and_clears_needs_reapply() {
         let (mut store, _path, _) = managed_store("reapply-managed");
         store.needs_reapply = true;
         let mut fake = FakeApply::scripted(vec![Ok(())]);
@@ -583,9 +783,8 @@ mod tests {
 
     /// A failed reapply means partially applied — the port reconcile
     /// continues past per-port failures — so it must raise the same
-    /// flag a failed rollback does. This is the boot path: without it,
-    /// a switch whose startup apply failed showed no banner and a
-    /// system-only commit would never force convergence.
+    /// flag a failed rollback does. Without it, a switch whose startup
+    /// apply failed would show no banner.
     #[test]
     fn failed_reapply_sets_needs_reapply() {
         let (mut store, _path, _) = managed_store("reapply-failed");
@@ -604,7 +803,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.json");
         let mut config = base_config();
-        config.system.manage_dataplane = true;
+        config.bootstrap.manage_dataplane = true;
         let (publisher, published) = crate::state::config_channel(config.clone());
         let mut store = ConfigStore::new(config, &path, publisher);
 
@@ -617,14 +816,18 @@ mod tests {
         let err = store.commit(new.clone(), &mut fake).unwrap_err();
 
         assert!(matches!(err, CommitError::Persist { .. }), "got {err}");
-        assert_eq!(fake.applied, vec![new.dataplane.clone()]);
+        assert_eq!(
+            fake.applied,
+            vec![Applied::Dataplane(new.dataplane.clone())]
+        );
         assert_eq!(store.running(), &new);
         assert_eq!(published.load().dataplane, new.dataplane);
+        assert!(store.unsaved());
     }
 
-    /// A successful rollback IS a full apply of `running` — exactly the
-    /// convergence a pending needs_reapply was waiting for, so it
-    /// clears the flag even though the commit itself failed.
+    /// A successful rollback IS a full converge of `running` — exactly
+    /// what a pending needs_reapply was waiting for, so it clears the
+    /// flag even though the commit itself failed.
     #[test]
     fn successful_rollback_clears_needs_reapply() {
         let (mut store, _path, _) = managed_store("rollback-clears");
@@ -641,22 +844,23 @@ mod tests {
 
     /// A pending save must survive an unrelated rolled-back commit: the
     /// rollback path returns before the save, so `unsaved` stays set
-    /// and the eventual identical re-commit still retries the write.
+    /// and the eventual re-commit still retries the write.
     #[test]
     fn unsaved_survives_a_rolled_back_commit() {
         let dir = std::env::temp_dir().join(format!("areted-unsaved-rb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.json");
         let mut config = base_config();
-        config.system.manage_dataplane = true;
+        config.bootstrap.manage_dataplane = true;
         let (publisher, _reader) = crate::state::config_channel(config.clone());
         let mut store = ConfigStore::new(config, &path, publisher);
 
-        // Commit A: system-only, applies nothing, save fails (no dir).
+        // Commit A: a system-only edit. The managed dataplane still
+        // converges (one Ok consumed); the save fails (no dir).
         let mut a = store.running().clone();
         a.system.domain = "sw1".into();
         let err = store
-            .commit(a.clone(), &mut FakeApply::scripted(vec![]))
+            .commit(a.clone(), &mut FakeApply::scripted(vec![Ok(())]))
             .unwrap_err();
         assert!(matches!(err, CommitError::Persist { .. }), "got {err}");
         assert!(store.unsaved());
@@ -669,10 +873,12 @@ mod tests {
         assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
         assert!(store.unsaved(), "rollback must not clear the pending save");
 
-        // Disk fixed: the identical no-change commit retries the write,
-        // with no apply (empty script would panic on one).
+        // Disk fixed: re-committing the identical config converges and
+        // finally lands the write.
         std::fs::create_dir_all(&dir).unwrap();
-        store.commit(a, &mut FakeApply::scripted(vec![])).unwrap();
+        store
+            .commit(a, &mut FakeApply::scripted(vec![Ok(())]))
+            .unwrap();
         assert!(!store.unsaved());
         assert_eq!(&Config::load(&path).unwrap().unwrap(), store.running());
 
@@ -691,43 +897,52 @@ mod tests {
         let mut fake = FakeApply::scripted(vec![]);
         let err = store.reapply(&mut fake).unwrap_err();
 
-        assert!(matches!(err, DataplaneError::Invalid { .. }), "got {err}");
+        assert!(
+            matches!(
+                err,
+                ApplyError::Dataplane {
+                    source: DataplaneError::Invalid { .. }
+                }
+            ),
+            "got {err}"
+        );
         assert!(fake.applied.is_empty());
     }
 
-    /// The question this design turns on: a system-only change must not
-    /// drag the dataplane through an apply, and vice versa. Diffing is
-    /// free; applying is what costs, so the gate is on the apply.
-    ///
-    /// The store here has `manage_dataplane` off, so this commit
-    /// succeeding proves the dataplane path never ran: any attempt to
-    /// apply it would have been refused.
+    /// A system-only change on a box managing nothing touches neither
+    /// the kernel nor the OS — the empty script is the proof — but still
+    /// persists and republishes, all sections in one file.
     #[test]
     fn system_only_change_does_not_touch_the_dataplane() {
         let (mut store, path, published) = store("system-only");
         let mut new = store.running().clone();
-        new.system.https_port = 8443;
+        new.system.domain = "example.net".into();
         new.system.users[0].password_hash = "y".into();
 
-        store.commit(new, &mut manager()).unwrap();
+        store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
 
-        // Persisted and republished, both sections in one file.
         let on_disk = Config::load(&path).unwrap().unwrap();
-        assert_eq!(on_disk.system.https_port, 8443);
-        assert_eq!(published.load().system.https_port, 8443);
+        assert_eq!(on_disk.system.domain, "example.net");
+        assert_eq!(published.load().system.domain, "example.net");
 
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Committing the running config is a no-op: no apply, no write.
+    /// Commit ends in a save unconditionally — even a no-change commit
+    /// writes the file. That one rule is what makes "retry after a
+    /// failed save" work with no special case: the retry is just a
+    /// commit like any other.
     #[test]
-    fn unchanged_commit_is_a_noop() {
-        let (mut store, path, _) = store("noop");
+    fn even_an_unchanged_commit_persists() {
+        let (mut store, path, _) = store("noop-persists");
         let same = store.running().clone();
 
-        store.commit(same, &mut manager()).unwrap();
+        store
+            .commit(same, &mut FakeApply::scripted(vec![]))
+            .unwrap();
 
-        assert!(!path.exists(), "a no-op commit should not write the file");
+        assert_eq!(&Config::load(&path).unwrap().unwrap(), store.running());
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// With management off, a dataplane change is refused — and the
@@ -739,28 +954,30 @@ mod tests {
         let mut new = store.running().clone();
         new.dataplane.ports.push(PortConfig::new("swp1"));
 
-        let err = store.commit(new, &mut manager()).unwrap_err();
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.commit(new, &mut fake).unwrap_err();
 
         assert!(matches!(err, CommitError::NotManaged), "got {err}");
+        assert!(fake.applied.is_empty());
         assert!(store.running().dataplane.ports.is_empty());
         assert!(published.load().dataplane.ports.is_empty());
         assert!(!path.exists(), "a refused commit should not write the file");
     }
 
-    /// An invalid dataplane section is rejected before anything is
-    /// applied — even when the same commit enables management, so the
-    /// unmanaged gate can't be what saved us.
+    /// An invalid dataplane edit is rejected before anything is applied,
+    /// on the managed store where the apply would otherwise run.
     #[test]
     fn invalid_dataplane_config_is_rejected_before_apply() {
-        let (mut store, path, _) = store("invalid-dataplane");
+        let (mut store, path, _) = managed_store("invalid-dataplane");
         let mut new = store.running().clone();
-        new.system.manage_dataplane = true;
         new.dataplane.ports.push(PortConfig::new("swp1"));
         new.dataplane.ports.push(PortConfig::new("swp1"));
 
-        let err = store.commit(new, &mut manager()).unwrap_err();
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.commit(new, &mut fake).unwrap_err();
 
         assert!(matches!(err, CommitError::Dataplane { .. }), "got {err}");
+        assert!(fake.applied.is_empty());
         assert!(store.running().dataplane.ports.is_empty());
         assert!(!path.exists());
     }
@@ -771,20 +988,21 @@ mod tests {
     fn invalid_system_config_is_rejected_before_apply() {
         let (mut store, path, _) = store("invalid");
         let mut new = store.running().clone();
-        new.system.listen = "eth0".into();
+        new.system.hostname = "not_a_label".into();
 
-        let err = store.commit(new, &mut manager()).unwrap_err();
+        let err = store
+            .commit(new, &mut FakeApply::scripted(vec![]))
+            .unwrap_err();
 
         assert!(matches!(err, CommitError::System { .. }), "got {err}");
-        assert_eq!(store.running().system.listen, "0.0.0.0");
+        assert_eq!(store.running().system.hostname, "arete");
         assert!(!path.exists());
     }
 
     /// A commit whose apply succeeded but whose save failed leaves the
     /// config live in memory; the operator's natural next move is to
-    /// retry the identical edit. That retry diffs as "no change" — it
-    /// must retry the write, not report success while the config would
-    /// still be lost on reboot.
+    /// retry the identical edit. Since every commit ends in a save,
+    /// the retry lands the write with no special routing.
     #[test]
     fn failed_save_is_retried_by_an_identical_commit() {
         let dir = std::env::temp_dir().join(format!("areted-retry-{}", std::process::id()));
@@ -795,17 +1013,19 @@ mod tests {
         let mut store = ConfigStore::new(config, &path, publisher);
 
         // The parent directory doesn't exist, so the save fails after
-        // the commit already applied and republished.
+        // the commit already republished.
         let mut new = store.running().clone();
         new.system.domain = "sw1".into();
-        let err = store.commit(new.clone(), &mut manager()).unwrap_err();
+        let err = store
+            .commit(new.clone(), &mut FakeApply::scripted(vec![]))
+            .unwrap_err();
         assert!(matches!(err, CommitError::Persist { .. }), "got {err}");
         assert_eq!(store.running().system.domain, "sw1", "config stays live");
 
         // Once the underlying problem is fixed, retrying the identical
         // edit must actually write the file.
         std::fs::create_dir_all(&dir).unwrap();
-        store.commit(new, &mut manager()).unwrap();
+        store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
         let on_disk = Config::load(&path).unwrap().unwrap();
         assert_eq!(on_disk.system.domain, "sw1");
 
@@ -813,8 +1033,9 @@ mod tests {
     }
 
     /// An invalid dataplane inherited from a hand-edited file must not
-    /// hold system edits hostage: commit validates only the sections it
-    /// acts on, so the bad section sits inert until actually touched.
+    /// hold system edits hostage: the section is only validated when
+    /// it's managed — which is also the only time it's applied — so the
+    /// bad section sits inert until management is turned on.
     #[test]
     fn system_edit_commits_over_an_invalid_inherited_dataplane() {
         let (mut store, path, _) = store("inherited-bad-dataplane");
@@ -825,24 +1046,20 @@ mod tests {
 
         let mut new = store.running().clone();
         new.system.domain = "sw1".into();
-        // An empty script panics on any apply — the assertion that the
-        // dataplane path never ran, not just that commit returned Ok.
         store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
 
         assert_eq!(store.running().system.domain, "sw1");
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// The one case where section-scoped validation has teeth: the
-    /// dataplane section is unchanged but invalid, and a forced apply
-    /// (here needs_reapply) is about to drive it — the commit must be
-    /// rejected as Dataplane before anything reaches the kernel.
+    /// The counterpart with teeth: a managed dataplane is *always*
+    /// applied, so it must always be valid — even when the section is
+    /// unchanged and the commit is about something else entirely.
     #[test]
-    fn forced_apply_still_validates_an_unchanged_dataplane() {
-        let (mut store, path, _) = managed_store("forced-validate");
+    fn managed_commit_validates_an_unchanged_dataplane() {
+        let (mut store, path, _) = managed_store("managed-validates");
         store.running.dataplane.ports.push(PortConfig::new("swp1"));
         store.running.dataplane.ports.push(PortConfig::new("swp1"));
-        store.needs_reapply = true;
 
         let same = store.running().clone();
         let mut fake = FakeApply::scripted(vec![]);
@@ -871,56 +1088,6 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Enabling management must count as a dataplane change even though
-    /// it lives in the system section: the kernel was never converged
-    /// while it was off, so the enabling commit has to run the apply.
-    /// Disabling it must not — turning management off is precisely the
-    /// promise not to touch the kernel.
-    #[test]
-    fn enabling_management_forces_a_dataplane_apply() {
-        let (mut store, _path, _) = store("enable-managed");
-
-        let mut enable = store.running().clone();
-        enable.system.manage_dataplane = true;
-        let (system, dataplane) = store.changes(&enable);
-        assert!(system);
-        assert!(dataplane, "the flip alone must schedule an apply");
-
-        // Flag already on and staying on: back to a plain diff.
-        store.running.system.manage_dataplane = true;
-        let (_, dataplane) = store.changes(&enable);
-        assert!(!dataplane);
-
-        // Turning it off applies nothing.
-        let mut disable = store.running().clone();
-        disable.system.manage_dataplane = false;
-        let (system, dataplane) = store.changes(&disable);
-        assert!(system);
-        assert!(!dataplane);
-    }
-
-    /// After a failed rollback the kernel no longer matches `running`,
-    /// so re-committing the identical config must schedule an apply
-    /// instead of diffing as "no change" — but only while management is
-    /// on: with it off, forcing the apply would turn the operator's
-    /// escape hatch into a NotManaged dead end.
-    #[test]
-    fn needs_reapply_forces_an_apply_only_while_managed() {
-        let (mut store, _path, _) = store("needs-reapply");
-        store.running.system.manage_dataplane = true;
-        store.needs_reapply = true;
-
-        let same = store.running().clone();
-        let (system, dataplane) = store.changes(&same);
-        assert!(!system);
-        assert!(dataplane, "identical commit must still re-apply");
-
-        let mut disable = store.running().clone();
-        disable.system.manage_dataplane = false;
-        let (_, dataplane) = store.changes(&disable);
-        assert!(!dataplane, "disabling management must not force an apply");
-    }
-
     /// A commit republishes the read snapshot as-is: the snapshot is the
     /// config and nothing else, so there is no adjacent state (like a
     /// session key) that a republish could accidentally reset.
@@ -930,7 +1097,7 @@ mod tests {
 
         let mut new = store.running().clone();
         new.system.domain = "sw1".into();
-        store.commit(new, &mut manager()).unwrap();
+        store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
 
         assert_eq!(published.load().system.domain, "sw1");
         std::fs::remove_file(&path).unwrap();

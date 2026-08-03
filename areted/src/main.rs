@@ -70,17 +70,20 @@ async fn main() {
     let config = Config::load(&config_path)
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|| panic!("no config file at {}", config_path.display()));
-    let sys = &config.system;
-    let domain = sys.domain.clone();
-    let listen = sys.listen.clone();
-    let https_port = sys.https_port;
-    let http_port = sys.http_port;
-    let mdns_enabled = sys.mdns;
-    let mdns_iface = sys.mdns_iface.clone();
-    let manage_dataplane = sys.manage_dataplane;
-    let manage_sensors = sys.manage_sensors;
+    // Bootstrap fields are consumed here, once, and nowhere else — the
+    // section is immutable while the daemon runs (commit refuses edits
+    // to it), so copying them out cannot go stale.
+    let boot = &config.bootstrap;
+    let domain = config.system.domain.clone();
+    let listen = boot.listen.clone();
+    let https_port = boot.https_port;
+    let http_port = boot.http_port;
+    let mdns_enabled = boot.mdns;
+    let mdns_iface = boot.mdns_iface.clone();
+    let manage_dataplane = boot.manage_dataplane;
+    let manage_sensors = boot.manage_sensors;
 
-    let tls_config = tls::init_tls(sys).expect("Failed to initialize TLS");
+    let tls_config = tls::init_tls(&config).expect("Failed to initialize TLS");
 
     // The store owns the write half of the snapshot and publishes on
     // every commit, so what handlers read can never drift from what the
@@ -91,12 +94,14 @@ async fn main() {
     let session_key = Arc::new(auth::HmacKey::generate());
     let mut store = ConfigStore::new(config, &config_path, publisher);
 
-    let mut manager = netlink_arena::SwitchManager::new().expect("netlink init");
-    if manage_dataplane {
-        if let Err(e) = store.reapply(&mut manager) {
-            tracing::error!("startup dataplane apply failed: {e}");
-        }
-    } else {
+    let mut kernel =
+        state::KernelApply::new(netlink_arena::SwitchManager::new().expect("netlink init"));
+    // Converge the box to the running config. A config that manages
+    // nothing converges trivially, so this is safe to run unconditionally.
+    if let Err(e) = store.reapply(&mut kernel) {
+        tracing::error!("startup apply failed: {e}");
+    }
+    if !manage_dataplane {
         tracing::info!("manage_dataplane disabled; kernel network state will not be touched");
     }
 
@@ -107,7 +112,7 @@ async fn main() {
         tracing::info!("manage_sensors disabled; not instantiating platform i2c sensors");
     }
     let switch: SharedSwitch = Arc::new(tokio::sync::Mutex::new(Switch {
-        manager,
+        kernel,
         store,
         model,
     }));

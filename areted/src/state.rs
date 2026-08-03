@@ -17,9 +17,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use salvo::prelude::*;
 
+use crate::api::system::SystemApplyError;
 use crate::auth::HmacKey;
+use crate::config::dataplane::{DataplaneConfig, DataplaneError};
 use crate::config::device_map::SwitchModel;
-use crate::config::{Config, ConfigStore};
+use crate::config::system::SystemConfig;
+use crate::config::{Config, ConfigStore, SwitchApply};
 
 /// Read half of the config snapshot. Freely cloneable; can only load.
 #[derive(Clone)]
@@ -53,11 +56,39 @@ pub fn config_channel(initial: Config) -> (ConfigPublisher, ConfigReader) {
 /// life of the process; rotating it would log every operator out.
 pub type SessionKey = Arc<HmacKey>;
 
-/// Switch state shared across handlers: the netlink connection and the
-/// config store. One lock guards both so a reconcile can't race a
-/// config edit.
-pub struct Switch {
+/// The production [`SwitchApply`]: the real kernel over netlink, the
+/// real `/etc` under `/`. A separate struct from [`Switch`] so a
+/// handler can borrow it and the store mutably at the same time —
+/// commit takes both.
+pub struct KernelApply {
     pub manager: netlink_arena::SwitchManager,
+    files: crate::api::system::SystemFiles,
+}
+
+impl KernelApply {
+    pub fn new(manager: netlink_arena::SwitchManager) -> Self {
+        Self {
+            manager,
+            files: crate::api::system::SystemFiles::live(),
+        }
+    }
+}
+
+impl SwitchApply for KernelApply {
+    fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
+        dataplane.apply_all(&mut self.manager)
+    }
+
+    fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError> {
+        crate::api::system::apply_all(&self.files, system)
+    }
+}
+
+/// Switch state shared across handlers: the kernel-facing half (netlink
+/// connection plus system-file access) and the config store. One lock
+/// guards both so a reconcile can't race a config edit.
+pub struct Switch {
+    pub kernel: KernelApply,
     pub store: ConfigStore,
     /// Hardware model, detected from DMI once at startup.
     pub model: SwitchModel,

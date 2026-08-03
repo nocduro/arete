@@ -172,7 +172,9 @@ pub enum DataplaneError {
     ))]
     PortReconcile { errors: Vec<ports::PortsError> },
 
-    #[snafu(display("dataplane management is disabled (system.manage_dataplane in config.json)"))]
+    #[snafu(display(
+        "dataplane management is disabled (bootstrap.manage_dataplane in config.json)"
+    ))]
     ManagementDisabled,
 }
 

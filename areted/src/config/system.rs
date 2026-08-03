@@ -1,10 +1,10 @@
 //! System configuration: the daemon and the OS around it.
 //!
-//! Distinct from the dataplane section, which is the switching hardware.
-//! Both are sections of the same [`Config`](super::Config) and commit
-//! together, but only a section that changed is applied.
-
-use std::net::IpAddr;
+//! Distinct from the dataplane section (the switching hardware) and the
+//! bootstrap section (settings consumed once at startup — see
+//! [`bootstrap`](super::bootstrap)). Every field here acts at runtime:
+//! read live from the published snapshot (`users`), or reconciled onto
+//! the OS by the system apply (`hostname`).
 
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
@@ -17,38 +17,23 @@ pub struct UserEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemConfig {
-    #[serde(default = "default_domain")]
+    /// The box's name, as a single DNS label. Source of truth for
+    /// `/etc/hostname`, `/etc/hosts`, the live `sethostname`, and the
+    /// mDNS name — all of which used to be set behind the daemon's back
+    /// by `arete-apply-config`.
+    #[serde(default = "default_hostname")]
+    pub hostname: String,
+    /// DNS domain the box belongs to, or empty for none. Combined with
+    /// `hostname` by [`SystemConfig::fqdn`].
+    ///
+    /// This used to be the *web* identity (the redirect target and first
+    /// TLS SAN) rather than a DNS domain. Those are now derived from
+    /// `hostname` + this, so an old config's `"domain": "arete"` yields
+    /// the FQDN `arete.arete` in a certificate SAN until it is reseeded —
+    /// cosmetic on a self-signed cert, and the redirect no longer depends
+    /// on it at all.
+    #[serde(default)]
     pub domain: String,
-    #[serde(default = "default_listen")]
-    pub listen: String,
-    #[serde(default = "default_https_port")]
-    pub https_port: u16,
-    #[serde(default = "default_http_port")]
-    pub http_port: u16,
-    #[serde(default)]
-    pub sans: Vec<String>,
-    #[serde(default = "default_certs_dir")]
-    pub certs_dir: String,
-    /// Allow the daemon to mutate kernel network state at all: boot
-    /// apply, config commits, and manual reconcile/bridge actions.
-    /// Off by default so accidentally running areted on a dev machine
-    /// can't clobber its network config; the switch image enables it.
-    #[serde(default)]
-    pub manage_dataplane: bool,
-    /// Allow instantiating the platform's extra i2c sensor chips at
-    /// startup (writes to /sys/bus/i2c/.../new_device). On by default:
-    /// unlike manage_dataplane this only runs after a positive
-    /// Mellanox/NVIDIA DMI vendor+model match, so it can't fire on a
-    /// dev machine; the flag is the operator off-switch.
-    #[serde(default = "default_true")]
-    pub manage_sensors: bool,
-    /// Answer mDNS queries for <hostname>.local and advertise the web
-    /// UI over DNS-SD on the management interface. Off by default.
-    #[serde(default)]
-    pub mdns: bool,
-    /// Interface the mDNS responder binds to.
-    #[serde(default = "default_mdns_iface")]
-    pub mdns_iface: String,
     #[serde(default)]
     pub users: Vec<UserEntry>,
 }
@@ -56,65 +41,31 @@ pub struct SystemConfig {
 impl Default for SystemConfig {
     fn default() -> Self {
         Self {
-            domain: default_domain(),
-            listen: default_listen(),
-            https_port: default_https_port(),
-            http_port: default_http_port(),
-            sans: Vec::new(),
-            certs_dir: default_certs_dir(),
-            manage_dataplane: false,
-            manage_sensors: true,
-            mdns: false,
-            mdns_iface: default_mdns_iface(),
+            hostname: default_hostname(),
+            domain: String::new(),
             users: Vec::new(),
         }
     }
 }
 
-fn default_domain() -> String {
+fn default_hostname() -> String {
     "arete".to_string()
-}
-fn default_mdns_iface() -> String {
-    "eth0".to_string()
-}
-fn default_certs_dir() -> String {
-    "certs".to_string()
-}
-fn default_listen() -> String {
-    "0.0.0.0".to_string()
-}
-fn default_https_port() -> u16 {
-    443
-}
-fn default_http_port() -> u16 {
-    80
-}
-fn default_true() -> bool {
-    true
 }
 
 impl SystemConfig {
     /// Reject configs the daemon can't act on, at load and before every
-    /// apply. Catching a bad listen address here turns a boot failure
-    /// after the next restart into a rejected commit now.
+    /// apply.
     pub fn validate(&self) -> Result<(), SystemError> {
         ensure!(
-            self.listen.parse::<IpAddr>().is_ok(),
-            ListenAddrSnafu {
-                addr: self.listen.clone()
+            valid_hostname(&self.hostname),
+            HostnameSnafu {
+                hostname: self.hostname.clone()
             }
         );
         ensure!(
-            self.https_port != 0 && self.http_port != 0 && self.https_port != self.http_port,
-            PortsSnafu {
-                http: self.http_port,
-                https: self.https_port,
-            }
-        );
-        ensure!(
-            crate::util::valid_ifname(&self.mdns_iface),
-            MdnsIfaceSnafu {
-                iface: self.mdns_iface.clone()
+            valid_domain(&self.domain),
+            DomainSnafu {
+                domain: self.domain.clone()
             }
         );
         ensure!(!self.users.is_empty(), NoUsersSnafu);
@@ -124,18 +75,60 @@ impl SystemConfig {
     pub fn find_user(&self, username: &str) -> Option<&UserEntry> {
         self.users.iter().find(|u| u.username == username)
     }
+
+    /// The box's fully-qualified name: `hostname.domain`, or bare
+    /// `hostname` when no domain is set.
+    ///
+    /// This is the web identity — the TLS SAN and the HTTPS redirect
+    /// fallback — so it is derived rather than separately configurable.
+    /// Two fields that must agree to work is a config you can get wrong.
+    pub fn fqdn(&self) -> String {
+        if self.domain.is_empty() {
+            self.hostname.clone()
+        } else {
+            format!("{}.{}", self.hostname, self.domain)
+        }
+    }
+}
+
+/// Whether `label` is a usable single DNS label: 1–63 bytes, ASCII
+/// alphanumeric plus `-`, and not starting or ending with `-`.
+///
+/// Deliberately stricter than `/etc/hostname` allows and stricter than
+/// the old `arete-config.txt` regex in one respect: no dots. A dot would
+/// make `fqdn()` produce a name with the domain in the middle, and the
+/// mDNS responder only ever answers for the first label anyway — so an
+/// FQDN here is a config whose parts silently disagree.
+fn valid_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+fn valid_hostname(hostname: &str) -> bool {
+    valid_label(hostname)
+}
+
+/// Whether `domain` is a usable DNS domain: empty (none), or dot-joined
+/// labels within the 253-byte name limit.
+fn valid_domain(domain: &str) -> bool {
+    domain.is_empty() || (domain.len() <= 253 && domain.split('.').all(valid_label))
 }
 
 #[derive(Debug, Snafu)]
 pub enum SystemError {
-    #[snafu(display("listen address {addr:?} is not an IP address"))]
-    ListenAddr { addr: String },
+    #[snafu(display(
+        "hostname {hostname:?} is not a single DNS label \
+         (1-63 characters of a-z, 0-9 and -, not starting or ending with -)"
+    ))]
+    Hostname { hostname: String },
 
-    #[snafu(display("http_port ({http}) and https_port ({https}) must be non-zero and different"))]
-    Ports { http: u16, https: u16 },
-
-    #[snafu(display("{iface:?} is not a valid interface name for mdns_iface"))]
-    MdnsIface { iface: String },
+    #[snafu(display("domain {domain:?} is not a valid DNS domain"))]
+    Domain { domain: String },
 
     #[snafu(display("at least one user must be configured, or nobody can log in"))]
     NoUsers,
@@ -158,27 +151,41 @@ mod tests {
     #[test]
     fn rejects_unusable_configs() {
         let cases: Vec<(&str, Box<dyn Fn(&mut SystemConfig)>)> = vec![
-            (
-                "listen",
-                Box::new(|c: &mut SystemConfig| c.listen = "not-an-ip".into()),
-            ),
-            (
-                "same ports",
-                Box::new(|c: &mut SystemConfig| c.http_port = c.https_port),
-            ),
-            (
-                "zero port",
-                Box::new(|c: &mut SystemConfig| c.http_port = 0),
-            ),
-            (
-                "empty iface",
-                Box::new(|c: &mut SystemConfig| c.mdns_iface = String::new()),
-            ),
-            (
-                "iface too long",
-                Box::new(|c: &mut SystemConfig| c.mdns_iface = "e".repeat(16)),
-            ),
             ("no users", Box::new(|c: &mut SystemConfig| c.users.clear())),
+            (
+                "empty hostname",
+                Box::new(|c: &mut SystemConfig| c.hostname = String::new()),
+            ),
+            (
+                "hostname too long",
+                Box::new(|c: &mut SystemConfig| c.hostname = "a".repeat(64)),
+            ),
+            (
+                "hostname with underscore",
+                Box::new(|c: &mut SystemConfig| c.hostname = "leaf_01".into()),
+            ),
+            // An FQDN here would put the domain in the middle of fqdn()
+            // and be truncated to its first label by the mDNS responder.
+            (
+                "hostname with a dot",
+                Box::new(|c: &mut SystemConfig| c.hostname = "leaf-01.example.net".into()),
+            ),
+            (
+                "hostname leading dash",
+                Box::new(|c: &mut SystemConfig| c.hostname = "-leaf".into()),
+            ),
+            (
+                "hostname trailing dash",
+                Box::new(|c: &mut SystemConfig| c.hostname = "leaf-".into()),
+            ),
+            (
+                "domain with an empty label",
+                Box::new(|c: &mut SystemConfig| c.domain = "example..net".into()),
+            ),
+            (
+                "domain with a trailing dot",
+                Box::new(|c: &mut SystemConfig| c.domain = "example.net.".into()),
+            ),
         ];
         for (name, break_it) in cases {
             let mut config = valid();
@@ -186,5 +193,24 @@ mod tests {
             assert!(config.validate().is_err(), "{name} should be rejected");
         }
         assert!(valid().validate().is_ok());
+    }
+
+    /// The empty domain is the shipped default, so it must be accepted —
+    /// and the defaults as a whole must pass, or nothing boots.
+    #[test]
+    fn accepts_a_bare_hostname_with_no_domain() {
+        let config = valid();
+        assert_eq!(config.domain, "");
+        assert!(config.validate().is_ok());
+        assert_eq!(config.fqdn(), "arete");
+    }
+
+    #[test]
+    fn fqdn_joins_hostname_and_domain() {
+        let mut config = valid();
+        config.hostname = "leaf-01".into();
+        config.domain = "example.net".into();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.fqdn(), "leaf-01.example.net");
     }
 }

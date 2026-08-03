@@ -26,7 +26,7 @@ pub async fn reconcile_all(depot: &mut Depot, res: &mut Response) {
 
     // The operator clicked a button; the outcome goes to them, not
     // only to the log — a silent redirect reads as success.
-    if let Err(e) = sw.store.reapply(&mut sw.manager) {
+    if let Err(e) = sw.store.reapply(&mut sw.kernel) {
         tracing::error!("Applying config: {e}");
         res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
         res.render(format!("reconcile failed: {e}"));

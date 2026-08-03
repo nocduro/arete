@@ -1,12 +1,14 @@
 {
-  "system": {
-    "domain": "arete",
+  "bootstrap": {
     "listen": "0.0.0.0",
     "https_port": 443,
     "http_port": 80,
     "certs_dir": "/etc/areted/certs",
     "manage_dataplane": true,
-    "mdns": true,
+    "mdns": true
+  },
+  "system": {
+    "hostname": "arete",
     "users": [
       {
         "username": "admin",
