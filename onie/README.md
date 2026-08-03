@@ -17,12 +17,16 @@ The resulting installer is a .bin file.
 
 Drop an `arete-config.txt` next to the installer .bin on the USB drive.
 The installer copies it to the config partition; the `arete-firstboot`
-service applies it on first boot (apply logic lives in
-`rootfs/overlay/usr/sbin/arete-apply-config`). CRLF line endings are
-handled, so editing the file on Windows is fine.
+service applies it on first boot: the seed merges into
+`/etc/areted/config.json` (the daemon's own config) and converges the
+OS from it — apply logic lives in `areted/src/seed.rs`, installed as
+`areted-seed-config`. CRLF line endings are handled, so editing the
+file on Windows is fine.
 
 ```
-HOSTNAME=leaf-01              # default: arete-XXXXXX from the eth0 MAC
+HOSTNAME=leaf-01              # default: arete-XXXXXX from the eth0 MAC.
+                              # An FQDN splits into HOSTNAME + DOMAIN.
+DOMAIN=example.net            # DNS domain, optional
 PASSWORD=secret               # sets BOTH root and the web admin password
 SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host   # may repeat
 
@@ -39,7 +43,7 @@ SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host   # may repeat
 After applying, the file is renamed to `arete-config.txt.applied` on the
 config partition with password lines redacted. To reconfigure later,
 drop a new `arete-config.txt` into `/mnt/config/` and reboot (or run
-`arete-apply-config`). Failures are logged to
+`areted-seed-config` and restart areted). Failures are logged to
 `/mnt/config/arete-firstboot.log` and never block the boot — the image
 falls back to DHCP + SLAAC on eth0.
 

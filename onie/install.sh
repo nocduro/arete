@@ -326,8 +326,8 @@ echo ""
 # NOT applied here: the file is copied to the config partition and
 # the arete-firstboot service applies it on first boot, where the
 # full Arete userspace is available (argon2 hashing for the web
-# password, chpasswd for root) and the apply logic lives in one
-# place — /usr/sbin/arete-apply-config in the rootfs.
+# password, sha512-crypt for root) and the apply logic lives in
+# one place — /usr/sbin/areted-seed-config in the rootfs.
 #
 # The rootfs ships a fail-safe network default (DHCP + SLAAC on
 # eth0), so a switch installed with no config file — or a config
@@ -336,7 +336,7 @@ echo ""
 # The parse below is only a preview: catch typos at install time,
 # while someone is still watching the serial console, and print
 # what the first boot will apply. Keep the key list in sync with
-# arete-apply-config.
+# areted-seed-config (areted/src/seed.rs).
 
 echo "=== Checking for USB configuration ==="
 
@@ -354,6 +354,7 @@ for dir in /mnt/usb* /mnt/onie-installer /tmp/onie-installer; do
 done
 
 cfg_hostname=""
+cfg_domain=""
 cfg_password=""
 cfg_root_hash=""
 cfg_mgmt_iface="eth0"
@@ -384,6 +385,7 @@ if [ -n "$usb_config" ]; then
         case "$key" in
             \#*|"")             continue ;;
             HOSTNAME)           cfg_hostname="$value" ;;
+            DOMAIN)             cfg_domain="$value" ;;
             PASSWORD)           cfg_password="$value" ;;
             ROOT_PASSWORD_HASH) cfg_root_hash="$value" ;;
             SSH_AUTHORIZED_KEY) ssh_key_count=$((ssh_key_count + 1)) ;;
@@ -429,6 +431,9 @@ if [ -n "$cfg_hostname" ]; then
     echo "  Hostname:  $cfg_hostname"
 else
     echo "  Hostname:  arete (could not read the eth0 MAC for a default)"
+fi
+if [ -n "$cfg_domain" ]; then
+    echo "  Domain:    $cfg_domain"
 fi
 if [ -n "$cfg_mgmt_ip" ]; then
     echo "  IPv4:      static $cfg_mgmt_ip${cfg_mgmt_gateway:+ via $cfg_mgmt_gateway} on $cfg_mgmt_iface"
