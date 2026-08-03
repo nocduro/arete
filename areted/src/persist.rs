@@ -1,9 +1,9 @@
-//! Atomic, owner-only file writes.
+//! Atomic file writes.
 //!
 //! All the filesystem edge cases live here so callers don't carry them:
 //! temp-file modes, fsync ordering, and empty parent paths. Callers get
-//! one guarantee: after `atomic_write_private` returns Ok, the file
-//! holds exactly the new bytes with mode 0600, survives a power cut,
+//! one guarantee: after [`atomic_write`] returns Ok, the file holds
+//! exactly the new bytes with the requested mode, survives a power cut,
 //! and was never observable in a partial state.
 
 use std::io::Write;
@@ -11,24 +11,26 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// Write `bytes` to `path` atomically (temp file, fsync, rename) with
-/// mode 0600, so a power cut mid-write can't corrupt the file and no
-/// other user can ever read it.
+/// mode `mode`, so a power cut mid-write can't corrupt the file.
 ///
-/// The temp file is 0600 before anything is written to it: a
+/// The temp file gets `mode` before anything is written to it: a
 /// default-mode temp file would expose the contents for the width of
 /// the write and then hand that mode to the real file on rename.
 /// `mode()` only applies on create, so a leftover temp file from an
 /// interrupted earlier write is chmodded explicitly.
-pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    // Appended, not substituted for the existing extension: the system
+    // apply writes /etc/dhcpcd.conf, and `with_extension` would aim the
+    // temp file at /etc/dhcpcd.tmp — a different file's name.
+    let tmp = tmp_path(path);
     let write = || -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
+            .mode(mode)
             .open(&tmp)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
@@ -44,6 +46,19 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // find (and wonder about) during an incident.
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// [`atomic_write`] at mode 0600, for files no other user may ever read
+/// — the config holds password hashes.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write(path, bytes, 0o600)
+}
+
+/// The temp file `path` is staged through: `<path>.tmp`.
+fn tmp_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
 }
 
 /// The directory holding `path`, for fsyncing a rename into place.
@@ -90,7 +105,7 @@ mod tests {
     fn written_file_is_not_group_or_world_readable() {
         let path = temp_path("perms");
         let _ = std::fs::remove_file(&path);
-        let tmp = path.with_extension("tmp");
+        let tmp = tmp_path(&path);
         std::fs::write(&tmp, b"stale").unwrap();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -101,6 +116,38 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"secret");
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The system apply writes world-readable files (/etc/hostname,
+    /// /etc/dhcpcd.conf), so the requested mode has to be honoured rather
+    /// than clamped to the config file's 0600 — a 0600 /etc/hostname would
+    /// break every non-root reader of it.
+    #[test]
+    fn requested_mode_is_honoured() {
+        let path = temp_path("mode");
+        let _ = std::fs::remove_file(&path);
+
+        atomic_write(&path, b"leaf-01\n", 0o644).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The temp file is `<path>.tmp`, appended rather than substituted for
+    /// the extension: `with_extension` would stage /etc/dhcpcd.conf through
+    /// /etc/dhcpcd.tmp, which is a different file's name.
+    #[test]
+    fn temp_path_appends_rather_than_replaces() {
+        assert_eq!(
+            tmp_path(Path::new("/etc/dhcpcd.conf")),
+            Path::new("/etc/dhcpcd.conf.tmp")
+        );
+        assert_eq!(
+            tmp_path(Path::new("/etc/hostname")),
+            Path::new("/etc/hostname.tmp")
+        );
     }
 
     /// The module's core guarantee, exercised on the failure path: a
@@ -122,7 +169,7 @@ mod tests {
 
         result.unwrap_err();
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
-        assert!(!path.with_extension("tmp").exists());
+        assert!(!tmp_path(&path).exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -140,7 +187,7 @@ mod tests {
 
         atomic_write_private(&path, b"x").unwrap_err();
 
-        assert!(!path.with_extension("tmp").exists());
+        assert!(!tmp_path(&path).exists());
         assert!(path.is_dir(), "the existing target must be untouched");
 
         std::fs::remove_dir_all(&dir).unwrap();

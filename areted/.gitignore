@@ -4,4 +4,4 @@ config.json
 users.json
 todo.md
 certs
-config.tmp
+config.json.tmp
