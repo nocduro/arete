@@ -8,20 +8,27 @@ use salvo_compression::{Compression, CompressionLevel};
 
 use areted::auth::{self, AuthGuard};
 use areted::config::{self, Config, ConfigStore};
-use areted::state::{self, InjectState, SharedSwitch, Switch};
+use areted::state::{self, ConfigReader, InjectState, SharedSwitch, Switch};
 use areted::{hwmon, mdns, pages, stats, tcp, tls};
 
-/// The daemon runs with /etc/areted as its working directory; both the
-/// system and dataplane sections live in this one file.
+/// The daemon runs with /etc/areted as its working directory; the
+/// whole config lives in this one file.
 const CONFIG_PATH: &str = "config.json";
 
 #[derive(RustEmbed)]
 #[folder = "static"]
 struct Static;
 
-/// HTTP -> HTTPS redirect handler
+/// HTTP -> HTTPS redirect handler.
+///
+/// Prefers the request's own Host header (port stripped), so the
+/// redirect works however the box was reached — by IP, by
+/// `<hostname>.local`, or by any DNS name — instead of bouncing every
+/// client to one configured name it may not be able to resolve. The
+/// configured web identity is only the fallback for clients that sent
+/// no Host header at all.
 struct HttpsRedirect {
-    domain: String,
+    state: ConfigReader,
     https_port: u16,
 }
 
@@ -34,13 +41,42 @@ impl HttpsRedirect {
             .query()
             .map(|q| format!("?{q}"))
             .unwrap_or_default();
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(strip_port)
+            .filter(|h| !h.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.state.load().system.fqdn());
         let url = if self.https_port == 443 {
-            format!("https://{}{path}{query}", self.domain)
+            format!("https://{host}{path}{query}")
         } else {
-            format!("https://{}:{}{path}{query}", self.domain, self.https_port)
+            format!("https://{host}:{}{path}{query}", self.https_port)
         };
         res.render(Redirect::permanent(url));
         ctrl.skip_rest();
+    }
+}
+
+/// The host of a Host header value, port stripped: "sw1.local:8080" →
+/// "sw1.local", "[::1]:443" → "[::1]". A colon that isn't a trailing
+/// port (an unbracketed IPv6 literal) is left alone rather than
+/// truncated at the wrong place.
+fn strip_port(host: &str) -> &str {
+    if host.starts_with('[') {
+        return match host.find(']') {
+            Some(i) => &host[..=i],
+            None => host,
+        };
+    }
+    match host.rsplit_once(':') {
+        Some((h, port))
+            if !h.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            h
+        }
+        _ => host,
     }
 }
 
@@ -74,7 +110,6 @@ async fn main() {
     // section is immutable while the daemon runs (commit refuses edits
     // to it), so copying them out cannot go stale.
     let boot = &config.bootstrap;
-    let domain = config.system.domain.clone();
     let listen = boot.listen.clone();
     let https_port = boot.https_port;
     let http_port = boot.http_port;
@@ -137,9 +172,10 @@ async fn main() {
 
     // mDNS responder: makes https://<hostname>.local work
     if mdns_enabled {
-        tokio::spawn(mdns::run(mdns_iface, https_port));
+        tokio::spawn(mdns::run(mdns_iface, https_port, state.clone()));
     }
 
+    let redirect_state = state.clone();
     let inject = InjectState {
         state,
         session_key,
@@ -203,7 +239,10 @@ async fn main() {
 
     // HTTP redirect server
     let http_addr = format!("{listen}:{http_port}");
-    let redirect = HttpsRedirect { domain, https_port };
+    let redirect = HttpsRedirect {
+        state: redirect_state,
+        https_port,
+    };
     let http_router = Router::with_path("{**rest}").goal(redirect);
     let http_acceptor = tcp::NoDelayTcpListener::new(http_addr).bind().await;
 
@@ -211,4 +250,25 @@ async fn main() {
         Server::new(https_acceptor).serve(router),
         Server::new(http_acceptor).serve(http_router),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_port;
+
+    /// The redirect echoes the client's own Host back at it, so a
+    /// mangled strip would bounce the operator to a name that doesn't
+    /// resolve — the bracketed-IPv6 case is the one a naive rsplit(':')
+    /// gets wrong.
+    #[test]
+    fn strip_port_handles_every_host_shape() {
+        assert_eq!(strip_port("sw1.local"), "sw1.local");
+        assert_eq!(strip_port("sw1.local:8080"), "sw1.local");
+        assert_eq!(strip_port("192.0.2.1:80"), "192.0.2.1");
+        assert_eq!(strip_port("[fe80::1]:8443"), "[fe80::1]");
+        assert_eq!(strip_port("[fe80::1]"), "[fe80::1]");
+        // Not trailing ports: leave the value alone rather than truncate.
+        assert_eq!(strip_port("fe80::1"), "fe80::1");
+        assert_eq!(strip_port("sw1.local:"), "sw1.local:");
+    }
 }

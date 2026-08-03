@@ -1052,10 +1052,10 @@ impl Link {
 /// management interface has not appeared yet or the port is briefly
 /// taken; giving up there would silently cost us the one feature that
 /// matters when the operator cannot reach the box another way.
-pub async fn run(iface: String, https_port: u16) {
+pub async fn run(iface: String, https_port: u16, state: crate::state::ConfigReader) {
     let mut backoff = SETUP_RETRY_MIN;
     loop {
-        match responder(&iface, https_port).await {
+        match responder(&iface, https_port, &state).await {
             Err(e) => {
                 tracing::warn!("mdns: {e}; retrying in {}s", backoff.as_secs());
                 tokio::time::sleep(backoff).await;
@@ -1067,21 +1067,30 @@ pub async fn run(iface: String, https_port: u16) {
     }
 }
 
-async fn responder(iface: &str, https_port: u16) -> std::io::Result<()> {
-    // Both are read once and held for the life of the task. Renaming
-    // the switch therefore needs an areted restart to show up in mDNS,
-    // and if the management interface is ever destroyed and recreated
-    // it comes back with a new index while our sockets stay bound by
-    // name — the address dump would then key on a stale index and
-    // on_link would reject everyone. Neither happens to a physical
-    // eth0; both would need a netlink link subscription to handle.
-    let hostname = hostname(iface);
+async fn responder(
+    iface: &str,
+    https_port: u16,
+    state: &crate::state::ConfigReader,
+) -> std::io::Result<()> {
+    // The hostname comes from the config snapshot — the same source the
+    // system apply drives /etc/hostname from — and is re-checked on the
+    // refresh tick, so a rename commit shows up in mDNS without a
+    // restart. The ifindex IS read once and held: if the management
+    // interface were destroyed and recreated it would come back with a
+    // new index while our sockets stay bound by name — the address dump
+    // would then key on a stale index and on_link would reject
+    // everyone. That doesn't happen to a physical eth0, and handling it
+    // would need a netlink link subscription.
+    //
+    // Lowercased because DNS comparisons are case-insensitive and every
+    // other producer of this name (files, DHCP) uses lowercase.
+    let mut hostname = state.load().system.hostname.to_ascii_lowercase();
     let ifindex: u32 = std::fs::read_to_string(format!("/sys/class/net/{iface}/ifindex"))?
         .trim()
         .parse()
         .map_err(std::io::Error::other)?;
 
-    let names = Names::new(&hostname, https_port);
+    let mut names = Names::new(&hostname, https_port);
     let mut netlink = NetlinkRouteSocket::new().map_err(std::io::Error::other)?;
     let mut addrs = IfaceAddrs::read(&mut netlink, ifindex).unwrap_or_default();
 
@@ -1117,6 +1126,17 @@ async fn responder(iface: &str, https_port: u16) -> std::io::Result<()> {
     loop {
         let (buf, n, src, family) = tokio::select! {
             _ = tick.tick() => {
+                // A rename commit is picked up here: say goodbye under
+                // the old name while it is still ours, then announce
+                // the new one. Same cadence the addresses get.
+                let current = state.load().system.hostname.to_ascii_lowercase();
+                if current != hostname {
+                    tracing::info!("mdns: hostname changed {hostname} -> {current}");
+                    link.goodbye(&mut out, &names, &addrs).await;
+                    hostname = current;
+                    names = Names::new(&hostname, https_port);
+                    link.announce(&mut out, &names, &addrs, &mut rate).await;
+                }
                 match IfaceAddrs::read(&mut netlink, ifindex) {
                     Some(next) => {
                         if std::mem::take(&mut dump_failing) {
@@ -1221,47 +1241,6 @@ fn note_name_conflict(pkt: &[u8], names: &Names, src: SocketAddr, last: &mut Opt
          distinct hostnames",
         src.ip()
     );
-}
-
-/// Reduce the contents of `/etc/hostname` to a single DNS label, or
-/// None if what is left cannot be one.
-fn hostname_label(raw: &str) -> Option<String> {
-    // /etc/hostname may hold an FQDN; the mDNS name is its first label,
-    // not a reason to throw the whole thing away.
-    let label = raw.trim().split('.').next()?;
-    let usable = !label.is_empty()
-        && label.len() <= 63
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-');
-    usable.then(|| label.to_ascii_lowercase())
-}
-
-/// The same derivation ONIE uses when no hostname is configured, so
-/// the fallback is unique per switch too. Skipping probing and
-/// conflict resolution (§8) is only sound while every path that
-/// produces a hostname produces a distinct one — a shared constant
-/// here would put two switches on one name with no way to notice.
-fn mac_hostname(iface: &str) -> Option<String> {
-    let mac = std::fs::read_to_string(format!("/sys/class/net/{iface}/address")).ok()?;
-    let hex: String = mac.trim().chars().filter(|c| *c != ':').collect();
-    (hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("arete-{}", &hex[6..]))
-}
-
-fn hostname(iface: &str) -> String {
-    if let Some(name) = std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .as_deref()
-        .and_then(hostname_label)
-    {
-        return name;
-    }
-    let derived = mac_hostname(iface).unwrap_or_else(|| "arete".to_string());
-    tracing::warn!("mdns: /etc/hostname is not usable as a DNS label, answering for {derived}");
-    derived
 }
 
 // --- Socket setup ------------------------------------------------
@@ -2073,23 +2052,5 @@ mod tests {
         pkt.extend_from_slice(&other);
         note_name_conflict(&pkt, &names, src, &mut last);
         assert!(last.is_none());
-    }
-
-    #[test]
-    fn hostname_takes_the_first_label_of_an_fqdn() {
-        assert_eq!(hostname_label("sw1.example.com\n").unwrap(), "sw1");
-        assert_eq!(hostname_label("arete-ddeeff\n").unwrap(), "arete-ddeeff");
-        assert_eq!(hostname_label("SW1\n").unwrap(), "sw1");
-    }
-
-    #[test]
-    fn hostname_rejects_what_cannot_be_a_label() {
-        assert!(hostname_label("").is_none());
-        assert!(hostname_label("  \n").is_none());
-        assert!(hostname_label(".example.com").is_none());
-        assert!(hostname_label("-leading").is_none());
-        assert!(hostname_label("trailing-").is_none());
-        assert!(hostname_label("under_score").is_none());
-        assert!(hostname_label(&"a".repeat(64)).is_none());
     }
 }

@@ -109,14 +109,26 @@ fn build_config(
     }
 }
 
-/// Build the SANs list from config: domain + localhost + any extra SANs.
+/// Build the SANs list: the derived web identity plus any extras.
+///
+/// fqdn covers the DNS name, bare hostname covers short-name access,
+/// hostname.local covers mDNS, localhost covers the console. Deduped
+/// (with no domain, fqdn IS the hostname) rather than special-cased.
 fn build_sans(cfg: &Config) -> Vec<String> {
+    let sys = &cfg.system;
     let mut sans = Vec::new();
-    sans.push(cfg.system.domain.clone());
-    sans.push("localhost".to_string());
-    for s in &cfg.bootstrap.sans {
-        if !sans.contains(s) {
-            sans.push(s.clone());
+    let identity = [
+        sys.fqdn(),
+        sys.hostname.clone(),
+        format!("{}.local", sys.hostname),
+        "localhost".to_string(),
+    ];
+    for s in identity
+        .into_iter()
+        .chain(cfg.bootstrap.sans.iter().cloned())
+    {
+        if !sans.contains(&s) {
+            sans.push(s);
         }
     }
     sans
@@ -124,8 +136,8 @@ fn build_sans(cfg: &Config) -> Vec<String> {
 
 /// Load or generate the self-signed cert, returning a ready RustlsConfig.
 ///
-/// Reuses the existing cert on disk if present. Generates a new one covering
-/// the configured domain, localhost, and any extra SANs from config.
+/// Reuses the existing cert on disk if present. Generates a new one
+/// covering the derived web identity and any extra SANs from config.
 pub fn init_tls(cfg: &Config) -> Result<RustlsConfig, TlsError> {
     let paths = CertPaths::new(&cfg.bootstrap.certs_dir);
 
@@ -134,7 +146,7 @@ pub fn init_tls(cfg: &Config) -> Result<RustlsConfig, TlsError> {
         tracing::info!("Reusing self-signed cert from {}", cfg.bootstrap.certs_dir);
         restrict_to_owner(&paths.self_signed_key);
         let acme = load_pem_pair(&paths.acme_cert, &paths.acme_key)
-            .map(|(cert, key)| (cfg.system.domain.clone(), cert, key));
+            .map(|(cert, key)| (cfg.system.fqdn(), cert, key));
         return Ok(build_config(pair, acme));
     }
 
@@ -159,7 +171,7 @@ pub fn init_tls(cfg: &Config) -> Result<RustlsConfig, TlsError> {
     )?;
 
     let acme = load_pem_pair(&paths.acme_cert, &paths.acme_key)
-        .map(|(cert, key)| (cfg.system.domain.clone(), cert, key));
+        .map(|(cert, key)| (cfg.system.fqdn(), cert, key));
 
     Ok(build_config((cert_pem, key_pem), acme))
 }
