@@ -1,8 +1,9 @@
-//! areted as a library: everything but the two binaries' `main`s.
+//! areted as a library: everything but the binaries' `main`s.
 //!
-//! The split exists so `src/bin/gen_users.rs` (and future fuzz targets)
-//! can reuse the same [`persist`] and [`config`] code the daemon runs,
-//! instead of reimplementing file handling with different guarantees.
+//! The split exists so the helper binaries (`gen_users`, `seed_config`)
+//! and future fuzz targets can reuse the same [`persist`], [`config`]
+//! and apply code the daemon runs, instead of reimplementing file
+//! handling with different guarantees.
 
 pub mod api;
 pub mod auth;
@@ -12,6 +13,7 @@ pub mod mdns;
 pub mod page;
 pub mod pages;
 pub mod persist;
+pub mod seed;
 pub mod state;
 pub mod stats;
 pub mod tcp;
