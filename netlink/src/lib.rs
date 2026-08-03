@@ -298,7 +298,23 @@ impl NetlinkRouteSocket {
     ) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_vlan_add_request(&mut self.0.send_buf, seq, index, vlans);
+        build_vlan_add_request(&mut self.0.send_buf, seq, index, vlans, false);
+        self.exec_ack()
+    }
+
+    /// Add one or more VLANs to the addressed device's own entries —
+    /// `index` is the *bridge*, which joins each VLAN itself
+    /// (`bridge vlan add dev <br> vid <v> self`). Required for an SVI:
+    /// tagged frames only reach a vlan link over the bridge when the
+    /// bridge device is a member of that VLAN.
+    pub fn add_bridge_vlans_self(
+        &mut self,
+        index: u32,
+        vlans: &[BridgeVlanEntry],
+    ) -> Result<(), TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_vlan_add_request(&mut self.0.send_buf, seq, index, vlans, true);
         self.exec_ack()
     }
 
@@ -306,7 +322,16 @@ impl NetlinkRouteSocket {
     pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_vlan_del_request(&mut self.0.send_buf, seq, index, vids);
+        build_vlan_del_request(&mut self.0.send_buf, seq, index, vids, false);
+        self.exec_ack()
+    }
+
+    /// Remove one or more VLANs from the addressed device's own entries
+    /// (the bridge-device counterpart of [`Self::del_bridge_vlans`]).
+    pub fn del_bridge_vlans_self(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_vlan_del_request(&mut self.0.send_buf, seq, index, vids, true);
         self.exec_ack()
     }
 
@@ -626,9 +651,24 @@ impl SwitchManager {
         self.route.add_bridge_vlans(index, vlans)
     }
 
+    /// Add one or more VLANs to the bridge device's own entries — `index`
+    /// is the bridge itself. See [`NetlinkRouteSocket::add_bridge_vlans_self`].
+    pub fn add_bridge_vlans_self(
+        &mut self,
+        index: u32,
+        vlans: &[BridgeVlanEntry],
+    ) -> Result<(), TransportError> {
+        self.route.add_bridge_vlans_self(index, vlans)
+    }
+
     /// Remove one or more VLANs from a bridge port in a single kernel message.
     pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
         self.route.del_bridge_vlans(index, vids)
+    }
+
+    /// Remove one or more VLANs from the bridge device's own entries.
+    pub fn del_bridge_vlans_self(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
+        self.route.del_bridge_vlans_self(index, vids)
     }
 
     /// Dump all IP addresses from all interfaces.

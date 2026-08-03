@@ -158,7 +158,7 @@ fn parse_bridge_vlan_dump_empty() {
 #[test]
 fn build_vlan_add_tagged() {
     let mut buf = Vec::new();
-    let len = build_vlan_add_request(&mut buf, 1, 5, &[BridgeVlanEntry { vid: 100, flags: 0 }]);
+    let len = build_vlan_add_request(&mut buf, 1, 5, &[BridgeVlanEntry { vid: 100, flags: 0 }], false);
 
     assert_eq!(buf.len(), len);
 
@@ -184,7 +184,7 @@ fn build_vlan_add_tagged() {
 fn build_vlan_add_pvid_untagged() {
     let mut buf = Vec::new();
     let flags = BridgeVlanEntry::PVID | BridgeVlanEntry::UNTAGGED;
-    let len = build_vlan_add_request(&mut buf, 2, 10, &[BridgeVlanEntry { vid: 50, flags }]);
+    let len = build_vlan_add_request(&mut buf, 2, 10, &[BridgeVlanEntry { vid: 50, flags }], false);
 
     assert_eq!(buf.len(), len);
 
@@ -199,7 +199,7 @@ fn build_vlan_add_pvid_untagged() {
 #[test]
 fn build_vlan_del_request_valid() {
     let mut buf = Vec::new();
-    let len = build_vlan_del_request(&mut buf, 3, 7, &[200]);
+    let len = build_vlan_del_request(&mut buf, 3, 7, &[200], false);
 
     assert_eq!(buf.len(), len);
 
@@ -217,4 +217,31 @@ fn build_vlan_del_request_valid() {
     let vid = u16::from_ne_bytes([buf[entry + 2], buf[entry + 3]]);
     assert_eq!(flags, 0);
     assert_eq!(vid, 200);
+}
+
+/// `on_self` prepends IFLA_BRIDGE_FLAGS = BRIDGE_FLAGS_SELF inside the
+/// af_spec nest, before the vlan entries — the form that edits the
+/// bridge device's own membership instead of failing for lack of a
+/// master.
+#[test]
+fn build_vlan_add_on_self_carries_the_flags_attr() {
+    let mut buf = Vec::new();
+    let len =
+        build_vlan_add_request(&mut buf, 1, 5, &[BridgeVlanEntry { vid: 100, flags: 0 }], true);
+    assert_eq!(buf.len(), len);
+
+    // af_spec nest header (4), then the flags attr: header (4) + u16
+    // payload, padded to 4.
+    let attr = NLMSG_HEADER_SIZE + IFINFOMSG_SIZE + 4;
+    let attr_type = u16::from_ne_bytes([buf[attr + 2], buf[attr + 3]]);
+    let value = u16::from_ne_bytes([buf[attr + 4], buf[attr + 5]]);
+    assert_eq!(attr_type, 0, "IFLA_BRIDGE_FLAGS");
+    assert_eq!(value, 2, "BRIDGE_FLAGS_SELF");
+
+    // The vlan entry follows, unchanged.
+    let entry = attr + 8 + 4;
+    let flags = u16::from_ne_bytes([buf[entry], buf[entry + 1]]);
+    let vid = u16::from_ne_bytes([buf[entry + 2], buf[entry + 3]]);
+    assert_eq!(flags, 0);
+    assert_eq!(vid, 100);
 }

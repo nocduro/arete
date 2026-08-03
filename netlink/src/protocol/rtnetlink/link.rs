@@ -113,6 +113,9 @@ pub struct LinkInfo<'a> {
     pub oper_state: OperState,
     pub carrier: Option<u8>,
     pub master_index: Option<u32>,
+    /// Lower device ifindex for stacked links (`IFLA_LINK`): the parent
+    /// of a vlan. `None` for links that sit on nothing.
+    pub link_index: Option<u32>,
     pub link_kind: Option<&'a str>,
     pub link_data: Option<LinkData>,
     pub stats: Option<LinkStats>,
@@ -150,6 +153,7 @@ struct LinkInfoBuilder<'a> {
     oper_state: Option<u8>,
     carrier: Option<u8>,
     master_index: Option<u32>,
+    link_index: Option<u32>,
     link_kind: Option<&'a str>,
     link_data: Option<LinkData>,
     stats: Option<LinkStats>,
@@ -171,6 +175,7 @@ impl<'a> LinkInfoBuilder<'a> {
             ),
             carrier: self.carrier,
             master_index: self.master_index,
+            link_index: self.link_index,
             link_kind: self.link_kind,
             link_data: self.link_data,
             stats: self.stats,
@@ -215,6 +220,9 @@ impl<'a> AttributeVisitor for LinkAttrVisitor<'a> {
             }
             IFLA_MASTER => {
                 self.builder.master_index = Some(attr_u32(data)?);
+            }
+            IFLA_LINK => {
+                self.builder.link_index = Some(attr_u32(data)?);
             }
             IFLA_STATS64 => {
                 self.builder.stats = parse_link_stats64(data);

@@ -15,7 +15,7 @@ use std::process::Command;
 use bumpalo::Bump;
 use netlink_arena::NetlinkRouteSocket;
 use netlink_arena::protocol::rtnetlink::link::SetLink;
-use netlink_arena::types::LinkData;
+use netlink_arena::types::{BridgeVlanEntry, LinkData};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
 /// another child. Recursion is impossible by construction, not by detection.
@@ -102,6 +102,13 @@ fn create_vlan_over_a_bridge() {
         }
         other => panic!("expected vlan link data, got {other:?}"),
     }
+    // IFLA_LINK is how the reconcile pairs an observed vlan with its
+    // parent — a mismatch there must read as drift, not be invisible.
+    assert_eq!(
+        vlan.link_index,
+        Some(bridge.index),
+        "vlan must name its parent"
+    );
 }
 
 /// Why `create_vlan` never asks for IFF_UP: requesting up while the parent is
@@ -206,6 +213,48 @@ fn two_vlans_on_one_parent() {
             other => panic!("{name}: expected vlan data, got {other:?}"),
         }
     }
+}
+
+/// The bridge device's own VLAN membership, managed with the `self`
+/// flag: tagged frames only pass up to a vlan link over the bridge when
+/// the bridge device is a member of that VLAN, so the in-band management
+/// apply needs add/del/observe on the bridge's own entries. Also pins
+/// why the flag exists at all: the flagless call routes through the
+/// device's master, and a bridge has none.
+#[test]
+fn bridge_device_vlan_membership_needs_self() {
+    if !enter_netns("bridge_device_vlan_membership_needs_self") {
+        return;
+    }
+    let mut sock = NetlinkRouteSocket::new().unwrap();
+    assert_isolated(&mut sock);
+
+    sock.create_bridge("br-test", true).unwrap();
+    let arena = Bump::new();
+    let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+
+    assert!(
+        sock.add_bridge_vlans(bridge.index, &[BridgeVlanEntry::trunk_tagged(100)])
+            .is_err(),
+        "flagless add on the bridge itself has no master to route through"
+    );
+
+    sock.add_bridge_vlans_self(bridge.index, &[BridgeVlanEntry::trunk_tagged(100)])
+        .unwrap();
+
+    let vids_of = |sock: &mut NetlinkRouteSocket, index: u32| -> Vec<u16> {
+        let arena = Bump::new();
+        let dump = sock.dump_bridge_vlans(&arena).unwrap();
+        dump.by_index(index)
+            .map(|e| e.vlans.iter().map(|v| v.vid).collect())
+            .unwrap_or_default()
+    };
+
+    // Alongside the kernel's default_pvid entry, not instead of it.
+    assert_eq!(vids_of(&mut sock, bridge.index), vec![1, 100]);
+
+    sock.del_bridge_vlans_self(bridge.index, &[100]).unwrap();
+    assert_eq!(vids_of(&mut sock, bridge.index), vec![1]);
 }
 
 /// A duplicate create must fail rather than silently succeed: NLM_F_EXCL is

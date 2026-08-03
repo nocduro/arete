@@ -33,8 +33,18 @@ pub const IFLA_EXT_MASK: u16 = 29;
 /// RTEXT_FILTER_BRVLAN — request bridge VLAN info in the dump.
 pub const RTEXT_FILTER_BRVLAN: u32 = 1 << 1;
 
+/// IFLA_BRIDGE_FLAGS inside IFLA_AF_SPEC: where the operation applies.
+pub const IFLA_BRIDGE_FLAGS: u16 = 0;
+
 /// IFLA_BRIDGE_VLAN_INFO inside IFLA_AF_SPEC when AF_BRIDGE is used.
 pub const IFLA_BRIDGE_VLAN_INFO: u16 = 2;
+
+/// BRIDGE_FLAGS_SELF — apply the operation to the addressed device
+/// itself instead of routing it through its bridge master. The only way
+/// to manage the VLAN entries of the bridge *device*: with no flags the
+/// kernel looks for the device's master, and a bridge has none
+/// (EOPNOTSUPP).
+pub const BRIDGE_FLAGS_SELF: u16 = 2;
 
 // --- Output types ---
 
@@ -192,15 +202,18 @@ fn write_vlan_info(buf: &mut Vec<u8>, vid: u16, flags: u16) {
 /// Build an RTM_SETLINK request to add one or more VLANs to a bridge port.
 ///
 /// Each entry's `flags` should be a combination of `BridgeVlanEntry::PVID`
-/// and/or `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN. The
-/// operation applies to the given interface only (matching `bridge vlan add`
-/// semantics); OR in `BridgeVlanEntry::MASTER` to also apply it to the
-/// bridge device itself.
+/// and/or `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN. With
+/// `on_self` false the operation applies to the given interface only
+/// (matching `bridge vlan add` semantics); OR in `BridgeVlanEntry::MASTER`
+/// to also apply it to the bridge device itself. With `on_self` true the
+/// addressed device's own entries are edited — required when `index` *is*
+/// the bridge (see [`BRIDGE_FLAGS_SELF`]).
 pub fn build_vlan_add_request(
     buf: &mut Vec<u8>,
     seq: u32,
     index: u32,
     vlans: &[BridgeVlanEntry],
+    on_self: bool,
 ) -> usize {
     let start = buf.len();
     let header_offset = write_header(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
@@ -216,6 +229,9 @@ pub fn build_vlan_add_request(
     ifinfo.write_to(buf);
 
     let af_spec = begin_nested(buf, IFLA_AF_SPEC);
+    if on_self {
+        write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
+    }
     for vlan in vlans {
         write_vlan_info(buf, vlan.vid, vlan.flags);
     }
@@ -226,11 +242,16 @@ pub fn build_vlan_add_request(
     buf.len() - start
 }
 
-/// Build an RTM_DELLINK request to remove one or more VLANs from a bridge port.
-///
-/// The removal applies to the given interface only; the bridge device's own
-/// VLAN entries are untouched (delete by the bridge's ifindex to manage those).
-pub fn build_vlan_del_request(buf: &mut Vec<u8>, seq: u32, index: u32, vids: &[u16]) -> usize {
+/// Build an RTM_DELLINK request to remove one or more VLANs from a bridge
+/// port (`on_self` false) or from the addressed device's own entries
+/// (`on_self` true — the bridge-device case, see [`BRIDGE_FLAGS_SELF`]).
+pub fn build_vlan_del_request(
+    buf: &mut Vec<u8>,
+    seq: u32,
+    index: u32,
+    vids: &[u16],
+    on_self: bool,
+) -> usize {
     let start = buf.len();
     let header_offset = write_header(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
 
@@ -245,6 +266,9 @@ pub fn build_vlan_del_request(buf: &mut Vec<u8>, seq: u32, index: u32, vids: &[u
     ifinfo.write_to(buf);
 
     let af_spec = begin_nested(buf, IFLA_AF_SPEC);
+    if on_self {
+        write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
+    }
     for &vid in vids {
         write_vlan_info(buf, vid, 0);
     }
