@@ -494,12 +494,12 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         // operator needs to know which happened, not just that one did.
         let (status, msg) = match &e {
             // Rejected up front: nothing was applied or written.
-            CommitError::System { .. } | CommitError::Dataplane { .. } => {
-                (StatusCode::BAD_REQUEST, format!("invalid: {e}"))
+            CommitError::System { .. }
+            | CommitError::Dataplane { .. }
+            | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
+            CommitError::NotManaged | CommitError::BootstrapChanged => {
+                (StatusCode::FORBIDDEN, e.to_string())
             }
-            CommitError::NotManaged
-            | CommitError::SystemNotManaged
-            | CommitError::BootstrapChanged => (StatusCode::FORBIDDEN, e.to_string()),
             // Applied and live, only the save failed — the opposite of
             // "nothing happened", which is what a bare 500 reads as.
             CommitError::Persist { .. } => (

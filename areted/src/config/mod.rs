@@ -98,6 +98,50 @@ impl Config {
         let json = serde_json::to_vec_pretty(self).context(SerializeSnafu)?;
         atomic_write_private(path, &json).context(WriteFileSnafu { path })
     }
+
+    /// Rules that span sections: management interfaces must never be
+    /// dataplane objects. Rejected outright rather than half-applied —
+    /// dhcpcd on a switch port is precisely the class of accident the
+    /// positive allowinterfaces list exists to prevent. Cheap, so it
+    /// runs on every commit and managed reapply.
+    pub fn validate_cross(&self) -> Result<(), CrossError> {
+        for m in &self.system.management {
+            ensure!(
+                !m.name.starts_with("swp"),
+                MgmtOnSwitchPortSnafu {
+                    name: m.name.clone()
+                }
+            );
+            ensure!(
+                m.name != self.dataplane.bridge.name,
+                MgmtIsBridgeSnafu {
+                    name: m.name.clone()
+                }
+            );
+            ensure!(
+                !self.dataplane.ports.iter().any(|p| p.name == m.name),
+                MgmtIsDataplanePortSnafu {
+                    name: m.name.clone()
+                }
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Snafu)]
+pub enum CrossError {
+    #[snafu(display(
+        "management interface {name:?} is a switch port; in-band management \
+         will be a VLAN over the bridge (not yet supported)"
+    ))]
+    MgmtOnSwitchPort { name: String },
+
+    #[snafu(display("management interface {name:?} is the dataplane bridge"))]
+    MgmtIsBridge { name: String },
+
+    #[snafu(display("management interface {name:?} is configured as a dataplane port"))]
+    MgmtIsDataplanePort { name: String },
 }
 
 /// The operations the store needs to drive the box to a desired state,
@@ -123,6 +167,9 @@ pub enum ApplyError {
 
     #[snafu(transparent)]
     System { source: SystemApplyError },
+
+    #[snafu(transparent)]
+    Cross { source: CrossError },
 }
 
 /// The single writer for [`Config`], and the owner of rollback.
@@ -202,12 +249,16 @@ impl ConfigStore {
     pub fn reapply(&mut self, applier: &mut impl SwitchApply) -> Result<(), ApplyError> {
         // The running system section is always valid — load and commit
         // both insist on it — but the dataplane section can be inherited
-        // invalid from a hand-edited file, and must not reach the kernel.
+        // invalid from a hand-edited file, and must not reach the kernel;
+        // same for a hand-edited management/dataplane collision.
         if self.running.bootstrap.manage_dataplane {
             self.running
                 .dataplane
                 .validate()
                 .map_err(DataplaneError::from)?;
+        }
+        if self.running.bootstrap.manage_system {
+            self.running.validate_cross()?;
         }
         // The reconciles keep going past per-item failures, so a failed
         // apply means partially applied — the box may no longer match
@@ -286,18 +337,10 @@ impl ConfigStore {
             new.dataplane == self.running.dataplane || new.bootstrap.manage_dataplane,
             NotManagedSnafu
         );
-        // The system-section mirror guard covers only the fields whose
-        // sole effect is OS mutation — with manage_system off they
-        // would be accepted and never applied. hostname and domain stay
-        // editable unmanaged: they also act inside the daemon (mDNS
-        // name, TLS identity), so the edit is meaningful without
-        // touching /etc. Management addressing joins this list when it
-        // lands.
-        ensure!(
-            new.system.root_password_hash == self.running.system.root_password_hash
-                || new.bootstrap.manage_system,
-            SystemNotManagedSnafu
-        );
+        // No such guard for system fields: manage_system is only ever
+        // off on a dev machine, where "persisted but not applied to
+        // /etc" is exactly what you want, and the UI already shows the
+        // unmanaged state.
 
         // The system section is validated unconditionally: it configures
         // the daemon itself, managed or not. The dataplane only reaches
@@ -307,6 +350,7 @@ impl ConfigStore {
         if new.bootstrap.manage_dataplane {
             new.dataplane.validate().context(DataplaneSnafu)?;
         }
+        new.validate_cross().context(CrossSnafu)?;
 
         if let Err(primary) = Self::apply(applier, &new) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
@@ -381,13 +425,13 @@ pub enum CommitError {
     #[snafu(display("invalid dataplane config: {source}"))]
     Dataplane { source: InvalidDataplane },
 
+    #[snafu(display("invalid config: {source}"))]
+    Cross { source: CrossError },
+
     /// Reuses the dataplane's own wording rather than restating it, so
     /// there is exactly one place this sentence is written.
     #[snafu(display("{}", DataplaneError::ManagementDisabled))]
     NotManaged,
-
-    #[snafu(display("system management is disabled (bootstrap.manage_system in config.json)"))]
-    SystemNotManaged,
 
     #[snafu(display(
         "bootstrap settings (listeners, TLS, manage gates) are read-only \
@@ -417,7 +461,16 @@ pub enum CommitError {
 mod tests {
     use super::*;
     use crate::config::dataplane::PortConfig;
-    use crate::config::system::UserEntry;
+    use crate::config::system::{Ipv4Mode, Ipv6Mode, ManagementIface, UserEntry};
+
+    fn mgmt(name: &str) -> ManagementIface {
+        ManagementIface {
+            name: name.into(),
+            ipv4: Ipv4Mode::default(),
+            ipv6: Ipv6Mode::default(),
+            dns: Vec::new(),
+        }
+    }
 
     fn temp_path(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("areted-config-{tag}-{}.json", std::process::id()))
@@ -1098,31 +1151,72 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// The system-section guard has teeth only for OS-only fields: a
-    /// root password with manage_system off would be accepted and never
-    /// written to /etc/shadow, so it is refused — while a hostname edit
-    /// on the same unmanaged store commits fine, because the hostname
-    /// also acts inside the daemon (mDNS name, TLS identity).
+    /// Management interfaces must never be dataplane objects — dhcpcd
+    /// on a switch port is the accident the positive allowinterfaces
+    /// list exists to prevent — and the refusal happens before anything
+    /// is applied or written.
     #[test]
-    fn os_only_system_edit_refused_when_system_unmanaged() {
-        let (mut store, path, _) = store("sys-guard");
-        let before = store.running().clone();
+    fn commit_rejects_management_on_dataplane_objects() {
+        // swp* and the bridge name are refused on any store.
+        for name in ["swp1", "bridge"] {
+            let (mut store, path, _) = store(&format!("cross-{name}"));
+            let mut new = store.running().clone();
+            new.system.management = vec![mgmt(name)];
+            let mut fake = FakeApply::scripted(vec![]);
+            let err = store.commit(new, &mut fake).unwrap_err();
+            assert!(
+                matches!(err, CommitError::Cross { .. }),
+                "{name}: got {err}"
+            );
+            assert!(fake.applied.is_empty());
+            assert!(!path.exists());
+        }
 
-        let mut new = before.clone();
-        new.system.root_password_hash = Some("$6$new$hash".into());
+        // A name that is a configured dataplane port.
+        let (mut store, path, _) = managed_store("cross-port");
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("eth9"));
+        new.system.management = vec![mgmt("eth9")];
         let mut fake = FakeApply::scripted(vec![]);
         let err = store.commit(new, &mut fake).unwrap_err();
-        assert!(matches!(err, CommitError::SystemNotManaged), "got {err}");
+        assert!(matches!(err, CommitError::Cross { .. }), "got {err}");
         assert!(fake.applied.is_empty());
-        assert_eq!(store.running(), &before);
         assert!(!path.exists());
+    }
 
-        let mut rename = before.clone();
-        rename.system.hostname = "leaf-01".into();
-        store
-            .commit(rename, &mut FakeApply::scripted(vec![]))
-            .unwrap();
-        assert_eq!(store.running().system.hostname, "leaf-01");
+    /// A hand-edited collision in the running config is caught by the
+    /// managed reapply before anything reaches the box.
+    #[test]
+    fn reapply_rejects_a_cross_section_collision() {
+        let (mut store, _path, _) = system_managed_store("reapply-cross");
+        store.running.system.management = vec![mgmt("swp1")];
+
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.reapply(&mut fake).unwrap_err();
+
+        assert!(matches!(err, ApplyError::Cross { .. }), "got {err}");
+        assert!(fake.applied.is_empty());
+    }
+
+    /// A system edit on an unmanaged store persists without touching
+    /// the box — manage_system off is the dev-machine case, where
+    /// "saved but not applied to /etc" is the point.
+    #[test]
+    fn system_edit_persists_without_apply_when_unmanaged() {
+        let (mut store, path, _) = store("sys-unmanaged");
+        let mut new = store.running().clone();
+        new.system.root_password_hash = Some("$6$new$hash".into());
+
+        store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
+
+        assert!(
+            Config::load(&path)
+                .unwrap()
+                .unwrap()
+                .system
+                .root_password_hash
+                .is_some()
+        );
         std::fs::remove_file(&path).unwrap();
     }
 

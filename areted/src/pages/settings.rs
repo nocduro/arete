@@ -238,12 +238,12 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
 
     if let Err(e) = sw.store.commit(new_config, &mut sw.kernel) {
         let (status, msg) = match &e {
-            CommitError::System { .. } | CommitError::Dataplane { .. } => {
-                (StatusCode::BAD_REQUEST, format!("invalid: {e}"))
+            CommitError::System { .. }
+            | CommitError::Dataplane { .. }
+            | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
+            CommitError::NotManaged | CommitError::BootstrapChanged => {
+                (StatusCode::FORBIDDEN, e.to_string())
             }
-            CommitError::NotManaged
-            | CommitError::SystemNotManaged
-            | CommitError::BootstrapChanged => (StatusCode::FORBIDDEN, e.to_string()),
             CommitError::Persist { .. } => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!(

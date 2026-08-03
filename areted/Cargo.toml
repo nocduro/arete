@@ -27,6 +27,7 @@ base64 = "0.22"
 futures-util = "0.3"
 netlink_arena = { path = "../netlink" }
 hmac = "0.12"
+ipnet = { version = "2", features = ["serde"] }
 maud = "0.27.0"
 rust-embed = "8"
 salvo = { version = "0.89", default-features = false, features = ["cookie", "server", "http1", "http2", "ring", "rustls", "serve-static"] }

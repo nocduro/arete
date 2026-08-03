@@ -6,6 +6,9 @@
 //! read live from the published snapshot (`users`), or reconciled onto
 //! the OS by the system apply (`hostname`).
 
+use std::net::{IpAddr, Ipv4Addr};
+
+use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
@@ -13,6 +16,53 @@ use snafu::prelude::*;
 pub struct UserEntry {
     pub username: String,
     pub password_hash: String,
+}
+
+/// One management interface areted addresses (through dhcpcd — areted
+/// renders /etc/dhcpcd.conf and reloads; dhcpcd owns the addresses).
+/// Physical interfaces only until the in-band VLAN work lands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagementIface {
+    pub name: String,
+    #[serde(default)]
+    pub ipv4: Ipv4Mode,
+    #[serde(default)]
+    pub ipv6: Ipv6Mode,
+    /// Static DNS servers, rendered as dhcpcd's
+    /// `static domain_name_servers` — they override lease- and
+    /// RA-provided DNS. Empty means lease/RA DNS wins.
+    #[serde(default)]
+    pub dns: Vec<IpAddr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Ipv4Mode {
+    #[default]
+    Dhcp,
+    Static {
+        address: Ipv4Net,
+        gateway: Option<Ipv4Addr>,
+    },
+    None,
+}
+
+/// No Dhcpv6 variant on purpose: unwanted (operator decision) and
+/// unbenchable in the lab. It can return as a plain variant if that
+/// ever changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Ipv6Mode {
+    /// dhcpcd processes RAs: SLAAC address, default route, RDNSS.
+    #[default]
+    Slaac,
+    /// Static address; RAs are still processed, so the default route
+    /// (and any RDNSS) continue to come from RA — there is no static
+    /// v6 gateway, matching the seed's contract.
+    Static {
+        address: Ipv6Net,
+    },
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,12 +87,15 @@ pub struct SystemConfig {
     /// Root's password hash for `/etc/shadow`, in crypt format
     /// (`$6$...`) or a lock marker (`!`, `*`). None leaves root's
     /// entry entirely alone — absent is "not managed", not "locked".
-    ///
-    /// The only system field with no effect inside the daemon, so it is
-    /// also the field the `manage_system` commit guard protects: with
-    /// management off it would be accepted and silently never applied.
     #[serde(default)]
     pub root_password_hash: Option<String>,
+    /// Management addressing, applied by rendering /etc/dhcpcd.conf
+    /// and reloading dhcpcd. Empty means hands-off: areted neither
+    /// writes nor reloads, and whatever the seed or the shipped
+    /// baseline put there governs — so upgrading a box never has
+    /// areted seize a file the operator didn't ask it to own.
+    #[serde(default)]
+    pub management: Vec<ManagementIface>,
     #[serde(default)]
     pub users: Vec<UserEntry>,
 }
@@ -53,6 +106,7 @@ impl Default for SystemConfig {
             hostname: default_hostname(),
             domain: String::new(),
             root_password_hash: None,
+            management: Vec::new(),
             users: Vec::new(),
         }
     }
@@ -87,6 +141,41 @@ impl SystemConfig {
                     && !hash.contains([':', '\n']),
                 RootHashSnafu
             );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for m in &self.management {
+            ensure!(
+                crate::util::valid_ifname(&m.name),
+                MgmtIfaceSnafu {
+                    name: m.name.clone()
+                }
+            );
+            // Two entries for one interface would render two dhcpcd
+            // blocks whose winner is parse-order luck.
+            ensure!(
+                seen.insert(&m.name),
+                DuplicateMgmtIfaceSnafu {
+                    name: m.name.clone()
+                }
+            );
+            // ipnet accepts /0, but as an interface address it can
+            // only be a typo.
+            if let Ipv4Mode::Static { address, .. } = &m.ipv4 {
+                ensure!(
+                    address.prefix_len() >= 1,
+                    MgmtPrefixSnafu {
+                        name: m.name.clone()
+                    }
+                );
+            }
+            if let Ipv6Mode::Static { address } = &m.ipv6 {
+                ensure!(
+                    address.prefix_len() >= 1,
+                    MgmtPrefixSnafu {
+                        name: m.name.clone()
+                    }
+                );
+            }
         }
         ensure!(!self.users.is_empty(), NoUsersSnafu);
         Ok(())
@@ -158,6 +247,15 @@ pub enum SystemError {
     ))]
     RootHash,
 
+    #[snafu(display("{name:?} is not a valid interface name for management"))]
+    MgmtIface { name: String },
+
+    #[snafu(display("management interface {name:?} is configured twice"))]
+    DuplicateMgmtIface { name: String },
+
+    #[snafu(display("management interface {name:?} has a /0 prefix"))]
+    MgmtPrefix { name: String },
+
     #[snafu(display("at least one user must be configured, or nobody can log in"))]
     NoUsers,
 }
@@ -165,6 +263,15 @@ pub enum SystemError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eth(name: &str) -> ManagementIface {
+        ManagementIface {
+            name: name.into(),
+            ipv4: Ipv4Mode::default(),
+            ipv6: Ipv6Mode::default(),
+            dns: Vec::new(),
+        }
+    }
 
     fn valid() -> SystemConfig {
         SystemConfig {
@@ -229,6 +336,29 @@ mod tests {
             (
                 "empty root hash",
                 Box::new(|c: &mut SystemConfig| c.root_password_hash = Some(String::new())),
+            ),
+            (
+                "management iface with an invalid name",
+                Box::new(|c: &mut SystemConfig| {
+                    c.management = vec![eth("this-name-is-too-long")];
+                }),
+            ),
+            (
+                "management iface configured twice",
+                Box::new(|c: &mut SystemConfig| c.management = vec![eth("eth0"), eth("eth0")]),
+            ),
+            // ipnet parses /0, but as an interface address it can only
+            // be a typo.
+            (
+                "management static v4 with /0",
+                Box::new(|c: &mut SystemConfig| {
+                    let mut m = eth("eth0");
+                    m.ipv4 = Ipv4Mode::Static {
+                        address: "10.0.0.2/0".parse().unwrap(),
+                        gateway: None,
+                    };
+                    c.management = vec![m];
+                }),
             ),
         ];
         for (name, break_it) in cases {
