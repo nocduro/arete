@@ -5,6 +5,7 @@
     "http_port": 80,
     "certs_dir": "/etc/areted/certs",
     "manage_dataplane": true,
+    "manage_system": true,
     "mdns": true
   },
   "system": {

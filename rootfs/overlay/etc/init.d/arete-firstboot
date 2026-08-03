@@ -2,7 +2,9 @@
 
 # Applies /mnt/config/arete-config.txt (dropped there by the ONIE
 # installer from the USB stick, or by hand) before the hostname,
-# networking and dhcpcd services read the files it writes.
+# networking and dhcpcd services read the files it writes. The seed
+# merges into /etc/areted/config.json and converges /etc through the
+# same apply code areted runs.
 
 description="Apply arete-config.txt from the config partition"
 
@@ -13,8 +15,9 @@ depend() {
 
 start() {
     ebegin "Checking for switch configuration to apply"
-    /usr/sbin/arete-apply-config
-    # Never fail the boot: arete-apply-config always exits 0 and
-    # logs problems to /mnt/config/arete-firstboot.log
+    /usr/sbin/areted-seed-config
+    # Never fail the boot: a failed seed logs to
+    # /mnt/config/arete-firstboot.log and retries next boot; the
+    # switch still comes up on its previous config.
     eend 0
 }
