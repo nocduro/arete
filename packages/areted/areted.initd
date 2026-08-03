@@ -22,5 +22,7 @@ error_log=/var/log/areted.log
 
 depend() {
     need net
-    after arete-ports
+    # after dhcpcd: the startup reapply must not race the addressing
+    # engine it will one day render config for.
+    after arete-ports dhcpcd
 }

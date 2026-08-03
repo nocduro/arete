@@ -30,8 +30,8 @@ SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host   # may repeat
 #MGMT_IP=10.0.0.2/24
 #MGMT_GATEWAY=10.0.0.1
 #MGMT_IP6=2001:db8::2/64
-#MGMT_GATEWAY6=fe80::1
-#DNS=10.0.0.53                # may repeat; IPv4 or IPv6
+#MGMT_GATEWAY6=fe80::1        # currently ignored: v6 default route comes from RA
+#DNS=10.0.0.53                # may repeat; IPv4 or IPv6; overrides lease/RA DNS
 #MGMT_IFACE=eth0
 #ROOT_PASSWORD_HASH=$6$...    # root only, instead of plaintext PASSWORD
 ```

@@ -1,14 +1,14 @@
 #!/sbin/openrc-run
 
 # Applies /mnt/config/arete-config.txt (dropped there by the ONIE
-# installer from the USB stick, or by hand) before the hostname and
-# networking services read the files it writes.
+# installer from the USB stick, or by hand) before the hostname,
+# networking and dhcpcd services read the files it writes.
 
 description="Apply arete-config.txt from the config partition"
 
 depend() {
     need localmount
-    before hostname networking
+    before hostname networking dhcpcd
 }
 
 start() {

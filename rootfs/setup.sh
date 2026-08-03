@@ -100,24 +100,28 @@ echo "  Root password set"
 #   boot    — filesystem, clock, networking basics
 #   default — user services: sshd, areted
 #
-# dhcpcd is NOT enabled as a standalone service — it would run DHCP
-# on every interface including switch ports. The networking service
-# starts it per-interface via /etc/network/interfaces (shipped in
-# overlay/, rewritten by arete-apply-config for static setups), and
-# /etc/dhcpcd.conf additionally restricts it to the management port.
+# dhcpcd runs as a boot service and owns management addressing —
+# static and dynamic, both families — plus resolv.conf via its hook.
+# It is confined to the management interface by allowinterfaces in
+# /etc/dhcpcd.conf (never the switch ports). The networking service
+# remains only to bring up lo from the loopback-only
+# /etc/network/interfaces. Boot does not depend on areted: the
+# rendered dhcpcd.conf is the durable artifact, and areted (in
+# default) only verifies and converges it after the fact.
 #
-# arete-firstboot runs before hostname and networking so a config
-# file dropped on the config partition takes effect the same boot.
+# arete-firstboot runs before hostname, networking and dhcpcd so a
+# config file dropped on the config partition takes effect the same
+# boot.
 for svc in devfs dmesg hwdrivers mdev; do
     rc-update -q add "$svc" sysinit || true
 done
-for svc in arete-firstboot arete-ports bootmisc hostname modules networking sysctl syslog; do
+for svc in arete-firstboot arete-ports bootmisc dhcpcd hostname modules networking sysctl syslog; do
     rc-update -q add "$svc" boot || true
 done
 for svc in sshd arete-status areted; do
     rc-update -q add "$svc" default || true
 done
-echo "  Services enabled: sshd, networking, arete-firstboot, arete-ports, arete-status, areted"
+echo "  Services enabled: sshd, networking, dhcpcd, arete-firstboot, arete-ports, arete-status, areted"
 
 # --- SSH ---
 # Delete host keys so each switch generates unique keys on first
