@@ -214,7 +214,8 @@ async fn main() {
         .push(
             Router::with_path("settings")
                 .get(pages::settings::settings)
-                .put(pages::settings::edit),
+                .put(pages::settings::edit)
+                .push(Router::with_path("management").put(pages::settings::edit_management)),
         )
         .push(Router::with_path("stats").get(pages::stats::stats))
         .push(Router::with_path("stats/stream").get(pages::stats::stream))

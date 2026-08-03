@@ -33,10 +33,14 @@ use serde_json::{Map, Value, json};
 use sha_crypt::{Sha512Params, sha512_simple};
 use snafu::prelude::*;
 
+use std::net::{IpAddr, Ipv4Addr};
+
+use ipnet::{Ipv4Net, Ipv6Net};
+
 use crate::api::system::SystemFiles;
 use crate::config::Config;
-use crate::config::system::{valid_domain, valid_hostname};
-use crate::persist::{atomic_write, atomic_write_private};
+use crate::config::system::{Ipv4Mode, Ipv6Mode, ManagementIface, valid_domain, valid_hostname};
+use crate::persist::atomic_write_private;
 
 /// The web account PASSWORD= provisions, matching the shipped default
 /// config and the login page's suggestion.
@@ -79,10 +83,6 @@ impl SeedPaths {
         self.path("etc/areted/config.json")
     }
 
-    fn dhcpcd_conf(&self) -> PathBuf {
-        self.path("etc/dhcpcd.conf")
-    }
-
     fn ssh_dir(&self) -> PathBuf {
         self.path("root/.ssh")
     }
@@ -112,19 +112,40 @@ pub struct Seed {
     pub root_password_hash: Option<String>,
     pub ssh_keys: Vec<String>,
     pub mgmt_iface: Option<String>,
-    pub mgmt_ip: Option<String>,
-    pub mgmt_gateway: Option<String>,
-    pub mgmt_ip6: Option<String>,
+    pub mgmt_ip: Option<Ipv4Net>,
+    pub mgmt_gateway: Option<Ipv4Addr>,
+    pub mgmt_ip6: Option<Ipv6Net>,
     pub mgmt_gateway6: Option<String>,
-    pub dns: Vec<String>,
+    pub dns: Vec<IpAddr>,
 }
 
 impl Seed {
-    fn wants_dhcpcd_conf(&self) -> bool {
-        self.mgmt_ip.is_some()
-            || self.mgmt_ip6.is_some()
-            || !self.dns.is_empty()
-            || self.mgmt_iface.as_deref().is_some_and(|i| i != "eth0")
+    /// The management entry the MGMT_*/DNS keys describe, or None when
+    /// none were given — absent keys leave config.json's management
+    /// section exactly alone.
+    fn management_entry(&self) -> Option<ManagementIface> {
+        if self.mgmt_iface.is_none()
+            && self.mgmt_ip.is_none()
+            && self.mgmt_ip6.is_none()
+            && self.dns.is_empty()
+        {
+            return None;
+        }
+        Some(ManagementIface {
+            name: self.mgmt_iface.clone().unwrap_or_else(|| "eth0".into()),
+            ipv4: match self.mgmt_ip {
+                Some(address) => Ipv4Mode::Static {
+                    address,
+                    gateway: self.mgmt_gateway,
+                },
+                None => Ipv4Mode::Dhcp,
+            },
+            ipv6: match self.mgmt_ip6 {
+                Some(address) => Ipv6Mode::Static { address },
+                None => Ipv6Mode::Slaac,
+            },
+            dns: self.dns.clone(),
+        })
     }
 }
 
@@ -138,7 +159,7 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
     // Reassignment of a single-valued key is legal (the installer
     // appends a derived HOSTNAME only when none is present) but worth
     // a note when it happens, since last-wins can surprise.
-    fn set(slot: &mut Option<String>, key: &str, value: String, warnings: &mut Vec<String>) {
+    fn set<T>(slot: &mut Option<T>, key: &str, value: T, warnings: &mut Vec<String>) {
         if slot.is_some() {
             warnings.push(format!("{key} given more than once; the last value wins"));
         }
@@ -216,8 +237,10 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
                 }
             }
             "MGMT_IP" => {
-                if valid_cidr::<std::net::Ipv4Addr>(value, 32) {
-                    set(&mut seed.mgmt_ip, &key, value.to_string(), &mut warnings);
+                if let Ok(net) = value.parse::<Ipv4Net>()
+                    && net.prefix_len() >= 1
+                {
+                    set(&mut seed.mgmt_ip, &key, net, &mut warnings);
                 } else {
                     warnings.push(format!(
                         "MGMT_IP {value:?} is not addr/prefix (e.g. 10.0.0.2/24) — using DHCP"
@@ -225,20 +248,17 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
                 }
             }
             "MGMT_GATEWAY" => {
-                if value.parse::<std::net::Ipv4Addr>().is_ok() {
-                    set(
-                        &mut seed.mgmt_gateway,
-                        &key,
-                        value.to_string(),
-                        &mut warnings,
-                    );
+                if let Ok(gw) = value.parse::<Ipv4Addr>() {
+                    set(&mut seed.mgmt_gateway, &key, gw, &mut warnings);
                 } else {
                     warnings.push(format!("invalid MGMT_GATEWAY {value:?} — ignored"));
                 }
             }
             "MGMT_IP6" => {
-                if valid_cidr::<std::net::Ipv6Addr>(value, 128) {
-                    set(&mut seed.mgmt_ip6, &key, value.to_string(), &mut warnings);
+                if let Ok(net) = value.parse::<Ipv6Net>()
+                    && net.prefix_len() >= 1
+                {
+                    set(&mut seed.mgmt_ip6, &key, net, &mut warnings);
                 } else {
                     warnings.push(format!(
                         "MGMT_IP6 {value:?} is not addr/prefix (e.g. 2001:db8::2/64) — using SLAAC"
@@ -254,8 +274,8 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
                 );
             }
             "DNS" => {
-                if value.parse::<std::net::IpAddr>().is_ok() {
-                    seed.dns.push(value.to_string());
+                if let Ok(server) = value.parse::<IpAddr>() {
+                    seed.dns.push(server);
                 } else {
                     warnings.push(format!("invalid DNS server {value:?} — ignored"));
                 }
@@ -264,16 +284,6 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
         }
     }
     (seed, warnings)
-}
-
-fn valid_cidr<A: std::str::FromStr>(s: &str, max_prefix: u8) -> bool {
-    let Some((addr, prefix)) = s.split_once('/') else {
-        return false;
-    };
-    addr.parse::<A>().is_ok()
-        && prefix
-            .parse::<u8>()
-            .is_ok_and(|p| p >= 1 && p <= max_prefix)
 }
 
 /// `arete-<last 6 MAC hex digits>` from eth0 — the same derivation the
@@ -313,61 +323,6 @@ struct RawUser {
     password_hash: String,
     #[serde(flatten)]
     rest: Map<String, Value>,
-}
-
-/// Render `/etc/dhcpcd.conf` for a non-default management setup, or
-/// None when the shipped baseline already says everything the seed
-/// does. Mirrors the shipped file's option set.
-///
-/// Interim: once management addressing lives in `config.json`, these
-/// keys merge there instead and the render moves behind the system
-/// apply, next to the hostname ops.
-pub fn render_dhcpcd_conf(seed: &Seed) -> Option<String> {
-    if !seed.wants_dhcpcd_conf() {
-        return None;
-    }
-    let iface = seed.mgmt_iface.as_deref().unwrap_or("eth0");
-    let mut out = String::new();
-    out.push_str(
-        "# Generated by areted-seed-config — replaced on the next config\n\
-         # apply. Fail-safe default is DHCP + SLAAC on eth0.\n\n\
-         # Only the management interface; never the switch ports.\n",
-    );
-    out.push_str(&format!("allowinterfaces {iface}\n\n"));
-    out.push_str(
-        "hostname\n\
-         slaac hwaddr\n\
-         noipv4ll\n\
-         duid\n\
-         persistent\n\
-         option rapid_commit\n\
-         option interface_mtu\n\
-         require dhcp_server_identifier\n\
-         option domain_name_servers, domain_name, domain_search\n\
-         option classless_static_routes\n",
-    );
-    if !seed.dns.is_empty() {
-        out.push_str("\n# Static DNS wins over lease/RA-provided servers.\n");
-        out.push_str(&format!(
-            "static domain_name_servers={}\n",
-            seed.dns.join(" ")
-        ));
-    }
-    if seed.mgmt_ip.is_some() || seed.mgmt_ip6.is_some() {
-        out.push_str(&format!("\ninterface {iface}\n"));
-        if let Some(ip) = &seed.mgmt_ip {
-            out.push_str(&format!("static ip_address={ip}\n"));
-            if let Some(gw) = &seed.mgmt_gateway {
-                out.push_str(&format!("static routers={gw}\n"));
-            }
-        }
-        if let Some(ip6) = &seed.mgmt_ip6 {
-            // dhcpcd keeps processing RAs alongside the static
-            // address, so RDNSS and the v6 default route still arrive.
-            out.push_str(&format!("static ip6_address={ip6}\n"));
-        }
-    }
-    Some(out)
 }
 
 /// Redact secret-bearing lines for the `.applied` audit copy.
@@ -492,6 +447,17 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
         log.push("root password hash set".into());
     }
 
+    if let Some(entry) = seed.management_entry() {
+        // Replaces the whole management list: the seed file describes
+        // one interface, and a recovery seed must fully supersede
+        // whatever addressing got the box into trouble.
+        raw.system.rest.insert(
+            "management".into(),
+            serde_json::to_value(vec![entry.clone()]).expect("maps and strings always serialize"),
+        );
+        log.push(format!("management addressing set for {}", entry.name));
+    }
+
     // Round-trip through the daemon's own types: refuse to write a
     // config.json the daemon would refuse to load.
     let merged = serde_json::to_value(&raw).expect("maps and strings always serialize");
@@ -520,15 +486,6 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
         log.push("manage_system is off — /etc left alone".into());
     }
 
-    if let Some(conf) = render_dhcpcd_conf(&seed) {
-        match atomic_write(&paths.dhcpcd_conf(), conf.as_bytes(), 0o644) {
-            Ok(()) => log.push(format!(
-                "dhcpcd config written for {}",
-                seed.mgmt_iface.as_deref().unwrap_or("eth0")
-            )),
-            Err(e) => log.push(format!("warning: writing dhcpcd.conf failed: {e}")),
-        }
-    }
     if seed.mgmt_gateway6.is_some() {
         log.push(
             "warning: MGMT_GATEWAY6 is set but the IPv6 default route comes from RA; the value is ignored"
@@ -653,7 +610,13 @@ mod tests {
         assert_eq!(seed.hostname.as_deref(), Some("leaf-01"));
         assert_eq!(seed.password.as_deref(), Some("hunter2"));
         assert_eq!(seed.ssh_keys.len(), 2);
-        assert_eq!(seed.dns, vec!["10.0.0.53", "2001:db8::53"]);
+        assert_eq!(
+            seed.dns,
+            vec![
+                "10.0.0.53".parse::<IpAddr>().unwrap(),
+                "2001:db8::53".parse::<IpAddr>().unwrap()
+            ]
+        );
         // Unknown key and junk line warn without derailing the rest.
         assert_eq!(warnings.len(), 2, "{warnings:?}");
     }
@@ -682,7 +645,7 @@ mod tests {
              DNS=not-an-ip\n",
         );
         assert_eq!(seed.hostname, None);
-        assert_eq!(seed.mgmt_ip.as_deref(), Some("10.0.0.2/24"));
+        assert_eq!(seed.mgmt_ip, Some("10.0.0.2/24".parse().unwrap()));
         assert_eq!(seed.mgmt_iface, None);
         assert!(seed.dns.is_empty());
         assert_eq!(warnings.len(), 4, "{warnings:?}");
@@ -695,20 +658,16 @@ mod tests {
         assert!(warnings.iter().any(|w| w.contains("more than once")));
     }
 
+    /// No MGMT_*/DNS keys means config.json's management section is
+    /// left alone — including its shipped default entry.
     #[test]
-    fn default_seed_renders_no_dhcpcd_conf() {
+    fn no_mgmt_keys_produce_no_management_entry() {
         let (seed, _) = parse("HOSTNAME=leaf-01\nPASSWORD=x\n");
-        assert_eq!(render_dhcpcd_conf(&seed), None);
-        let (seed, _) = parse("MGMT_IFACE=eth0\n");
-        assert_eq!(
-            render_dhcpcd_conf(&seed),
-            None,
-            "explicit default is still default"
-        );
+        assert_eq!(seed.management_entry(), None);
     }
 
     #[test]
-    fn static_setup_renders_the_full_dhcpcd_conf() {
+    fn mgmt_keys_build_the_management_entry() {
         let (seed, _) = parse(
             "MGMT_IFACE=eth1\n\
              MGMT_IP=10.0.0.2/24\n\
@@ -717,15 +676,28 @@ mod tests {
              DNS=10.0.0.53\n\
              DNS=10.0.0.54\n",
         );
-        let conf = render_dhcpcd_conf(&seed).unwrap();
-        assert!(conf.contains("allowinterfaces eth1\n"), "{conf}");
-        assert!(conf.contains("static domain_name_servers=10.0.0.53 10.0.0.54\n"));
-        assert!(conf.contains("interface eth1\n"));
-        assert!(conf.contains("static ip_address=10.0.0.2/24\n"));
-        assert!(conf.contains("static routers=10.0.0.1\n"));
-        assert!(conf.contains("static ip6_address=2001:db8::2/64\n"));
-        assert!(conf.contains("persistent\n"));
-        assert!(!conf.contains("swp"), "must never name switch ports");
+        let entry = seed.management_entry().unwrap();
+        assert_eq!(entry.name, "eth1");
+        assert_eq!(
+            entry.ipv4,
+            Ipv4Mode::Static {
+                address: "10.0.0.2/24".parse().unwrap(),
+                gateway: Some("10.0.0.1".parse().unwrap()),
+            }
+        );
+        assert_eq!(
+            entry.ipv6,
+            Ipv6Mode::Static {
+                address: "2001:db8::2/64".parse().unwrap(),
+            }
+        );
+        assert_eq!(entry.dns.len(), 2);
+
+        // A lone DHCP-mode key still claims the interface.
+        let (seed, _) = parse("DNS=10.0.0.53\n");
+        let entry = seed.management_entry().unwrap();
+        assert_eq!(entry.name, "eth0");
+        assert_eq!(entry.ipv4, Ipv4Mode::Dhcp);
     }
 
     #[test]
@@ -797,6 +769,8 @@ mod tests {
             "HOSTNAME=leaf-01\r\n\
              DOMAIN=example.net\r\n\
              PASSWORD=hunter2\r\n\
+             MGMT_IP=192.168.0.240/24\r\n\
+             MGMT_GATEWAY=192.168.0.1\r\n\
              SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA a@b\r\n",
         )
         .unwrap();
@@ -841,6 +815,21 @@ mod tests {
                 .unwrap()
                 .contains("leaf-01.example.net leaf-01"),
         );
+
+        // The management entry landed in config.json, and the system
+        // apply rendered dhcpcd.conf from it (reload skipped: no
+        // dhcpcd pidfile in the scratch root).
+        assert_eq!(json["system"]["management"][0]["name"], "eth0");
+        assert_eq!(
+            json["system"]["management"][0]["ipv4"]["static"]["address"],
+            "192.168.0.240/24"
+        );
+        let dhcpcd = std::fs::read_to_string(paths.path("etc/dhcpcd.conf")).unwrap();
+        assert!(
+            dhcpcd.contains("static ip_address=192.168.0.240/24\n"),
+            "{dhcpcd}"
+        );
+        assert!(dhcpcd.contains("allowinterfaces eth0\n"));
 
         // Keys landed; audit copy redacted; original gone.
         assert!(

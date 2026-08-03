@@ -884,6 +884,22 @@ static domain_name_servers=10.0.0.53 2001:db8::53
         assert_eq!(render_dhcpcd_conf(&desired).unwrap(), expected);
     }
 
+    /// The shipped baseline IS the render of the shipped default config
+    /// (management: eth0, DHCP + SLAAC), byte for byte — so the first
+    /// boot of a fresh image plans no dhcpcd ops and never bounces the
+    /// daemon. If this fails, one of the two files changed without the
+    /// other: rootfs/overlay/etc/dhcpcd.conf is the render target, not
+    /// an independent config.
+    #[test]
+    fn shipped_dhcpcd_conf_matches_the_default_render() {
+        let mut desired = config("arete", "");
+        desired.management = vec![mgmt("eth0", Ipv4Mode::Dhcp, Ipv6Mode::Slaac, &[])];
+        assert_eq!(
+            render_dhcpcd_conf(&desired).unwrap(),
+            include_str!("../../../rootfs/overlay/etc/dhcpcd.conf")
+        );
+    }
+
     /// An all-default interface renders no block — the global options
     /// already say DHCP + SLAAC — and the disabled modes render their
     /// per-interface opt-outs.
