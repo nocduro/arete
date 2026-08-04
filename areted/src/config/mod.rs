@@ -377,6 +377,22 @@ impl ConfigStore {
         new: Config,
         applier: &mut impl SwitchApply,
     ) -> Result<(), CommitError> {
+        self.validate_incoming(&new)?;
+        self.apply_with_rollback(&new, applier)?;
+
+        self.running = new;
+        self.publish();
+        self.unsaved = true;
+        self.running.save(&self.path)?;
+        self.unsaved = false;
+
+        tracing::info!("committed config");
+        Ok(())
+    }
+
+    /// The guards and validation every commit runs before anything
+    /// touches the box.
+    fn validate_incoming(&self, new: &Config) -> Result<(), CommitError> {
         // Bootstrap is read-only at runtime: its fields were consumed at
         // startup (listeners, TLS, the manage gates), so accepting an
         // edit here would take effect only on some future restart —
@@ -405,8 +421,17 @@ impl ConfigStore {
             new.dataplane.validate().context(DataplaneSnafu)?;
         }
         new.validate_cross().context(CrossSnafu)?;
+        Ok(())
+    }
 
-        if let Err(primary) = Self::apply(applier, &new) {
+    /// Drive the box to `new`, unwinding to the running config on
+    /// failure. Owns the `needs_reapply` bookkeeping for both outcomes.
+    fn apply_with_rollback(
+        &mut self,
+        new: &Config,
+        applier: &mut impl SwitchApply,
+    ) -> Result<(), CommitError> {
+        if let Err(primary) = Self::apply(applier, new) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
             if let Err(rollback) = Self::rollback(applier, &self.running) {
                 tracing::error!(?rollback, "rollback failed; the box is inconsistent");
@@ -422,14 +447,6 @@ impl ConfigStore {
             return Err(CommitError::RolledBack { primary });
         }
         self.needs_reapply = false;
-
-        self.running = new;
-        self.publish();
-        self.unsaved = true;
-        self.running.save(&self.path)?;
-        self.unsaved = false;
-
-        tracing::info!("committed config");
         Ok(())
     }
 
