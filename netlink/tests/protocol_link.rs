@@ -275,6 +275,63 @@ fn parse_synthetic_bridge_linkinfo() {
     }
 }
 
+/// A vlan link's dump message carries the parent in a top-level
+/// IFLA_LINK and the vid inside the linkinfo nest — both must survive
+/// the parse, since the reconcile keys on (name, parent, vid).
+#[test]
+fn parse_synthetic_vlan_linkinfo_and_parent() {
+    let mut buf = Vec::new();
+
+    let msg_offset = write_header(&mut buf, RTM_NEWLINK, NLM_F_MULTI, 1);
+    let ifinfo = IfInfoMsg {
+        family: 0,
+        _pad: 0,
+        r#type: 0,
+        index: 11,
+        flags: 0,
+        change: 0,
+    };
+    ifinfo.write_to(&mut buf);
+
+    write_attr_str(&mut buf, IFLA_IFNAME, "br0.100");
+    write_attr_u32(&mut buf, IFLA_MTU, 1500);
+    write_attr(
+        &mut buf,
+        IFLA_ADDRESS,
+        &[0x00, 0x00, 0x00, 0x00, 0x00, 0x02],
+    );
+    write_attr_u8(&mut buf, IFLA_OPERSTATE, 6);
+    write_attr_u32(&mut buf, IFLA_LINK, 10);
+
+    let linkinfo_start = begin_nested(&mut buf, IFLA_LINKINFO);
+    write_attr_str(&mut buf, IFLA_INFO_KIND, "vlan");
+    let infodata_start = begin_nested(&mut buf, IFLA_INFO_DATA);
+    write_attr(&mut buf, IFLA_VLAN_ID, &100u16.to_ne_bytes());
+    let len = buf.len();
+    finish_nested(&mut buf, infodata_start, len);
+    let len = buf.len();
+    finish_nested(&mut buf, linkinfo_start, len);
+    patch_length(&mut buf, msg_offset);
+
+    let buf = with_done(buf);
+
+    let arena = bumpalo::Bump::new();
+    let dump = parse_link_dump(&arena, &buf).unwrap();
+
+    assert_eq!(dump.interfaces.len(), 1);
+    let vlan = &dump.interfaces[0];
+    assert_eq!(vlan.name, "br0.100");
+    assert_eq!(vlan.link_kind, Some("vlan"));
+    assert_eq!(vlan.link_index, Some(10), "IFLA_LINK is the parent index");
+
+    match vlan.link_data {
+        Some(netlink_arena::types::LinkData::Vlan(ref data)) => {
+            assert_eq!(data.id, 100);
+        }
+        other => panic!("expected Vlan link_data, got {other:?}"),
+    }
+}
+
 #[test]
 fn parse_missing_ifname_fails() {
     let mut buf = Vec::new();
