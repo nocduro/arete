@@ -35,7 +35,7 @@ use crate::config::bootstrap::{BootConfig, BootError};
 use crate::config::dataplane::{DataplaneConfig, DataplaneError, InvalidDataplane};
 use crate::config::system::{SystemConfig, SystemError};
 use crate::persist::atomic_write_private;
-use crate::state::ConfigPublisher;
+use crate::state::{ConfigPublisher, PendingPublisher, PendingView};
 
 /// The one bridge this OS runs. The name is fixed — a rename is the
 /// one dataplane change a rollback can't unwind, and nothing needs it —
@@ -262,10 +262,18 @@ pub struct ConfigStore {
     /// Generator for window ids the store hands out itself; callers
     /// with their own id scheme (gNMI) bypass it.
     next_pending_id: u64,
+    /// Write half of the pending-commit snapshot the site-wide banner
+    /// reads. Same sole-writer construction as `published`.
+    pending_published: PendingPublisher,
 }
 
 impl ConfigStore {
-    pub fn new(config: Config, path: impl Into<PathBuf>, published: ConfigPublisher) -> Self {
+    pub fn new(
+        config: Config,
+        path: impl Into<PathBuf>,
+        published: ConfigPublisher,
+        pending_published: PendingPublisher,
+    ) -> Self {
         Self {
             running: config,
             path: path.into(),
@@ -274,6 +282,7 @@ impl ConfigStore {
             published,
             pending: None,
             next_pending_id: 0,
+            pending_published,
         }
     }
 
@@ -480,6 +489,7 @@ impl ConfigStore {
             deadline: Instant::now() + window,
         });
         self.publish();
+        self.publish_pending();
         // Deliberately no save and no `unsaved`: that flag means "a save
         // failed", and this one hasn't been attempted yet — the pending
         // banner owns telling the operator the change isn't durable.
@@ -502,6 +512,7 @@ impl ConfigStore {
             });
         }
         self.pending = None;
+        self.publish_pending();
         self.unsaved = true;
         self.running.save(&self.path)?;
         self.unsaved = false;
@@ -527,6 +538,7 @@ impl ConfigStore {
             });
         }
         let saved = self.pending.take().expect("checked above").saved;
+        self.publish_pending();
         // Not routed through commit(): that would re-validate, re-save
         // an unchanged file, and trip the pending guard. The unwind
         // primitive is exactly the revert action.
@@ -623,6 +635,16 @@ impl ConfigStore {
     /// nothing for a concurrent reader or writer to race against.
     fn publish(&self) {
         self.published.store(Arc::new(self.running.clone()));
+    }
+
+    /// Republish the pending-commit snapshot; called wherever `pending`
+    /// changes, so the banner can never drift from the store.
+    fn publish_pending(&self) {
+        self.pending_published
+            .store(self.pending.as_ref().map(|p| PendingView {
+                id: p.id.clone(),
+                deadline: p.deadline,
+            }));
     }
 }
 
@@ -884,7 +906,8 @@ mod tests {
         let path = temp_path(tag);
         let _ = std::fs::remove_file(&path);
         let (publisher, reader) = crate::state::config_channel(config.clone());
-        let store = ConfigStore::new(config, &path, publisher);
+        let (pending_publisher, _) = crate::state::pending_channel();
+        let store = ConfigStore::new(config, &path, publisher, pending_publisher);
         (store, path, reader)
     }
 
@@ -1197,7 +1220,8 @@ mod tests {
         let mut config = base_config();
         config.bootstrap.manage_dataplane = true;
         let (publisher, published) = crate::state::config_channel(config.clone());
-        let mut store = ConfigStore::new(config, &path, publisher);
+        let (pending_publisher, _) = crate::state::pending_channel();
+        let mut store = ConfigStore::new(config, &path, publisher, pending_publisher);
 
         let mut new = store.running().clone();
         new.dataplane.ports.push(PortConfig::new("swp1"));
@@ -1245,7 +1269,8 @@ mod tests {
         let mut config = base_config();
         config.bootstrap.manage_dataplane = true;
         let (publisher, _reader) = crate::state::config_channel(config.clone());
-        let mut store = ConfigStore::new(config, &path, publisher);
+        let (pending_publisher, _) = crate::state::pending_channel();
+        let mut store = ConfigStore::new(config, &path, publisher, pending_publisher);
 
         // Commit A: a system-only edit. The managed dataplane still
         // converges (one Ok consumed); the save fails (no dir).
@@ -1402,7 +1427,8 @@ mod tests {
         let path = dir.join("config.json");
         let config = base_config();
         let (publisher, _reader) = crate::state::config_channel(config.clone());
-        let mut store = ConfigStore::new(config, &path, publisher);
+        let (pending_publisher, _) = crate::state::pending_channel();
+        let mut store = ConfigStore::new(config, &path, publisher, pending_publisher);
 
         // The parent directory doesn't exist, so the save fails after
         // the commit already republished.
@@ -1828,7 +1854,8 @@ mod tests {
         let mut config = base_config();
         config.bootstrap.manage_dataplane = true;
         let (publisher, _reader) = crate::state::config_channel(config.clone());
-        let mut store = ConfigStore::new(config, &path, publisher);
+        let (pending_publisher, _) = crate::state::pending_channel();
+        let mut store = ConfigStore::new(config, &path, publisher, pending_publisher);
 
         let mut new = store.running().clone();
         new.dataplane.ports.push(PortConfig::new("swp1"));
@@ -1866,6 +1893,53 @@ mod tests {
             vec![Applied::Dataplane(new.dataplane.clone())]
         );
         assert_eq!(store.pending().unwrap().id(), &id);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The lock-free banner snapshot follows every pending transition:
+    /// arm publishes it, confirm and revert clear it.
+    #[test]
+    fn published_pending_view_tracks_the_store() {
+        let path = temp_path("cc-published-view");
+        let _ = std::fs::remove_file(&path);
+        let mut config = base_config();
+        config.bootstrap.manage_dataplane = true;
+        let (publisher, _reader) = crate::state::config_channel(config.clone());
+        let (pending_publisher, view) = crate::state::pending_channel();
+        let mut store = ConfigStore::new(config, &path, publisher, pending_publisher);
+
+        assert!(view.load().is_none());
+
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        let id = store
+            .commit_confirmed(
+                new.clone(),
+                WINDOW,
+                None,
+                &mut FakeApply::scripted(vec![Ok(())]),
+            )
+            .unwrap()
+            .id()
+            .clone();
+        assert_eq!(view.load().as_ref().as_ref().unwrap().id, id);
+
+        store.confirm(&id).unwrap();
+        assert!(view.load().is_none(), "confirm must clear the view");
+
+        let mut newer = new.clone();
+        newer.dataplane.ports.push(PortConfig::new("swp2"));
+        let id = store
+            .commit_confirmed(newer, WINDOW, None, &mut FakeApply::scripted(vec![Ok(())]))
+            .unwrap()
+            .id()
+            .clone();
+        assert!(view.load().is_some());
+        store
+            .revert(&id, &mut FakeApply::scripted(vec![Ok(())]))
+            .unwrap();
+        assert!(view.load().is_none(), "revert must clear the view");
 
         std::fs::remove_file(&path).unwrap();
     }

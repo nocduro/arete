@@ -126,8 +126,9 @@ async fn main() {
     // never changes after startup, so republishing config can't
     // accidentally rotate it.
     let (publisher, state) = state::config_channel(config.clone());
+    let (pending_publisher, pending) = state::pending_channel();
     let session_key = Arc::new(auth::HmacKey::generate());
-    let mut store = ConfigStore::new(config, &config_path, publisher);
+    let mut store = ConfigStore::new(config, &config_path, publisher, pending_publisher);
 
     let mut kernel =
         state::KernelApply::new(netlink_arena::SwitchManager::new().expect("netlink init"));
@@ -181,6 +182,7 @@ async fn main() {
         session_key,
         switch,
         sample,
+        pending,
     };
 
     let compression = Compression::new()

@@ -22,7 +22,7 @@ use crate::auth::HmacKey;
 use crate::config::dataplane::{DataplaneConfig, DataplaneError};
 use crate::config::device_map::SwitchModel;
 use crate::config::system::SystemConfig;
-use crate::config::{Config, ConfigStore, SwitchApply};
+use crate::config::{CommitId, Config, ConfigStore, SwitchApply};
 
 /// Read half of the config snapshot. Freely cloneable; can only load.
 #[derive(Clone)]
@@ -50,6 +50,44 @@ impl ConfigPublisher {
 pub fn config_channel(initial: Config) -> (ConfigPublisher, ConfigReader) {
     let inner = Arc::new(ArcSwap::from_pointee(initial));
     (ConfigPublisher(inner.clone()), ConfigReader(inner))
+}
+
+/// What the site-wide banner needs to render an unconfirmed commit.
+/// Published lock-free alongside the config snapshot for the same
+/// reason: every page shows the banner slot, and page renders must
+/// never queue behind an in-flight apply.
+#[derive(Debug, Clone)]
+pub struct PendingView {
+    pub id: CommitId,
+    pub deadline: std::time::Instant,
+}
+
+/// Read half of the pending-commit snapshot. Freely cloneable.
+#[derive(Clone)]
+pub struct PendingReader(Arc<ArcSwap<Option<PendingView>>>);
+
+impl PendingReader {
+    pub fn load(&self) -> arc_swap::Guard<Arc<Option<PendingView>>> {
+        self.0.load()
+    }
+}
+
+/// Write half. Not `Clone`, consumed by [`ConfigStore::new`] — the
+/// same sole-writer construction as [`ConfigPublisher`].
+pub struct PendingPublisher(Arc<ArcSwap<Option<PendingView>>>);
+
+impl PendingPublisher {
+    pub(crate) fn store(&self, pending: Option<PendingView>) {
+        self.0.store(Arc::new(pending));
+    }
+}
+
+/// Born joined, initially idle — there is never a pending commit at
+/// startup: the state is memory-only by design (disk always holds the
+/// last confirmed config, so a restart resolves the window by revert).
+pub fn pending_channel() -> (PendingPublisher, PendingReader) {
+    let inner = Arc::new(ArcSwap::from_pointee(None));
+    (PendingPublisher(inner.clone()), PendingReader(inner))
 }
 
 /// The cookie-signing key, generated once at startup. Immutable for the
@@ -101,6 +139,7 @@ pub struct InjectState {
     pub session_key: SessionKey,
     pub switch: SharedSwitch,
     pub sample: crate::stats::SampleSubscriber,
+    pub pending: PendingReader,
 }
 
 #[handler]
@@ -116,6 +155,7 @@ impl InjectState {
         depot.inject(self.session_key.clone());
         depot.inject(self.switch.clone());
         depot.inject(self.sample.clone());
+        depot.inject(self.pending.clone());
         ctrl.call_next(req, depot, res).await;
     }
 }
