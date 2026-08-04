@@ -36,17 +36,22 @@ struct SettingsForm {
     domain: String,
     #[serde(default)]
     root_password: String,
+    #[serde(default)]
+    confirm_required: String,
+    #[serde(default)]
+    confirm_window: String,
 }
 
 #[derive(Default)]
 struct FieldErrors {
     hostname: Option<String>,
     domain: Option<String>,
+    confirm_window: Option<String>,
 }
 
 impl FieldErrors {
     fn has_errors(&self) -> bool {
-        self.hostname.is_some() || self.domain.is_some()
+        self.hostname.is_some() || self.domain.is_some() || self.confirm_window.is_some()
     }
 }
 
@@ -88,6 +93,8 @@ pub async fn settings(depot: &mut Depot, res: &mut Response) {
                 &running.system.hostname,
                 &running.system.domain,
                 sw.store.manages_system(),
+                false,
+                "",
                 &FieldErrors::default(),
             ))
         }
@@ -108,6 +115,8 @@ fn identity_form(
     hostname: &str,
     domain: &str,
     manages_system: bool,
+    confirm_checked: bool,
+    confirm_window: &str,
     errors: &FieldErrors,
 ) -> Markup {
     let fqdn = SystemConfig {
@@ -163,6 +172,12 @@ fn identity_form(
                     small { "Managed only when bootstrap.manage_system is on; this box's /etc is not areted's to write." }
                 }
             }
+
+            (super::confirm::confirm_controls(
+                confirm_checked,
+                confirm_window,
+                errors.confirm_window.as_deref(),
+            ))
         }
 
         button
@@ -222,7 +237,14 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let hostname = form.hostname.trim().to_ascii_lowercase();
     let domain = form.domain.trim().to_ascii_lowercase();
 
-    let errors = validate(&hostname, &domain);
+    let mut errors = validate(&hostname, &domain);
+    let window = match super::confirm::parse_window(&form.confirm_window) {
+        Ok(window) => window,
+        Err(e) => {
+            errors.confirm_window = Some(e);
+            std::time::Duration::ZERO
+        }
+    };
     if errors.has_errors() {
         // 200 with the fragment re-rendered in place: a validation
         // failure is a page state, not a protocol error.
@@ -230,6 +252,8 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             &hostname,
             &domain,
             sw.store.manages_system(),
+            !form.confirm_required.is_empty(),
+            &form.confirm_window,
             &errors,
         )));
         return;
@@ -250,44 +274,67 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         }
     }
 
-    if let Err(e) = sw.store.commit(new_config, &mut sw.kernel) {
-        let (status, msg) = match &e {
-            CommitError::System { .. }
-            | CommitError::Dataplane { .. }
-            | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
-            CommitError::NotManaged | CommitError::BootstrapChanged => {
-                (StatusCode::FORBIDDEN, e.to_string())
-            }
-            // Also rejected up front: another change is mid-window.
-            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
-            CommitError::Persist { .. } => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+    let result = if form.confirm_required.is_empty() {
+        sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
+    } else {
+        sw.store
+            .commit_confirmed(new_config, window, None, &mut sw.kernel)
+            .map(|p| Some((p.id().clone(), p.deadline())))
+    };
+    let armed = match result {
+        Ok(armed) => armed,
+        Err(e) => {
+            let (status, msg) = match &e {
+                CommitError::System { .. }
+                | CommitError::Dataplane { .. }
+                | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
+                CommitError::NotManaged | CommitError::BootstrapChanged => {
+                    (StatusCode::FORBIDDEN, e.to_string())
+                }
+                // Also rejected up front: another change is mid-window.
+                CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
+                CommitError::Persist { .. } => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+                    ),
                 ),
-            ),
-            CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
-                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-            }
-        };
-        res.status_code(status);
-        res.render(msg);
-        return;
-    }
+                CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                }
+            };
+            res.status_code(status);
+            res.render(msg);
+            return;
+        }
+    };
+
+    let trigger = if armed.is_some() {
+        let msg = format!(
+            "applied — confirm within {} s or the settings revert",
+            window.as_secs()
+        );
+        serde_json::json!({ "showToast": { "message": msg, "level": "success" }, "pendingChanged": {} })
+    } else {
+        serde_json::json!({ "showToast": { "message": "settings saved", "level": "success" } })
+    };
+    res.headers_mut()
+        .insert("HX-Trigger", trigger.to_string().parse().unwrap());
 
     let running = sw.store.running();
-    res.headers_mut().insert(
-        "HX-Trigger",
-        r#"{"showToast":{"message":"settings saved","level":"success"}}"#
-            .parse()
-            .unwrap(),
-    );
     res.render(Fragment(identity_form(
         &running.system.hostname,
         &running.system.domain,
         sw.store.manages_system(),
+        false,
+        "",
         &FieldErrors::default(),
     )));
+
+    drop(guard);
+    if let Some((id, deadline)) = armed {
+        super::confirm::spawn_revert_timer(switch, id, deadline);
+    }
 }
 
 /// The management form's raw values — kept as strings so a failed

@@ -26,6 +26,10 @@ struct EditForm {
     vlans: String,
     #[serde(default)]
     native_vlan: String,
+    #[serde(default)]
+    confirm_required: String,
+    #[serde(default)]
+    confirm_window: String,
 }
 
 #[derive(Default)]
@@ -34,6 +38,7 @@ struct FieldErrors {
     speed: Option<String>,
     vlans: Option<String>,
     native_vlan: Option<String>,
+    confirm_window: Option<String>,
 }
 
 impl FieldErrors {
@@ -42,6 +47,7 @@ impl FieldErrors {
             || self.speed.is_some()
             || self.vlans.is_some()
             || self.native_vlan.is_some()
+            || self.confirm_window.is_some()
     }
 }
 
@@ -266,6 +272,8 @@ fn port_row(port: &FullInterface, cfg: Option<&PortConfig>) -> Markup {
                             &speed_options(port),
                             &vlan_list,
                             &native.map(|vid| vid.to_string()).unwrap_or_default(),
+                            false,
+                            "",
                             &FieldErrors::default(),
                         ))
                     }
@@ -283,6 +291,8 @@ fn edit_dialog_content(
     speed_options: &[PortSpeed],
     vlans: &str,
     native_vlan: &str,
+    confirm_checked: bool,
+    confirm_window: &str,
     errors: &FieldErrors,
 ) -> Markup {
     html! {
@@ -357,6 +367,14 @@ fn edit_dialog_content(
                     small { (err) }
                 }
             }
+
+            // A port edit can sever in-band management, so the same
+            // opt-in as the management form — just defaulted off.
+            (super::confirm::confirm_controls(
+                confirm_checked,
+                confirm_window,
+                errors.confirm_window.as_deref(),
+            ))
         }
 
         footer {
@@ -407,9 +425,14 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
 
-    let validated = match validate_edit(&form) {
-        Ok(v) => v,
-        Err(errors) => {
+    let (validated, window) = match (
+        validate_edit(&form),
+        super::confirm::parse_window(&form.confirm_window),
+    ) {
+        (Ok(v), Ok(window)) => (v, window),
+        (validated, window) => {
+            let mut errors = validated.err().unwrap_or_default();
+            errors.confirm_window = window.err();
             // Re-read the port for the speed options; on failure fall back
             // to just the submitted value so the form stays usable.
             let arena = Bump::new();
@@ -433,6 +456,8 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
                 &speed_opts,
                 &form.vlans,
                 &form.native_vlan,
+                !form.confirm_required.is_empty(),
+                &form.confirm_window,
                 &errors,
             )));
             return;
@@ -489,35 +514,45 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     port.allowed_vlans = validated.vlans;
     port.native_vlan = validated.native_vlan;
 
-    if let Err(e) = sw.store.commit(new_config, &mut sw.kernel) {
+    let result = if form.confirm_required.is_empty() {
+        sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
+    } else {
+        sw.store
+            .commit_confirmed(new_config, window, None, &mut sw.kernel)
+            .map(|p| Some((p.id().clone(), p.deadline())))
+    };
+    let armed = match result {
+        Ok(armed) => armed,
         // Four very different outcomes hide behind one error type; the
         // operator needs to know which happened, not just that one did.
-        let (status, msg) = match &e {
-            // Rejected up front: nothing was applied or written.
-            CommitError::System { .. }
-            | CommitError::Dataplane { .. }
-            | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
-            CommitError::NotManaged | CommitError::BootstrapChanged => {
-                (StatusCode::FORBIDDEN, e.to_string())
-            }
-            // Also rejected up front: another change is mid-window.
-            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
-            // Applied and live, only the save failed — the opposite of
-            // "nothing happened", which is what a bare 500 reads as.
-            CommitError::Persist { .. } => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+        Err(e) => {
+            let (status, msg) = match &e {
+                // Rejected up front: nothing was applied or written.
+                CommitError::System { .. }
+                | CommitError::Dataplane { .. }
+                | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
+                CommitError::NotManaged | CommitError::BootstrapChanged => {
+                    (StatusCode::FORBIDDEN, e.to_string())
+                }
+                // Also rejected up front: another change is mid-window.
+                CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
+                // Applied and live, only the save failed — the opposite of
+                // "nothing happened", which is what a bare 500 reads as.
+                CommitError::Persist { .. } => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+                    ),
                 ),
-            ),
-            CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
-                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-            }
-        };
-        res.status_code(status);
-        res.render(msg);
-        return;
-    }
+                CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                }
+            };
+            res.status_code(status);
+            res.render(msg);
+            return;
+        }
+    };
 
     let arena = Bump::new();
     let port = match sw
@@ -544,8 +579,22 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     );
     res.headers_mut()
         .insert("HX-Reswap", "outerHTML".parse().unwrap());
+    let trigger = if armed.is_some() {
+        let msg = format!(
+            "applied — confirm within {} s or the port reverts",
+            window.as_secs()
+        );
+        serde_json::json!({
+            "closeDialog": {},
+            "showToast": { "message": msg, "level": "success" },
+            "pendingChanged": {}
+        })
+        .to_string()
+    } else {
+        "closeDialog".to_string()
+    };
     res.headers_mut()
-        .insert("HX-Trigger", "closeDialog".parse().unwrap());
+        .insert("HX-Trigger", trigger.parse().unwrap());
     let cfg = sw
         .store
         .running()
@@ -554,4 +603,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         .iter()
         .find(|c| c.name == port_name);
     res.render(Fragment(port_row(&port, cfg)));
+
+    drop(guard);
+    if let Some((id, deadline)) = armed {
+        super::confirm::spawn_revert_timer(switch, id, deadline);
+    }
 }
