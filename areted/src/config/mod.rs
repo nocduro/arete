@@ -25,6 +25,7 @@ pub mod system;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
@@ -190,6 +191,43 @@ pub enum ApplyError {
     Cross { source: CrossError },
 }
 
+/// Identifies an applied-but-unconfirmed commit. String-shaped so a
+/// future gNMI Commit extension can pass a client-chosen id through
+/// unchanged; web-armed windows get a generated one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitId(pub String);
+
+impl std::fmt::Display for CommitId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// An applied-but-unconfirmed commit. `saved` is what disk still holds
+/// — the revert target — kept in memory so a revert never depends on
+/// re-reading (or re-parsing) the file.
+#[derive(Debug)]
+pub struct PendingCommit {
+    id: CommitId,
+    saved: Config,
+    deadline: Instant,
+}
+
+impl PendingCommit {
+    pub fn id(&self) -> &CommitId {
+        &self.id
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// Time left in the window, zero once expired. For rendering.
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+}
+
 /// The single writer for [`Config`], and the owner of rollback.
 ///
 /// `running` is what the box has been driven to; it only ever advances
@@ -214,6 +252,16 @@ pub struct ConfigStore {
     /// from `running`. Owning the sole [`ConfigPublisher`] makes this
     /// struct the only possible writer.
     published: ConfigPublisher,
+    /// An applied-but-unconfirmed commit: `running` is live on the box
+    /// but deliberately NOT on disk — disk still holds this commit's
+    /// `saved` config, so a crash or reboot reverts via the ordinary
+    /// boot reapply with no recovery logic. Unlike the two flags above
+    /// this IS control flow: commits are refused while it is set, and
+    /// confirm/revert consume it. Memory-only by design.
+    pending: Option<PendingCommit>,
+    /// Generator for window ids the store hands out itself; callers
+    /// with their own id scheme (gNMI) bypass it.
+    next_pending_id: u64,
 }
 
 impl ConfigStore {
@@ -224,6 +272,8 @@ impl ConfigStore {
             unsaved: false,
             needs_reapply: false,
             published,
+            pending: None,
+            next_pending_id: 0,
         }
     }
 
@@ -260,10 +310,19 @@ impl ConfigStore {
         self.needs_reapply
     }
 
+    /// The commit awaiting confirmation, if any.
+    pub fn pending(&self) -> Option<&PendingCommit> {
+        self.pending.as_ref()
+    }
+
     /// Converge the box to the running config. Used at boot and by the
     /// manual reconcile action, where the box — not the config — is what
     /// may have drifted. A config that manages nothing converges
     /// trivially: this is then a successful no-op, not an error.
+    ///
+    /// During a confirmation window this converges the *candidate* —
+    /// `running` is the desired state until the window resolves — and
+    /// neither confirms, extends, nor cancels it.
     pub fn reapply(&mut self, applier: &mut impl SwitchApply) -> Result<(), ApplyError> {
         // The running system section is always valid — load and commit
         // both insist on it — but the dataplane section can be inherited
@@ -377,6 +436,7 @@ impl ConfigStore {
         new: Config,
         applier: &mut impl SwitchApply,
     ) -> Result<(), CommitError> {
+        self.ensure_no_pending()?;
         self.validate_incoming(&new)?;
         self.apply_with_rollback(&new, applier)?;
 
@@ -388,6 +448,114 @@ impl ConfigStore {
 
         tracing::info!("committed config");
         Ok(())
+    }
+
+    /// Apply `new` like [`Self::commit`], but defer the save: disk keeps
+    /// the last confirmed config, and the change reverts unless
+    /// [`Self::confirm`] lands first. The store never watches the clock
+    /// — expiry is the caller's timer invoking [`Self::revert`] at the
+    /// returned deadline — which keeps every path here synchronous.
+    ///
+    /// `id: None` generates one; a gNMI caller passes the client's own
+    /// id through.
+    pub fn commit_confirmed(
+        &mut self,
+        new: Config,
+        window: Duration,
+        id: Option<CommitId>,
+        applier: &mut impl SwitchApply,
+    ) -> Result<&PendingCommit, CommitError> {
+        self.ensure_no_pending()?;
+        self.validate_incoming(&new)?;
+        self.apply_with_rollback(&new, applier)?;
+
+        let id = id.unwrap_or_else(|| {
+            self.next_pending_id += 1;
+            CommitId(format!("web-{}", self.next_pending_id))
+        });
+        tracing::info!("applied config, awaiting confirmation of {id}");
+        self.pending = Some(PendingCommit {
+            id,
+            saved: std::mem::replace(&mut self.running, new),
+            deadline: Instant::now() + window,
+        });
+        self.publish();
+        // Deliberately no save and no `unsaved`: that flag means "a save
+        // failed", and this one hasn't been attempted yet — the pending
+        // banner owns telling the operator the change isn't durable.
+        Ok(self.pending.as_ref().expect("just set"))
+    }
+
+    /// Persist the pending config — the save half a plain commit does
+    /// inline. Clears the window even when the save fails: the operator
+    /// has decided, and auto-reverting an explicitly confirmed change
+    /// is worse than the (bannered) unsaved state a failed save already
+    /// means. No deadline check either — pending-present is
+    /// authoritative, and the caller's mutex serializes this against
+    /// the expiry timer; if the timer won, this returns `NoPending`.
+    pub fn confirm(&mut self, id: &CommitId) -> Result<(), ConfirmError> {
+        let pending = self.pending.as_ref().ok_or(ConfirmError::NoPending)?;
+        if pending.id != *id {
+            return Err(ConfirmError::WrongId {
+                pending: pending.id.clone(),
+                given: id.clone(),
+            });
+        }
+        self.pending = None;
+        self.unsaved = true;
+        self.running.save(&self.path)?;
+        self.unsaved = false;
+
+        tracing::info!("confirmed config {id}");
+        Ok(())
+    }
+
+    /// Drive the box back to the pending commit's revert target — the
+    /// config disk still holds. Both the operator's Cancel and the
+    /// expiry timer land here; the id check is what makes a timer that
+    /// lost the race a harmless no-op.
+    pub fn revert(
+        &mut self,
+        id: &CommitId,
+        applier: &mut impl SwitchApply,
+    ) -> Result<(), RevertError> {
+        let pending = self.pending.as_ref().ok_or(RevertError::NoPending)?;
+        if pending.id != *id {
+            return Err(RevertError::WrongId {
+                pending: pending.id.clone(),
+                given: id.clone(),
+            });
+        }
+        let saved = self.pending.take().expect("checked above").saved;
+        // Not routed through commit(): that would re-validate, re-save
+        // an unchanged file, and trip the pending guard. The unwind
+        // primitive is exactly the revert action.
+        let result = Self::rollback(applier, &saved);
+        // `running` returns to the confirmed config unconditionally —
+        // desired state must not keep pointing at the abandoned
+        // candidate even when the unwind failed partway.
+        self.running = saved;
+        self.publish();
+        match result {
+            Ok(()) => {
+                // A successful revert IS a full converge of `running`,
+                // same as commit's rollback path.
+                self.needs_reapply = false;
+                tracing::warn!("reverted unconfirmed config {id}");
+                Ok(())
+            }
+            Err(source) => {
+                self.needs_reapply = true;
+                Err(RevertError::Apply { source })
+            }
+        }
+    }
+
+    fn ensure_no_pending(&self) -> Result<(), CommitError> {
+        match &self.pending {
+            Some(p) => ConfirmPendingSnafu { id: p.id.clone() }.fail(),
+            None => Ok(()),
+        }
     }
 
     /// The guards and validation every commit runs before anything
@@ -510,6 +678,12 @@ pub enum CommitError {
     ))]
     BootstrapChanged,
 
+    #[snafu(display(
+        "a change is awaiting confirmation ({id}); confirm or cancel it \
+         before committing another"
+    ))]
+    ConfirmPending { id: CommitId },
+
     #[snafu(display("apply failed; rolled back to the running config: {primary}"))]
     RolledBack { primary: ApplyError },
 
@@ -526,6 +700,37 @@ pub enum CommitError {
 
     #[snafu(transparent)]
     Persist { source: PersistError },
+}
+
+#[derive(Debug, Snafu)]
+#[snafu(module)]
+pub enum ConfirmError {
+    #[snafu(display(
+        "nothing is awaiting confirmation — the window may have expired \
+         and the change reverted"
+    ))]
+    NoPending,
+
+    #[snafu(display("pending change is {pending}, not {given}"))]
+    WrongId { pending: CommitId, given: CommitId },
+
+    /// The confirmed config is live but not on disk — the same state as
+    /// a plain commit whose save failed, surfaced the same way.
+    #[snafu(transparent)]
+    Persist { source: PersistError },
+}
+
+#[derive(Debug, Snafu)]
+#[snafu(module)]
+pub enum RevertError {
+    #[snafu(display("nothing is awaiting confirmation"))]
+    NoPending,
+
+    #[snafu(display("pending change is {pending}, not {given}"))]
+    WrongId { pending: CommitId, given: CommitId },
+
+    #[snafu(display("revert failed; the switch may not match the config: {source}"))]
+    Apply { source: ApplyError },
 }
 
 #[cfg(test)]
@@ -1398,6 +1603,294 @@ mod tests {
         store.commit(new, &mut FakeApply::scripted(vec![])).unwrap();
 
         assert_eq!(published.load().system.domain, "sw1");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    const WINDOW: Duration = Duration::from_secs(120);
+
+    /// Seed the store's file with its current running config via a
+    /// plain commit, then arm a confirmation window over a one-port
+    /// dataplane change. Returns the (old, candidate, id) triple the
+    /// assertions need.
+    fn armed_store(
+        tag: &str,
+    ) -> (
+        ConfigStore,
+        PathBuf,
+        crate::state::ConfigReader,
+        Config,
+        Config,
+        CommitId,
+    ) {
+        let (mut store, path, published) = managed_store(tag);
+        let old = store.running().clone();
+        store
+            .commit(old.clone(), &mut FakeApply::scripted(vec![Ok(())]))
+            .unwrap();
+
+        let mut new = old.clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        let id = store
+            .commit_confirmed(
+                new.clone(),
+                WINDOW,
+                None,
+                &mut FakeApply::scripted(vec![Ok(())]),
+            )
+            .unwrap()
+            .id()
+            .clone();
+        (store, path, published, old, new, id)
+    }
+
+    /// The deferred-save contract: a confirmed commit is live and
+    /// published like any commit, but disk still holds the old config —
+    /// a reboot mid-window reverts with no recovery logic. `unsaved`
+    /// stays false: no save failed, one just hasn't been attempted.
+    #[test]
+    fn commit_confirmed_applies_publishes_but_defers_save() {
+        let (store, path, published, old, new, _id) = armed_store("cc-defers-save");
+
+        assert_eq!(store.running(), &new);
+        assert_eq!(published.load().dataplane, new.dataplane);
+        assert_eq!(Config::load(&path).unwrap().unwrap(), old);
+        assert!(store.pending().is_some());
+        assert!(!store.unsaved());
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Confirm is the deferred save half: disk catches up to running
+    /// and the window closes.
+    #[test]
+    fn confirm_persists_and_clears_pending() {
+        let (mut store, path, _, _old, new, id) = armed_store("cc-confirm");
+
+        store.confirm(&id).unwrap();
+
+        assert_eq!(Config::load(&path).unwrap().unwrap(), new);
+        assert!(store.pending().is_none());
+        assert!(!store.unsaved());
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A confirm that doesn't name the pending window touches nothing —
+    /// this id check is also what makes a stale expiry timer harmless.
+    #[test]
+    fn confirm_rejects_wrong_id_and_no_pending() {
+        let (mut store, path, _, old, _new, id) = armed_store("cc-wrong-id");
+
+        let err = store.confirm(&CommitId("web-999".into())).unwrap_err();
+        assert!(matches!(err, ConfirmError::WrongId { .. }), "got {err}");
+        assert!(
+            store.pending().is_some(),
+            "wrong id must not consume the window"
+        );
+        assert_eq!(Config::load(&path).unwrap().unwrap(), old);
+
+        store.confirm(&id).unwrap();
+        let err = store.confirm(&id).unwrap_err();
+        assert!(matches!(err, ConfirmError::NoPending), "got {err}");
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Revert drives the box back to the saved config through the same
+    /// unwind order a failed commit uses — system before dataplane —
+    /// and restores running/published to it. Disk never moved.
+    #[test]
+    fn revert_drives_saved_config_and_restores_running() {
+        let (mut store, path, published) = both_managed_store("cc-revert");
+        let old = store.running().clone();
+        store
+            .commit(
+                old.clone(),
+                &mut FakeApply::scripted_both(vec![Ok(())], vec![Ok(())]),
+            )
+            .unwrap();
+
+        let mut new = old.clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        new.system.hostname = "leaf-01".into();
+        let id = store
+            .commit_confirmed(
+                new,
+                WINDOW,
+                None,
+                &mut FakeApply::scripted_both(vec![Ok(())], vec![Ok(())]),
+            )
+            .unwrap()
+            .id()
+            .clone();
+
+        let mut fake = FakeApply::scripted_both(vec![Ok(())], vec![Ok(())]);
+        store.revert(&id, &mut fake).unwrap();
+
+        assert_eq!(
+            fake.applied,
+            vec![
+                Applied::System(old.system.clone()),
+                Applied::Dataplane(old.dataplane.clone()),
+            ],
+            "revert must unwind in reverse section order"
+        );
+        assert_eq!(store.running(), &old);
+        assert_eq!(*published.load().clone(), old);
+        assert!(store.pending().is_none());
+        assert_eq!(Config::load(&path).unwrap().unwrap(), old);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A failed revert still abandons the candidate: running returns to
+    /// the confirmed config (what disk holds), and needs_reapply
+    /// remembers that the box may not match it.
+    #[test]
+    fn revert_failure_sets_needs_reapply_but_still_restores_running() {
+        let (mut store, path, _, old, _new, id) = armed_store("cc-revert-fail");
+
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure()]);
+        let err = store.revert(&id, &mut fake).unwrap_err();
+
+        assert!(matches!(err, RevertError::Apply { .. }), "got {err}");
+        assert_eq!(store.running(), &old);
+        assert!(store.pending().is_none());
+        assert!(store.needs_reapply());
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Exactly one delta may be in flight: while a window is pending,
+    /// plain and confirmed commits are both refused before validation
+    /// or apply — the empty scripts are the proof nothing ran.
+    #[test]
+    fn commits_rejected_while_pending() {
+        let (mut store, path, _, _old, new, id) = armed_store("cc-serialized");
+
+        let mut another = new.clone();
+        another.dataplane.ports.push(PortConfig::new("swp2"));
+
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.commit(another.clone(), &mut fake).unwrap_err();
+        assert!(
+            matches!(err, CommitError::ConfirmPending { .. }),
+            "got {err}"
+        );
+
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store
+            .commit_confirmed(another, WINDOW, None, &mut fake)
+            .unwrap_err();
+        assert!(
+            matches!(err, CommitError::ConfirmPending { .. }),
+            "got {err}"
+        );
+
+        assert_eq!(
+            store.pending().unwrap().id(),
+            &id,
+            "the window must survive"
+        );
+        assert_eq!(store.running(), &new);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A confirmed commit whose apply fails is an ordinary rolled-back
+    /// commit: no window is armed, nothing to confirm or revert later.
+    #[test]
+    fn commit_confirmed_apply_failure_rolls_back_and_arms_nothing() {
+        let (mut store, path, _) = managed_store("cc-apply-fail");
+        let before = store.running().clone();
+        let mut new = before.clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure(), Ok(())]);
+        let err = store
+            .commit_confirmed(new, WINDOW, None, &mut fake)
+            .unwrap_err();
+
+        assert!(matches!(err, CommitError::RolledBack { .. }), "got {err}");
+        assert!(store.pending().is_none());
+        assert_eq!(store.running(), &before);
+        assert!(!path.exists());
+    }
+
+    /// A confirm whose save fails must not resurrect the window — the
+    /// operator has decided — and lands in the same bannered unsaved
+    /// state as a plain commit whose save failed.
+    #[test]
+    fn confirm_save_failure_clears_pending_and_sets_unsaved() {
+        let dir = std::env::temp_dir().join(format!("areted-cc-nosave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        let mut config = base_config();
+        config.bootstrap.manage_dataplane = true;
+        let (publisher, _reader) = crate::state::config_channel(config.clone());
+        let mut store = ConfigStore::new(config, &path, publisher);
+
+        let mut new = store.running().clone();
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        let id = store
+            .commit_confirmed(
+                new.clone(),
+                WINDOW,
+                None,
+                &mut FakeApply::scripted(vec![Ok(())]),
+            )
+            .unwrap()
+            .id()
+            .clone();
+
+        let err = store.confirm(&id).unwrap_err();
+
+        assert!(matches!(err, ConfirmError::Persist { .. }), "got {err}");
+        assert!(store.pending().is_none());
+        assert!(store.unsaved());
+        assert_eq!(store.running(), &new, "the confirmed config stays live");
+    }
+
+    /// The candidate is the desired state until the window resolves:
+    /// a reconcile during the window converges it and leaves the
+    /// window alone.
+    #[test]
+    fn reapply_during_window_converges_candidate_and_keeps_pending() {
+        let (mut store, path, _, _old, new, id) = armed_store("cc-reapply");
+
+        let mut fake = FakeApply::scripted(vec![Ok(())]);
+        store.reapply(&mut fake).unwrap();
+
+        assert_eq!(
+            fake.applied,
+            vec![Applied::Dataplane(new.dataplane.clone())]
+        );
+        assert_eq!(store.pending().unwrap().id(), &id);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// gNMI callers bring their own commit id; it must round-trip.
+    #[test]
+    fn commit_confirmed_passes_a_caller_id_through() {
+        let (mut store, path, _) = managed_store("cc-caller-id");
+        let old = store.running().clone();
+        store
+            .commit(old.clone(), &mut FakeApply::scripted(vec![Ok(())]))
+            .unwrap();
+
+        let mut new = old;
+        new.dataplane.ports.push(PortConfig::new("swp1"));
+        let pending = store
+            .commit_confirmed(
+                new,
+                WINDOW,
+                Some(CommitId("gnmi-abc123".into())),
+                &mut FakeApply::scripted(vec![Ok(())]),
+            )
+            .unwrap();
+
+        assert_eq!(pending.id(), &CommitId("gnmi-abc123".into()));
         std::fs::remove_file(&path).unwrap();
     }
 }

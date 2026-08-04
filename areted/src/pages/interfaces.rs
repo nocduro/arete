@@ -500,6 +500,8 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             CommitError::NotManaged | CommitError::BootstrapChanged => {
                 (StatusCode::FORBIDDEN, e.to_string())
             }
+            // Also rejected up front: another change is mid-window.
+            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
             // Applied and live, only the save failed — the opposite of
             // "nothing happened", which is what a bare 500 reads as.
             CommitError::Persist { .. } => (

@@ -258,6 +258,8 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             CommitError::NotManaged | CommitError::BootstrapChanged => {
                 (StatusCode::FORBIDDEN, e.to_string())
             }
+            // Also rejected up front: another change is mid-window.
+            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
             CommitError::Persist { .. } => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!(
@@ -614,6 +616,8 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
             CommitError::NotManaged | CommitError::BootstrapChanged => {
                 (StatusCode::FORBIDDEN, e.to_string())
             }
+            // Also rejected up front: another change is mid-window.
+            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
             CommitError::Persist { .. } => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!(
