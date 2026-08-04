@@ -309,6 +309,13 @@ struct MgmtValues {
     ipv6_address: String,
     #[serde(default)]
     dns: String,
+    /// Checkbox: present ("on") when the operator wants a confirmation
+    /// window. Defaults ON when rendered from config — this form is the
+    /// lockout surface commit-confirmed exists for.
+    #[serde(default)]
+    confirm_required: String,
+    #[serde(default)]
+    confirm_window: String,
 }
 
 impl MgmtValues {
@@ -321,6 +328,7 @@ impl MgmtValues {
             return Self {
                 ipv4_mode: "dhcp".into(),
                 ipv6_mode: "slaac".into(),
+                confirm_required: "on".into(),
                 ..Self::default()
             };
         };
@@ -346,6 +354,8 @@ impl MgmtValues {
             ipv6_mode: ipv6_mode.into(),
             ipv6_address,
             dns: m.addressing.dns.iter().join(" "),
+            confirm_required: "on".into(),
+            confirm_window: String::new(),
         }
     }
 }
@@ -357,6 +367,7 @@ struct MgmtErrors {
     ipv4_gateway: Option<String>,
     ipv6_address: Option<String>,
     dns: Option<String>,
+    confirm_window: Option<String>,
 }
 
 impl MgmtErrors {
@@ -366,6 +377,7 @@ impl MgmtErrors {
             || self.ipv4_gateway.is_some()
             || self.ipv6_address.is_some()
             || self.dns.is_some()
+            || self.confirm_window.is_some()
     }
 }
 
@@ -373,7 +385,9 @@ impl MgmtErrors {
 /// the interfaces edit does. Address fields are only consulted (and
 /// only error) when their mode is Static. An empty interface name is
 /// `Ok(None)`: no OOB slot — the one way the form can clear it.
-fn build_management(v: &MgmtValues) -> Result<Option<OobIface>, MgmtErrors> {
+// Boxed error: the accumulated field errors are ~6 pointers wide, and
+// clippy rightly objects to every Ok paying for them inline.
+fn build_management(v: &MgmtValues) -> Result<Option<OobIface>, Box<MgmtErrors>> {
     let mut errors = MgmtErrors::default();
 
     let name = v.name.trim().to_string();
@@ -446,7 +460,7 @@ fn build_management(v: &MgmtValues) -> Result<Option<OobIface>, MgmtErrors> {
     }
 
     if errors.has_errors() {
-        Err(errors)
+        Err(Box::new(errors))
     } else {
         Ok(Some(OobIface {
             name,
@@ -558,6 +572,12 @@ fn management_form(
                     small { (err) }
                 }
             }
+
+            (super::confirm::confirm_controls(
+                !v.confirm_required.is_empty(),
+                &v.confirm_window,
+                errors.confirm_window.as_deref(),
+            ))
         }
 
         p { small { "Applying reconfigures the management interface — allow ~10 seconds. If the address changes, reconnect at the new one." } }
@@ -589,9 +609,14 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
     let sw = &mut *guard;
     let owned = !sw.store.running().system.management.is_empty();
 
-    let entry = match build_management(&values) {
-        Ok(entry) => entry,
-        Err(errors) => {
+    let (entry, window) = match (
+        build_management(&values),
+        super::confirm::parse_window(&values.confirm_window),
+    ) {
+        (Ok(entry), Ok(window)) => (entry, window),
+        (entry, window) => {
+            let mut errors = entry.err().map(|b| *b).unwrap_or_default();
+            errors.confirm_window = window.err();
             res.render(Fragment(management_form(
                 &values,
                 owned,
@@ -608,44 +633,73 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
     let mut new_config = sw.store.running().clone();
     new_config.system.management.oob = entry;
 
-    if let Err(e) = sw.store.commit(new_config, &mut sw.kernel) {
-        let (status, msg) = match &e {
-            CommitError::System { .. }
-            | CommitError::Dataplane { .. }
-            | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
-            CommitError::NotManaged | CommitError::BootstrapChanged => {
-                (StatusCode::FORBIDDEN, e.to_string())
-            }
-            // Also rejected up front: another change is mid-window.
-            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
-            CommitError::Persist { .. } => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+    // With confirmation requested the commit arms a revert window
+    // instead of saving; the timer spawned below is what enforces it.
+    let result = if values.confirm_required.is_empty() {
+        sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
+    } else {
+        sw.store
+            .commit_confirmed(new_config, window, None, &mut sw.kernel)
+            .map(|p| Some((p.id().clone(), p.deadline())))
+    };
+    let armed = match result {
+        Ok(armed) => armed,
+        Err(e) => {
+            let (status, msg) = match &e {
+                CommitError::System { .. }
+                | CommitError::Dataplane { .. }
+                | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
+                CommitError::NotManaged | CommitError::BootstrapChanged => {
+                    (StatusCode::FORBIDDEN, e.to_string())
+                }
+                // Also rejected up front: another change is mid-window.
+                CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
+                CommitError::Persist { .. } => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
+                    ),
                 ),
-            ),
-            CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
-                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-            }
-        };
-        res.status_code(status);
-        res.render(msg);
-        return;
-    }
+                CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                }
+            };
+            res.status_code(status);
+            res.render(msg);
+            return;
+        }
+    };
+
+    let toast = if armed.is_some() {
+        format!(
+            "applied — confirm within {} s or the addressing reverts; the interface reconfigures for a few seconds",
+            window.as_secs()
+        )
+    } else {
+        "management addressing saved — the interface reconfigures for a few seconds".into()
+    };
+    // pendingChanged makes the banner slot repopulate without a page
+    // reload; only meaningful when a window was armed.
+    let trigger = if armed.is_some() {
+        serde_json::json!({ "showToast": { "message": toast, "level": "success" }, "pendingChanged": {} })
+    } else {
+        serde_json::json!({ "showToast": { "message": toast, "level": "success" } })
+    };
+    res.headers_mut()
+        .insert("HX-Trigger", trigger.to_string().parse().unwrap());
 
     let running = sw.store.running();
-    res.headers_mut().insert(
-        "HX-Trigger",
-        r#"{"showToast":{"message":"management addressing saved — the interface reconfigures for a few seconds","level":"success"}}"#
-            .parse()
-            .unwrap(),
-    );
     res.render(Fragment(management_form(
         &MgmtValues::from_config(running.system.management.oob.as_ref()),
         !running.system.management.is_empty(),
         sw.store.manages_system(),
         &MgmtErrors::default(),
     )));
+
+    drop(guard);
+    if let Some((id, deadline)) = armed {
+        super::confirm::spawn_revert_timer(switch, id, deadline);
+    }
 }
 
 #[cfg(test)]

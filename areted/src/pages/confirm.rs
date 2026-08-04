@@ -157,6 +157,52 @@ pub async fn cancel(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     res.render(Fragment(page_banner(depot)));
 }
 
+pub const DEFAULT_WINDOW_SECS: u64 = 120;
+pub const MIN_WINDOW_SECS: u64 = 5;
+pub const MAX_WINDOW_SECS: u64 = 3600;
+
+/// Parse a form's confirm-window field: empty means the default,
+/// otherwise whole seconds within the allowed range.
+pub fn parse_window(raw: &str) -> Result<std::time::Duration, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(std::time::Duration::from_secs(DEFAULT_WINDOW_SECS));
+    }
+    match raw.parse::<u64>() {
+        Ok(n) if (MIN_WINDOW_SECS..=MAX_WINDOW_SECS).contains(&n) => {
+            Ok(std::time::Duration::from_secs(n))
+        }
+        _ => Err(format!(
+            "must be whole seconds, {MIN_WINDOW_SECS}–{MAX_WINDOW_SECS}"
+        )),
+    }
+}
+
+/// The per-form opt-in pair, named uniformly (`confirm_required`,
+/// `confirm_window`) so every handler extracts and re-renders the same
+/// way. `checked`/`window` are the raw form values so a failed
+/// validation re-renders exactly what was typed.
+pub fn confirm_controls(checked: bool, window: &str, error: Option<&str>) -> Markup {
+    html! {
+        fieldset {
+            label {
+                input type="checkbox" name="confirm_required" checked[checked];
+                "Require confirmation — the change reverts automatically unless confirmed"
+            }
+            label {
+                "Confirmation window (seconds)"
+                input type="number" name="confirm_window" value=(window)
+                    min=(MIN_WINDOW_SECS) max=(MAX_WINDOW_SECS)
+                    placeholder=(DEFAULT_WINDOW_SECS)
+                    aria-invalid=[error.map(|_| "true")];
+                @if let Some(err) = error {
+                    small { (err) }
+                }
+            }
+        }
+    }
+}
+
 /// Auto-revert at `deadline` unless the window was resolved first.
 /// Spawned once per armed window; the id check under the lock is the
 /// cancellation mechanism, so a timer that lost the race to a confirm,
@@ -174,4 +220,24 @@ pub fn spawn_revert_timer(switch: SharedSwitch, id: CommitId, deadline: std::tim
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_window_defaults_bounds_and_rejects() {
+        assert_eq!(
+            parse_window("").unwrap().as_secs(),
+            DEFAULT_WINDOW_SECS,
+            "empty means default"
+        );
+        assert_eq!(parse_window(" 300 ").unwrap().as_secs(), 300);
+        assert_eq!(parse_window("5").unwrap().as_secs(), MIN_WINDOW_SECS);
+        assert_eq!(parse_window("3600").unwrap().as_secs(), MAX_WINDOW_SECS);
+        for bad in ["4", "3601", "-1", "1.5", "soon", "120s"] {
+            assert!(parse_window(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
 }
