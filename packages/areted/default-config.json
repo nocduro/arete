@@ -10,14 +10,14 @@
   },
   "system": {
     "hostname": "arete",
-    "management": [
-      {
+    "management": {
+      "oob": {
         "name": "eth0",
         "ipv4": "dhcp",
         "ipv6": "slaac",
         "dns": []
       }
-    ],
+    },
     "users": [
       {
         "username": "admin",

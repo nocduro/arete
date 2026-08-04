@@ -76,11 +76,11 @@ impl KernelApply {
 
 impl SwitchApply for KernelApply {
     fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
-        dataplane.apply_all(&mut self.manager)
+        dataplane.apply(&mut self.manager)
     }
 
     fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError> {
-        crate::api::system::apply_all(&self.files, system)
+        system.apply(&self.files, Some(&mut self.manager))
     }
 }
 

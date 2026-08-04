@@ -14,8 +14,10 @@
 
 use std::fmt::Display;
 
+use super::BRIDGE_NAME;
 use crate::api::{bridge, ports};
 use crate::vlan::VlanList;
+use itertools::Itertools;
 
 use netlink_arena::SwitchManager;
 use serde::{Deserialize, Serialize};
@@ -43,13 +45,6 @@ impl DataplaneConfig {
     /// mid-apply failure (or a boot with a half-applied dataplane) into
     /// an error that names the actual mistake.
     pub fn validate(&self) -> Result<(), InvalidDataplane> {
-        ensure!(
-            crate::util::valid_ifname(&self.bridge.name),
-            BridgeNameSnafu {
-                name: self.bridge.name.clone()
-            }
-        );
-
         let mut seen = std::collections::HashSet::new();
         for port in &self.ports {
             let name = || port.name.clone();
@@ -61,15 +56,12 @@ impl DataplaneConfig {
             // first duplicate with the kernel port and silently skip the
             // rest — which entry wins would be ordering luck.
             ensure!(seen.insert(&port.name), DuplicatePortSnafu { name: name() });
-            ensure!(
-                port.name != self.bridge.name,
-                PortIsBridgeSnafu { name: name() }
-            );
+            ensure!(port.name != BRIDGE_NAME, PortIsBridgeSnafu { name: name() });
 
             // The only controller this config defines is its one bridge.
             if let Some(controller) = &port.controller {
                 ensure!(
-                    matches!(controller, Controller::Bridge(b) if *b == self.bridge.name),
+                    matches!(controller, Controller::Bridge(b) if b == BRIDGE_NAME),
                     UnknownControllerSnafu {
                         port: name(),
                         controller: controller.name().to_string(),
@@ -104,7 +96,7 @@ impl DataplaneConfig {
     /// config away from the published snapshot and the file on disk.
     /// The ports are cloned into a scratch list instead — trivial next
     /// to the netlink round-trips this call already makes.
-    pub fn apply_all(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    pub fn apply(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
         let start = Instant::now();
 
         let current_bridges = bridge::read_kernel(manager)?;
@@ -112,13 +104,8 @@ impl DataplaneConfig {
 
         let mut desired_ports = self.ports.clone();
         let mut current_ports = ports::read_kernel(manager)?;
-        ports::reconcile_all(
-            manager,
-            &self.bridge.name,
-            &mut desired_ports,
-            &mut current_ports,
-        )
-        .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
+        ports::reconcile_all(manager, BRIDGE_NAME, &mut desired_ports, &mut current_ports)
+            .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
 
         tracing::info!("applied config in {:?}", start.elapsed());
         Ok(())
@@ -129,9 +116,6 @@ impl DataplaneConfig {
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 pub enum InvalidDataplane {
-    #[snafu(display("bridge name {name:?} is not a valid interface name"))]
-    BridgeName { name: String },
-
     #[snafu(display("port name {name:?} is not a valid interface name"))]
     PortName { name: String },
 
@@ -168,7 +152,7 @@ pub enum DataplaneError {
     #[snafu(display(
         "Failed to reconcile {} ports: {}",
         errors.len(),
-        errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+        errors.iter().join("; ")
     ))]
     PortReconcile { errors: Vec<ports::PortsError> },
 
@@ -178,16 +162,21 @@ pub enum DataplaneError {
     ManagementDisabled,
 }
 
+/// Attributes of the one bridge (named [`BRIDGE_NAME`]).
+///
+/// `deny_unknown_fields`: this struct used to carry a `name` field, and
+/// a config still setting it must fail loudly at load rather than have
+/// the key accepted, persisted, and silently ignored — the failure mode
+/// the comment at the bottom of this module forbids.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct BridgeConfig {
-    pub name: String,
     pub vlan_filtering: bool,
 }
 
 impl Default for BridgeConfig {
     fn default() -> Self {
         Self {
-            name: "bridge".to_string(),
             vlan_filtering: true,
         }
     }
@@ -436,7 +425,7 @@ mod tests {
     fn valid() -> DataplaneConfig {
         let mut config = DataplaneConfig::default();
         let mut port = PortConfig::new("swp1");
-        port.controller = Some(Controller::Bridge(config.bridge.name.clone()));
+        port.controller = Some(Controller::Bridge(BRIDGE_NAME.to_string()));
         config.ports.push(port);
         config.ports.push(PortConfig::new("swp2"));
         config
@@ -445,10 +434,6 @@ mod tests {
     #[test]
     fn rejects_configs_that_describe_no_switch() {
         let cases: Vec<(&str, Box<dyn Fn(&mut DataplaneConfig)>)> = vec![
-            (
-                "empty bridge name",
-                Box::new(|c: &mut DataplaneConfig| c.bridge.name.clear()),
-            ),
             (
                 "bad port name",
                 Box::new(|c: &mut DataplaneConfig| c.ports[0].name = "sw p1".into()),
@@ -459,7 +444,7 @@ mod tests {
             ),
             (
                 "port named as bridge",
-                Box::new(|c: &mut DataplaneConfig| c.ports[1].name = c.bridge.name.clone()),
+                Box::new(|c: &mut DataplaneConfig| c.ports[1].name = BRIDGE_NAME.into()),
             ),
             (
                 "dangling controller",
@@ -508,6 +493,15 @@ mod tests {
         // Re-serializing normalizes to the compact string form.
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(value["allowed_vlans"], "1-5,10");
+    }
+
+    /// BridgeConfig used to carry a `name` field. A config still
+    /// setting it must fail at load, not have the key silently dropped
+    /// and surface later as a baffling UnknownController on the ports.
+    #[test]
+    fn bridge_config_rejects_the_old_name_field() {
+        let old = r#"{"name": "br-custom", "vlan_filtering": true}"#;
+        assert!(serde_json::from_str::<BridgeConfig>(old).is_err());
     }
 
     #[test]

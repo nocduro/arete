@@ -12,18 +12,118 @@ use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
+use super::BRIDGE_NAME;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserEntry {
     pub username: String,
     pub password_hash: String,
 }
 
-/// One management interface areted addresses (through dhcpcd — areted
-/// renders /etc/dhcpcd.conf and reloads; dhcpcd owns the addresses).
-/// Physical interfaces only until the in-band VLAN work lands.
+/// The name of the tagged in-band link for `vid`: `bridge.<vid>`.
+pub fn inband_link_name(vid: u16) -> String {
+    format!("{BRIDGE_NAME}.{vid}")
+}
+
+/// The vid of an in-band link name areted could have created, or None
+/// for any other name. This is the ownership record: a link is
+/// areted's to replace and delete exactly when its name parses here —
+/// a valid vid in canonical form (the round trip pins that; it also
+/// rejects `bridge.0100` and `bridge.+100`, which `u16` would accept).
+/// `bridge.9999` or `bridge.1` can only be hand-made — no config
+/// produces them — so they are foreign and never touched.
+pub fn parse_inband_link_name(name: &str) -> Option<u16> {
+    let vid: u16 = name
+        .strip_prefix(BRIDGE_NAME)?
+        .strip_prefix('.')?
+        .parse()
+        .ok()?;
+    ((2..=crate::vlan::VLAN_MAX).contains(&vid) && name == inband_link_name(vid)).then_some(vid)
+}
+
+/// Management addressing (through dhcpcd — areted renders
+/// /etc/dhcpcd.conf and reloads; dhcpcd owns the addresses). At most
+/// two interfaces exist by construction: the physical out-of-band port
+/// and the in-band path over the dataplane bridge. Both `None` means
+/// hands-off — areted neither writes dhcpcd.conf nor touches links.
+/// `deny_unknown_fields` because a typo'd slot key would otherwise
+/// parse silently to an *empty* Management — and empty means hands-off,
+/// which on an in-band box would read as "tear the management link
+/// down". The two slot keys are the one place a typo turns into a
+/// teardown instead of a parse error, so they parse strictly.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Management {
+    /// The out-of-band port (`eth0` on the SN2410; the seed's
+    /// MGMT_IFACE can name another). Must be a plain physical
+    /// interface that already exists — areted only addresses it.
+    #[serde(default)]
+    pub oob: Option<OobIface>,
+    #[serde(default)]
+    pub inband: Option<Inband>,
+}
+
+impl Management {
+    pub fn is_empty(&self) -> bool {
+        self.oob.is_none() && self.inband.is_none()
+    }
+
+    /// The interfaces dhcpcd manages, as (link name, addressing) —
+    /// oob first, deterministically.
+    pub fn interfaces(&self) -> Vec<(String, &Addressing)> {
+        self.oob
+            .iter()
+            .map(|o| (o.name.clone(), &o.addressing))
+            .chain(self.inband.iter().map(|i| (i.link_name(), i.addressing())))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ManagementIface {
+pub struct OobIface {
     pub name: String,
+    #[serde(flatten)]
+    pub addressing: Addressing,
+}
+
+/// In-band management, over the dataplane bridge.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Inband {
+    /// The untagged/default vlan: dhcpcd runs on the bridge device
+    /// itself. No link is created — the kernel already delivers
+    /// untagged traffic to the bridge.
+    Native(Addressing),
+    /// A tagged vlan: areted creates `bridge.<vid>` and owns it.
+    Vlan {
+        /// 802.1Q vid on the bridge. 2-4094: vid 1 is the kernel's
+        /// default_pvid and is never areted's to manage — the
+        /// untagged case is `Native`.
+        vid: u16,
+        #[serde(flatten)]
+        addressing: Addressing,
+    },
+}
+
+impl Inband {
+    pub fn addressing(&self) -> &Addressing {
+        match self {
+            Inband::Native(addressing) => addressing,
+            Inband::Vlan { addressing, .. } => addressing,
+        }
+    }
+
+    /// The interface dhcpcd manages for this mode.
+    pub fn link_name(&self) -> String {
+        match self {
+            Inband::Native(_) => BRIDGE_NAME.to_string(),
+            Inband::Vlan { vid, .. } => inband_link_name(*vid),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Addressing {
     #[serde(default)]
     pub ipv4: Ipv4Mode,
     #[serde(default)]
@@ -90,12 +190,12 @@ pub struct SystemConfig {
     #[serde(default)]
     pub root_password_hash: Option<String>,
     /// Management addressing, applied by rendering /etc/dhcpcd.conf
-    /// and reloading dhcpcd. Empty means hands-off: areted neither
-    /// writes nor reloads, and whatever the seed or the shipped
+    /// and reloading dhcpcd. Both slots `None` means hands-off: areted
+    /// neither writes nor reloads, and whatever the seed or the shipped
     /// baseline put there governs — so upgrading a box never has
     /// areted seize a file the operator didn't ask it to own.
     #[serde(default)]
-    pub management: Vec<ManagementIface>,
+    pub management: Management,
     #[serde(default)]
     pub users: Vec<UserEntry>,
 }
@@ -106,7 +206,7 @@ impl Default for SystemConfig {
             hostname: default_hostname(),
             domain: String::new(),
             root_password_hash: None,
-            management: Vec::new(),
+            management: Management::default(),
             users: Vec::new(),
         }
     }
@@ -142,40 +242,36 @@ impl SystemConfig {
                 RootHashSnafu
             );
         }
-        let mut seen = std::collections::HashSet::new();
-        for m in &self.management {
+        if let Some(oob) = &self.management.oob {
             ensure!(
-                crate::util::valid_ifname(&m.name),
+                crate::util::valid_ifname(&oob.name),
                 MgmtIfaceSnafu {
-                    name: m.name.clone()
+                    name: oob.name.clone()
                 }
             );
-            // Two entries for one interface would render two dhcpcd
-            // blocks whose winner is parse-order luck.
+            // The bridge and every name in-band could create are the
+            // in-band path, reserved even when no in-band is
+            // configured: enabling it later must never collide.
             ensure!(
-                seen.insert(&m.name),
-                DuplicateMgmtIfaceSnafu {
-                    name: m.name.clone()
+                oob.name != BRIDGE_NAME && parse_inband_link_name(&oob.name).is_none(),
+                OobNameReservedSnafu {
+                    name: oob.name.clone()
                 }
             );
-            // ipnet accepts /0, but as an interface address it can
-            // only be a typo.
-            if let Ipv4Mode::Static { address, .. } = &m.ipv4 {
+            validate_addressing(&oob.name, &oob.addressing)?;
+        }
+        if let Some(inband) = &self.management.inband {
+            if let Inband::Vlan { vid, .. } = inband {
+                // Not 1: the kernel's default_pvid gives every bridge a
+                // vid-1 self entry with pvid/untagged semantics that
+                // must never be areted's to own — untagged management
+                // is `Native`, which creates nothing.
                 ensure!(
-                    address.prefix_len() >= 1,
-                    MgmtPrefixSnafu {
-                        name: m.name.clone()
-                    }
+                    (2..=crate::vlan::VLAN_MAX).contains(vid),
+                    VlanVidSnafu { vid: *vid }
                 );
             }
-            if let Ipv6Mode::Static { address } = &m.ipv6 {
-                ensure!(
-                    address.prefix_len() >= 1,
-                    MgmtPrefixSnafu {
-                        name: m.name.clone()
-                    }
-                );
-            }
+            validate_addressing(&inband.link_name(), inband.addressing())?;
         }
         ensure!(!self.users.is_empty(), NoUsersSnafu);
         Ok(())
@@ -198,6 +294,27 @@ impl SystemConfig {
             format!("{}.{}", self.hostname, self.domain)
         }
     }
+}
+
+/// ipnet accepts /0, but as an interface address it can only be a typo.
+fn validate_addressing(name: &str, addressing: &Addressing) -> Result<(), SystemError> {
+    if let Ipv4Mode::Static { address, .. } = &addressing.ipv4 {
+        ensure!(
+            address.prefix_len() >= 1,
+            MgmtPrefixSnafu {
+                name: name.to_string()
+            }
+        );
+    }
+    if let Ipv6Mode::Static { address } = &addressing.ipv6 {
+        ensure!(
+            address.prefix_len() >= 1,
+            MgmtPrefixSnafu {
+                name: name.to_string()
+            }
+        );
+    }
+    Ok(())
 }
 
 /// Whether `label` is a usable single DNS label: 1–63 bytes, ASCII
@@ -250,8 +367,17 @@ pub enum SystemError {
     #[snafu(display("{name:?} is not a valid interface name for management"))]
     MgmtIface { name: String },
 
-    #[snafu(display("management interface {name:?} is configured twice"))]
-    DuplicateMgmtIface { name: String },
+    #[snafu(display(
+        "management interface name {name:?} is reserved for in-band management \
+         (the bridge and its vlan links)"
+    ))]
+    OobNameReserved { name: String },
+
+    #[snafu(display(
+        "in-band management vid {vid} is outside 2-4094 \
+         (for the untagged default vlan, use native in-band management)"
+    ))]
+    VlanVid { vid: u16 },
 
     #[snafu(display("management interface {name:?} has a /0 prefix"))]
     MgmtPrefix { name: String },
@@ -264,13 +390,22 @@ pub enum SystemError {
 mod tests {
     use super::*;
 
-    fn eth(name: &str) -> ManagementIface {
-        ManagementIface {
+    fn oob(name: &str) -> Option<OobIface> {
+        Some(OobIface {
             name: name.into(),
-            ipv4: Ipv4Mode::default(),
-            ipv6: Ipv6Mode::default(),
-            dns: Vec::new(),
-        }
+            addressing: Addressing::default(),
+        })
+    }
+
+    fn inband(vid: u16) -> Option<Inband> {
+        Some(Inband::Vlan {
+            vid,
+            addressing: Addressing::default(),
+        })
+    }
+
+    fn native() -> Option<Inband> {
+        Some(Inband::Native(Addressing::default()))
     }
 
     fn valid() -> SystemConfig {
@@ -338,27 +473,61 @@ mod tests {
                 Box::new(|c: &mut SystemConfig| c.root_password_hash = Some(String::new())),
             ),
             (
-                "management iface with an invalid name",
+                "oob iface with an invalid name",
                 Box::new(|c: &mut SystemConfig| {
-                    c.management = vec![eth("this-name-is-too-long")];
+                    c.management.oob = oob("this-name-is-too-long");
                 }),
             ),
+            // The bridge and its vlan namespace are the in-band path,
+            // reserved even when no in-band is configured yet.
             (
-                "management iface configured twice",
-                Box::new(|c: &mut SystemConfig| c.management = vec![eth("eth0"), eth("eth0")]),
+                "oob iface named as the bridge",
+                Box::new(|c: &mut SystemConfig| c.management.oob = oob(BRIDGE_NAME)),
+            ),
+            (
+                "oob iface in the in-band vlan namespace",
+                Box::new(|c: &mut SystemConfig| c.management.oob = oob("bridge.100")),
             ),
             // ipnet parses /0, but as an interface address it can only
             // be a typo.
             (
-                "management static v4 with /0",
+                "oob static v4 with /0",
                 Box::new(|c: &mut SystemConfig| {
-                    let mut m = eth("eth0");
-                    m.ipv4 = Ipv4Mode::Static {
+                    let mut m = oob("eth0").unwrap();
+                    m.addressing.ipv4 = Ipv4Mode::Static {
                         address: "10.0.0.2/0".parse().unwrap(),
                         gateway: None,
                     };
-                    c.management = vec![m];
+                    c.management.oob = Some(m);
                 }),
+            ),
+            (
+                "inband static v6 with /0",
+                Box::new(|c: &mut SystemConfig| {
+                    c.management.inband = Some(Inband::Vlan {
+                        vid: 40,
+                        addressing: Addressing {
+                            ipv6: Ipv6Mode::Static {
+                                address: "2001:db8::2/0".parse().unwrap(),
+                            },
+                            ..Addressing::default()
+                        },
+                    });
+                }),
+            ),
+            (
+                "inband vid 0",
+                Box::new(|c: &mut SystemConfig| c.management.inband = inband(0)),
+            ),
+            // vid 1 is the kernel's default VLAN; its bridge self entry
+            // is not areted's to own (see the vid validation comment).
+            (
+                "inband vid 1",
+                Box::new(|c: &mut SystemConfig| c.management.inband = inband(1)),
+            ),
+            (
+                "inband vid 4095",
+                Box::new(|c: &mut SystemConfig| c.management.inband = inband(4095)),
             ),
         ];
         for (name, break_it) in cases {
@@ -386,6 +555,100 @@ mod tests {
             config.root_password_hash = Some(hash.into());
             assert!(config.validate().is_ok(), "{hash} should be accepted");
         }
+    }
+
+    /// The real shapes: OOB only, tagged in-band, native in-band, and
+    /// OOB + in-band together. `interfaces()` is the render order, oob
+    /// first, and the in-band interface name is derived from the mode.
+    #[test]
+    fn accepts_the_management_shapes() {
+        for (o, i) in [
+            (oob("eth0"), None),
+            (None, inband(40)),
+            (None, native()),
+            (oob("eth0"), inband(40)),
+            (oob("eth0"), native()),
+        ] {
+            let mut config = valid();
+            config.management = Management {
+                oob: o.clone(),
+                inband: i.clone(),
+            };
+            assert!(
+                config.validate().is_ok(),
+                "oob={o:?} inband={i:?} should be accepted"
+            );
+        }
+
+        let tagged = Management {
+            oob: oob("eth0"),
+            inband: inband(40),
+        };
+        let names: Vec<String> = tagged
+            .interfaces()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec!["eth0", "bridge.40"]);
+
+        let untagged = Management {
+            oob: None,
+            inband: native(),
+        };
+        let names: Vec<String> = untagged
+            .interfaces()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec![BRIDGE_NAME]);
+
+        assert!(!tagged.is_empty());
+        assert!(Management::default().is_empty());
+    }
+
+    /// The typo that used to be a silent teardown: an unknown slot key
+    /// must be a parse error, not an empty (= hands-off) management
+    /// that reads as "delete the live in-band link".
+    #[test]
+    fn management_rejects_unknown_slot_keys() {
+        for bad in [
+            r#"{"inbnad": {"vlan": {"vid": 40}}}"#,
+            r#"{"oob ": {"name": "eth0"}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Management>(bad).is_err(),
+                "{bad} must not parse"
+            );
+        }
+        let ok: Management = serde_json::from_str(r#"{"inband": {"vlan": {"vid": 40}}}"#).unwrap();
+        assert!(matches!(ok.inband, Some(Inband::Vlan { vid: 40, .. })));
+    }
+
+    /// The ownership pattern: exactly `bridge.<digits>`, nothing else.
+    #[test]
+    fn inband_namespace_is_bridge_dot_digits() {
+        for (ours, vid) in [("bridge.2", 2), ("bridge.40", 40), ("bridge.4094", 4094)] {
+            assert_eq!(parse_inband_link_name(ours), Some(vid), "{ours}");
+        }
+        // Names no config can produce are foreign, not ours to delete:
+        // out-of-range vids, non-canonical spellings of valid ones, and
+        // everything else.
+        for foreign in [
+            "bridge",
+            "bridge.",
+            "bridge.x",
+            "bridge.4a",
+            "bridge.1",
+            "bridge.4095",
+            "bridge.9999",
+            "bridge.0100",
+            "bridge.+100",
+            "eth0.100",
+            "mgmt",
+        ] {
+            assert_eq!(parse_inband_link_name(foreign), None, "{foreign}");
+        }
+        assert_eq!(inband_link_name(40), "bridge.40");
     }
 
     #[test]

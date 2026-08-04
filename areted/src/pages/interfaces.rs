@@ -474,7 +474,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     let port = match dp.ports.iter_mut().find(|p| p.name == port_name) {
         Some(port) => port,
         None => {
-            let bridge = dp.bridge.name.clone();
+            let bridge = crate::config::BRIDGE_NAME.to_string();
             dp.ports.push(PortConfig {
                 name: port_name.clone(),
                 controller: Some(Controller::Bridge(bridge)),

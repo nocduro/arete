@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     /// The bridge must exist in the kernel before ports can be planned
-    /// onto it; apply_all creates it first, so a missing bridge here is
+    /// onto it; apply creates it first, so a missing bridge here is
     /// a real failure, not a config choice.
     #[test]
     fn plan_all_requires_the_bridge() {

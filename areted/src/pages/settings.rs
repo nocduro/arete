@@ -13,6 +13,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
+use itertools::Itertools;
 use maud::{Markup, html};
 use salvo::prelude::*;
 use serde::Deserialize;
@@ -21,7 +22,7 @@ use sha_crypt::{Sha512Params, sha512_simple};
 use crate::config::CommitError;
 use crate::config::bootstrap::BootConfig;
 use crate::config::system::{
-    Ipv4Mode, Ipv6Mode, ManagementIface, SystemConfig, valid_domain, valid_hostname,
+    Addressing, Ipv4Mode, Ipv6Mode, OobIface, SystemConfig, valid_domain, valid_hostname,
 };
 use crate::page::{Fragment, Page};
 use crate::state::SharedSwitch;
@@ -92,7 +93,7 @@ pub async fn settings(depot: &mut Depot, res: &mut Response) {
         }
         article id="management" {
             (management_form(
-                &MgmtValues::from_config(running.system.management.first()),
+                &MgmtValues::from_config(running.system.management.oob.as_ref()),
                 !running.system.management.is_empty(),
                 sw.store.manages_system(),
                 &MgmtErrors::default(),
@@ -309,16 +310,19 @@ struct MgmtValues {
 }
 
 impl MgmtValues {
-    fn from_config(m: Option<&ManagementIface>) -> Self {
+    fn from_config(m: Option<&OobIface>) -> Self {
+        // No configured OOB slot renders an *empty* name, not an eth0
+        // suggestion: on an in-band-only box a prefilled eth0 form is
+        // indistinguishable from a real eth0 entry, and saving it
+        // would invent an OOB interface the operator never configured.
         let Some(m) = m else {
             return Self {
-                name: "eth0".into(),
                 ipv4_mode: "dhcp".into(),
                 ipv6_mode: "slaac".into(),
                 ..Self::default()
             };
         };
-        let (ipv4_mode, ipv4_address, ipv4_gateway) = match &m.ipv4 {
+        let (ipv4_mode, ipv4_address, ipv4_gateway) = match &m.addressing.ipv4 {
             Ipv4Mode::Dhcp => ("dhcp", String::new(), String::new()),
             Ipv4Mode::Static { address, gateway } => (
                 "static",
@@ -327,7 +331,7 @@ impl MgmtValues {
             ),
             Ipv4Mode::None => ("none", String::new(), String::new()),
         };
-        let (ipv6_mode, ipv6_address) = match &m.ipv6 {
+        let (ipv6_mode, ipv6_address) = match &m.addressing.ipv6 {
             Ipv6Mode::Slaac => ("slaac", String::new()),
             Ipv6Mode::Static { address } => ("static", address.to_string()),
             Ipv6Mode::None => ("none", String::new()),
@@ -339,17 +343,12 @@ impl MgmtValues {
             ipv4_gateway,
             ipv6_mode: ipv6_mode.into(),
             ipv6_address,
-            dns: m
-                .dns
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" "),
+            dns: m.addressing.dns.iter().join(" "),
         }
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct MgmtErrors {
     name: Option<String>,
     ipv4_address: Option<String>,
@@ -368,15 +367,26 @@ impl MgmtErrors {
     }
 }
 
-/// Build the typed entry, accumulating field errors the same way the
-/// interfaces edit does. Address fields are only consulted (and only
-/// error) when their mode is Static.
-fn build_management(v: &MgmtValues) -> Result<ManagementIface, MgmtErrors> {
+/// Build the typed OOB entry, accumulating field errors the same way
+/// the interfaces edit does. Address fields are only consulted (and
+/// only error) when their mode is Static. An empty interface name is
+/// `Ok(None)`: no OOB slot — the one way the form can clear it.
+fn build_management(v: &MgmtValues) -> Result<Option<OobIface>, MgmtErrors> {
     let mut errors = MgmtErrors::default();
 
     let name = v.name.trim().to_string();
+    if name.is_empty() {
+        return Ok(None);
+    }
     if !crate::util::valid_ifname(&name) {
         errors.name = Some("must be an interface name like eth0 (1-15 characters)".into());
+    } else if name == crate::config::BRIDGE_NAME
+        || crate::config::system::parse_inband_link_name(&name).is_some()
+    {
+        // The same reservation validate() enforces at commit, surfaced
+        // as a field error instead of a generic 400.
+        errors.name =
+            Some("reserved for in-band management (the bridge and its vlan links)".into());
     }
 
     let ipv4 = match v.ipv4_mode.as_str() {
@@ -436,12 +446,14 @@ fn build_management(v: &MgmtValues) -> Result<ManagementIface, MgmtErrors> {
     if errors.has_errors() {
         Err(errors)
     } else {
-        Ok(ManagementIface {
+        Ok(Some(OobIface {
             name,
-            ipv4: ipv4.unwrap(),
-            ipv6: ipv6.unwrap(),
-            dns,
-        })
+            addressing: Addressing {
+                ipv4: ipv4.unwrap(),
+                ipv6: ipv6.unwrap(),
+                dns,
+            },
+        }))
     }
 }
 
@@ -467,6 +479,7 @@ fn management_form(
                     id="mgmt_name"
                     name="name"
                     value=(v.name)
+                    placeholder="eth0 — empty for no OOB interface"
                     aria-invalid=[errors.name.as_ref().map(|_| "true")];
                 @if let Some(err) = &errors.name {
                     small { (err) }
@@ -587,8 +600,11 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
         }
     };
 
+    // The form edits the OOB slot only; a configured in-band slot is a
+    // separate field and rides along untouched. An empty name clears
+    // the slot.
     let mut new_config = sw.store.running().clone();
-    new_config.system.management = vec![entry];
+    new_config.system.management.oob = entry;
 
     if let Err(e) = sw.store.commit(new_config, &mut sw.kernel) {
         let (status, msg) = match &e {
@@ -621,9 +637,110 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
             .unwrap(),
     );
     res.render(Fragment(management_form(
-        &MgmtValues::from_config(running.system.management.first()),
-        true,
+        &MgmtValues::from_config(running.system.management.oob.as_ref()),
+        !running.system.management.is_empty(),
         sw.store.manages_system(),
         &MgmtErrors::default(),
     )));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(name: &str) -> MgmtValues {
+        MgmtValues {
+            name: name.into(),
+            ipv4_mode: "dhcp".into(),
+            ipv6_mode: "slaac".into(),
+            ..MgmtValues::default()
+        }
+    }
+
+    #[test]
+    fn build_management_parses_the_static_matrix() {
+        let mut v = values("eth0");
+        v.ipv4_mode = "static".into();
+        v.ipv4_address = "10.0.0.2/24".into();
+        v.ipv4_gateway = "10.0.0.1".into();
+        v.ipv6_mode = "static".into();
+        v.ipv6_address = "2001:db8::2/64".into();
+        v.dns = "10.0.0.53, 2001:db8::53".into();
+
+        let m = build_management(&v).unwrap().unwrap();
+        assert_eq!(m.name, "eth0");
+        assert_eq!(
+            m.addressing.ipv4,
+            Ipv4Mode::Static {
+                address: "10.0.0.2/24".parse().unwrap(),
+                gateway: Some("10.0.0.1".parse().unwrap()),
+            }
+        );
+        assert_eq!(
+            m.addressing.ipv6,
+            Ipv6Mode::Static {
+                address: "2001:db8::2/64".parse().unwrap()
+            }
+        );
+        assert_eq!(m.addressing.dns.len(), 2);
+    }
+
+    #[test]
+    fn build_management_collects_field_errors() {
+        let mut v = values("not a name");
+        v.ipv4_mode = "static".into();
+        v.ipv4_address = "10.0.0.2".into(); // missing /prefix
+        v.dns = "10.0.0.53 nonsense".into();
+
+        let errors = build_management(&v).unwrap_err();
+        assert!(errors.name.is_some());
+        assert!(errors.ipv4_address.is_some());
+        assert!(errors.dns.is_some());
+    }
+
+    /// A round trip through the form values loses nothing the form
+    /// edits — the shape the PUT handler relies on when it re-renders
+    /// from the committed config.
+    #[test]
+    fn form_values_round_trip() {
+        let mut v = values("eth1");
+        v.ipv4_mode = "static".into();
+        v.ipv4_address = "10.0.0.2/24".into();
+        v.dns = "10.0.0.53".into();
+
+        let built = build_management(&v).unwrap().unwrap();
+        let rendered = MgmtValues::from_config(Some(&built));
+        assert_eq!(rendered.name, "eth1");
+        assert_eq!(rendered.ipv4_mode, "static");
+        assert_eq!(rendered.ipv4_address, "10.0.0.2/24");
+        assert_eq!(rendered.dns, "10.0.0.53");
+    }
+
+    /// An empty interface name is the form's way to say "no OOB slot"
+    /// — the only path that can clear it — and the way an in-band-only
+    /// box renders: nothing prefilled, so saving the form as shown
+    /// can't invent an eth0 entry.
+    #[test]
+    fn empty_name_clears_the_oob_slot() {
+        let mut v = values("");
+        // Whatever is in the addressing fields is moot with no
+        // interface to put it on.
+        v.ipv4_address = "garbage".into();
+        assert_eq!(build_management(&v).unwrap(), None);
+
+        let rendered = MgmtValues::from_config(None);
+        assert_eq!(rendered.name, "");
+        assert_eq!(rendered.ipv4_mode, "dhcp");
+    }
+
+    /// The same reservation validate() enforces at commit, surfaced as
+    /// a field error the operator can read instead of a generic 400
+    /// (htmx swallows non-2xx bodies).
+    #[test]
+    fn reserved_inband_names_are_field_errors() {
+        for reserved in ["bridge", "bridge.40"] {
+            let errors = build_management(&values(reserved)).unwrap_err();
+            assert!(errors.name.is_some(), "{reserved} must be rejected");
+        }
+    }
 }

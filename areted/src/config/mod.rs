@@ -36,6 +36,13 @@ use crate::config::system::{SystemConfig, SystemError};
 use crate::persist::atomic_write_private;
 use crate::state::ConfigPublisher;
 
+/// The one bridge this OS runs. The name is fixed — a rename is the
+/// one dataplane change a rollback can't unwind, and nothing needs it —
+/// and it spans sections: the dataplane reconciles the device, the
+/// system section derives in-band link names from it. Bridge
+/// *attributes* stay configurable in [`dataplane::BridgeConfig`].
+pub const BRIDGE_NAME: &str = "bridge";
+
 /// The complete desired state of the switch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -105,25 +112,33 @@ impl Config {
     /// positive allowinterfaces list exists to prevent. Cheap, so it
     /// runs on every commit and managed reapply.
     pub fn validate_cross(&self) -> Result<(), CrossError> {
-        for m in &self.system.management {
+        if let Some(oob) = &self.system.management.oob {
             ensure!(
-                !m.name.starts_with("swp"),
+                !oob.name.starts_with("swp"),
                 MgmtOnSwitchPortSnafu {
-                    name: m.name.clone()
+                    name: oob.name.clone()
                 }
             );
             ensure!(
-                m.name != self.dataplane.bridge.name,
-                MgmtIsBridgeSnafu {
-                    name: m.name.clone()
-                }
-            );
-            ensure!(
-                !self.dataplane.ports.iter().any(|p| p.name == m.name),
+                !self.dataplane.ports.iter().any(|p| p.name == oob.name),
                 MgmtIsDataplanePortSnafu {
-                    name: m.name.clone()
+                    name: oob.name.clone()
                 }
             );
+        }
+        if self.system.management.inband.is_some() {
+            // In-band hangs off the dataplane bridge. Without
+            // manage_dataplane areted never creates that bridge, so
+            // every boot would fail on a missing device — refuse the
+            // config instead of failing quietly later.
+            //
+            // Deliberately NOT checked: whether any bridged port
+            // carries the traffic yet. That is an incomplete
+            // deployment, not an invalid config — the apply creates
+            // the link and membership, dhcpcd waits, and traffic flows
+            // the moment a port joins. Refusing would hold the whole
+            // converge (hostname, OOB addressing) hostage to it.
+            ensure!(self.bootstrap.manage_dataplane, InBandNeedsDataplaneSnafu);
         }
         Ok(())
     }
@@ -132,16 +147,19 @@ impl Config {
 #[derive(Debug, Snafu)]
 pub enum CrossError {
     #[snafu(display(
-        "management interface {name:?} is a switch port; in-band management \
-         will be a VLAN over the bridge (not yet supported)"
+        "management interface {name:?} is a switch port; management over \
+         switch ports is the in-band slot (native or a tagged vid)"
     ))]
     MgmtOnSwitchPort { name: String },
 
-    #[snafu(display("management interface {name:?} is the dataplane bridge"))]
-    MgmtIsBridge { name: String },
-
     #[snafu(display("management interface {name:?} is configured as a dataplane port"))]
     MgmtIsDataplanePort { name: String },
+
+    #[snafu(display(
+        "in-band management needs manage_dataplane, or the bridge it \
+         hangs off will never exist"
+    ))]
+    InBandNeedsDataplane,
 }
 
 /// The operations the store needs to drive the box to a desired state,
@@ -281,27 +299,63 @@ impl ConfigStore {
     /// forward apply and the rollback are guaranteed to run under the
     /// same gates. There is no "which config's flags govern the unwind"
     /// question; the states that posed it are unrepresentable.
+    /// A failed section does not skip the other one: the port
+    /// reconcile already continues past per-port failures for the same
+    /// reason (ports fail independently), and one port refusing a
+    /// speed must not leave the management path unconverged — on a
+    /// tagged in-band box the `bridge.<vid>` link is recreated by the
+    /// system apply every boot, so skipping it means no management at
+    /// all that boot. The first section's error still fails the apply;
+    /// the second's converge just isn't held hostage by it.
     fn apply(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
-        if config.bootstrap.manage_dataplane {
-            applier.apply_dataplane(&config.dataplane)?;
+        let dataplane = config
+            .bootstrap
+            .manage_dataplane
+            .then(|| applier.apply_dataplane(&config.dataplane).err())
+            .flatten();
+        let system = config
+            .bootstrap
+            .manage_system
+            .then(|| applier.apply_system(&config.system).err())
+            .flatten();
+        match (dataplane, system) {
+            (Some(dataplane), system) => {
+                if let Some(system) = system {
+                    tracing::error!("system apply also failed: {system}");
+                }
+                Err(dataplane.into())
+            }
+            (None, Some(system)) => Err(system.into()),
+            (None, None) => Ok(()),
         }
-        if config.bootstrap.manage_system {
-            applier.apply_system(&config.system)?;
-        }
-        Ok(())
     }
 
     /// [`Self::apply`] in reverse section order, for the unwind: the
     /// system section may reference dataplane objects, so it lets go
-    /// before the dataplane reverts.
+    /// before the dataplane reverts. Same no-hostage rule as the
+    /// forward apply: a failed system unwind must not stop the
+    /// dataplane from reverting as far as it can.
     fn rollback(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
-        if config.bootstrap.manage_system {
-            applier.apply_system(&config.system)?;
+        let system = config
+            .bootstrap
+            .manage_system
+            .then(|| applier.apply_system(&config.system).err())
+            .flatten();
+        let dataplane = config
+            .bootstrap
+            .manage_dataplane
+            .then(|| applier.apply_dataplane(&config.dataplane).err())
+            .flatten();
+        match (system, dataplane) {
+            (Some(system), dataplane) => {
+                if let Some(dataplane) = dataplane {
+                    tracing::error!("dataplane rollback also failed: {dataplane}");
+                }
+                Err(system.into())
+            }
+            (None, Some(dataplane)) => Err(dataplane.into()),
+            (None, None) => Ok(()),
         }
-        if config.bootstrap.manage_dataplane {
-            applier.apply_dataplane(&config.dataplane)?;
-        }
-        Ok(())
     }
 
     /// Apply `new` as one transaction and make it the running config.
@@ -461,15 +515,20 @@ pub enum CommitError {
 mod tests {
     use super::*;
     use crate::config::dataplane::PortConfig;
-    use crate::config::system::{Ipv4Mode, Ipv6Mode, ManagementIface, UserEntry};
+    use crate::config::system::{Addressing, Inband, OobIface, UserEntry};
 
-    fn mgmt(name: &str) -> ManagementIface {
-        ManagementIface {
+    fn oob(name: &str) -> Option<OobIface> {
+        Some(OobIface {
             name: name.into(),
-            ipv4: Ipv4Mode::default(),
-            ipv6: Ipv6Mode::default(),
-            dns: Vec::new(),
-        }
+            addressing: Addressing::default(),
+        })
+    }
+
+    fn inband(vid: u16) -> Option<Inband> {
+        Some(Inband::Vlan {
+            vid,
+            addressing: Addressing::default(),
+        })
     }
 
     fn temp_path(tag: &str) -> PathBuf {
@@ -488,7 +547,7 @@ mod tests {
             username: "admin".into(),
             password_hash: "x".into(),
         });
-        config.dataplane.bridge.name = "br-test".to_string();
+        config.dataplane.bridge.vlan_filtering = false;
         config.dataplane.ports.push(PortConfig::new("swp1"));
         config.save(&path).unwrap();
 
@@ -496,6 +555,32 @@ mod tests {
         assert_eq!(loaded, config);
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The shipped factory config must parse into the daemon's own
+    /// types and pass every validation gate — the same role the
+    /// dhcpcd golden test plays for the other shipped file. Without
+    /// this, a model change quietly turns every fresh box into a boot
+    /// panic (or, worse, into a config that only loads by accident of
+    /// serde internals).
+    #[test]
+    fn shipped_default_config_loads_and_validates() {
+        let shipped = include_str!("../../../packages/areted/default-config.json");
+        let config: Config = serde_json::from_str(shipped).expect("factory config must parse");
+        config.bootstrap.validate().unwrap();
+        config.system.validate().unwrap();
+        config.dataplane.validate().unwrap();
+        config.validate_cross().unwrap();
+        assert_eq!(
+            config
+                .system
+                .management
+                .oob
+                .as_ref()
+                .map(|o| o.name.as_str()),
+            Some("eth0")
+        );
+        assert!(config.system.management.inband.is_none());
     }
 
     /// All sections live in one file; a config that omits a section
@@ -856,6 +941,28 @@ mod tests {
         assert!(store.needs_reapply());
     }
 
+    /// One failing section must not skip the other. This is the boot
+    /// path of an in-band box with one bad port: the system apply is
+    /// what recreates the management link each boot, so skipping it
+    /// over an independent port failure means no management that boot.
+    /// The dataplane error still fails the reapply.
+    #[test]
+    fn dataplane_failure_does_not_skip_the_system_apply() {
+        let (mut store, _path, _) = both_managed_store("no-hostage");
+        let mut fake = FakeApply::scripted_both(vec![FakeApply::failure()], vec![Ok(())]);
+        let err = store.reapply(&mut fake).unwrap_err();
+
+        assert!(matches!(err, ApplyError::Dataplane { .. }), "got {err}");
+        assert_eq!(
+            fake.applied.len(),
+            2,
+            "the system section must still converge: {:?}",
+            fake.applied
+        );
+        assert!(matches!(fake.applied[1], Applied::System(_)));
+        assert!(store.needs_reapply());
+    }
+
     /// The claim the UI makes on a failed save — "the change is live
     /// now" — pinned: after CommitError::Persist the new config was
     /// applied, is the running config, and is the published snapshot.
@@ -1151,32 +1258,29 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Management interfaces must never be dataplane objects — dhcpcd
-    /// on a switch port is the accident the positive allowinterfaces
-    /// list exists to prevent — and the refusal happens before anything
-    /// is applied or written.
+    /// The OOB port must never be a dataplane object — dhcpcd on a
+    /// switch port is the accident the positive allowinterfaces list
+    /// exists to prevent — and the refusal happens before anything is
+    /// applied or written.
     #[test]
     fn commit_rejects_management_on_dataplane_objects() {
-        // swp* and the bridge name are refused on any store.
-        for name in ["swp1", "bridge"] {
-            let (mut store, path, _) = store(&format!("cross-{name}"));
-            let mut new = store.running().clone();
-            new.system.management = vec![mgmt(name)];
-            let mut fake = FakeApply::scripted(vec![]);
-            let err = store.commit(new, &mut fake).unwrap_err();
-            assert!(
-                matches!(err, CommitError::Cross { .. }),
-                "{name}: got {err}"
-            );
-            assert!(fake.applied.is_empty());
-            assert!(!path.exists());
-        }
+        // swp* is refused on any store. (The bridge and its vlan
+        // namespace are already refused by the system section's own
+        // validation — the name is a constant, no cross rule needed.)
+        let (mut store, path, _) = store("cross-swp1");
+        let mut new = store.running().clone();
+        new.system.management.oob = oob("swp1");
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.commit(new, &mut fake).unwrap_err();
+        assert!(matches!(err, CommitError::Cross { .. }), "got {err}");
+        assert!(fake.applied.is_empty());
+        assert!(!path.exists());
 
         // A name that is a configured dataplane port.
         let (mut store, path, _) = managed_store("cross-port");
         let mut new = store.running().clone();
         new.dataplane.ports.push(PortConfig::new("eth9"));
-        new.system.management = vec![mgmt("eth9")];
+        new.system.management.oob = oob("eth9");
         let mut fake = FakeApply::scripted(vec![]);
         let err = store.commit(new, &mut fake).unwrap_err();
         assert!(matches!(err, CommitError::Cross { .. }), "got {err}");
@@ -1184,12 +1288,43 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// The in-band cross rule: the box must manage the dataplane, or
+    /// the bridge in-band hangs off never exists. Whether a port
+    /// carries the traffic yet is deliberately NOT a rule — an
+    /// incomplete deployment converges as far as it can and finishes
+    /// when a port joins, so a fresh box with an empty ports list is
+    /// accepted.
+    #[test]
+    fn inband_cross_rules() {
+        let mut config = base_config();
+        config.bootstrap.manage_dataplane = true;
+
+        // Tagged and native are both fine with no ports configured at
+        // all — the fresh-box case.
+        config.system.management.inband = inband(40);
+        assert!(config.validate_cross().is_ok());
+        config.system.management.inband = Some(Inband::Native(Addressing::default()));
+        assert!(config.validate_cross().is_ok());
+
+        // Without manage_dataplane the bridge will never exist.
+        config.bootstrap.manage_dataplane = false;
+        assert!(matches!(
+            config.validate_cross(),
+            Err(CrossError::InBandNeedsDataplane)
+        ));
+        config.system.management.inband = inband(40);
+        assert!(matches!(
+            config.validate_cross(),
+            Err(CrossError::InBandNeedsDataplane)
+        ));
+    }
+
     /// A hand-edited collision in the running config is caught by the
     /// managed reapply before anything reaches the box.
     #[test]
     fn reapply_rejects_a_cross_section_collision() {
         let (mut store, _path, _) = system_managed_store("reapply-cross");
-        store.running.system.management = vec![mgmt("swp1")];
+        store.running.system.management.oob = oob("swp1");
 
         let mut fake = FakeApply::scripted(vec![]);
         let err = store.reapply(&mut fake).unwrap_err();
