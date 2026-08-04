@@ -14,6 +14,7 @@ use std::process::Command;
 
 use bumpalo::Bump;
 use netlink_arena::NetlinkRouteSocket;
+use netlink_arena::error::{ParseError, TransportError};
 use netlink_arena::protocol::rtnetlink::link::SetLink;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 
@@ -124,10 +125,21 @@ fn vlan_admin_state_follows_the_parent() {
     let mut sock = NetlinkRouteSocket::new().unwrap();
     assert_isolated(&mut sock);
 
-    // Parent down: the create still succeeds, and the vlan is down with it.
+    // A bridge is created administratively up (it has no lower device
+    // to be waiting on) — pin that before forcing it down for the
+    // parent-down half of this test.
     sock.create_bridge("br-test", true).unwrap();
     let arena = Bump::new();
     let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+    assert_eq!(
+        bridge.flags & IFF_UP,
+        IFF_UP,
+        "create_bridge must bring the bridge up"
+    );
+
+    // Parent down: the vlan create still succeeds, and the vlan is
+    // down with it.
+    sock.set_link(SetLink::new(bridge.index).down()).unwrap();
     sock.create_vlan("br-test.42", bridge.index, 42).unwrap();
 
     let arena = Bump::new();
@@ -136,6 +148,19 @@ fn vlan_admin_state_follows_the_parent() {
         .unwrap()
         .unwrap();
     assert_eq!(vlan.flags & IFF_UP, 0, "vlan is down while its parent is");
+
+    // Upping the vlan while the parent is down is ENETDOWN (-100) — the
+    // exact code the system apply tolerates, counting on the auto-up
+    // below to finish the job.
+    let err = sock
+        .set_link(SetLink::new(vlan.index).up())
+        .expect_err("upping a vlan under a down parent must fail");
+    match err {
+        TransportError::Parse(ParseError::NetlinkError(code)) => {
+            assert_eq!(code, -100, "expected ENETDOWN");
+        }
+        other => panic!("expected a netlink errno, got {other:?}"),
+    }
 
     // Bringing the parent up brings the vlan up, unprompted.
     sock.set_link(SetLink::new(bridge.index).up()).unwrap();
@@ -149,6 +174,41 @@ fn vlan_admin_state_follows_the_parent() {
         IFF_UP,
         "the kernel ups a vlan when its lower device comes up"
     );
+}
+
+/// A vlan created while its parent is *already* up does NOT come up on
+/// its own — 8021q's auto-up fires only on the parent's down→up
+/// transition. This is the case the system apply hits at runtime (the
+/// bridge is long up when a tagged in-band commit lands), and why the
+/// apply ups the link explicitly right after creating it.
+#[test]
+fn vlan_created_under_an_up_parent_stays_down_until_upped() {
+    if !enter_netns("vlan_created_under_an_up_parent_stays_down_until_upped") {
+        return;
+    }
+    const IFF_UP: u32 = 1;
+
+    let mut sock = NetlinkRouteSocket::new().unwrap();
+    assert_isolated(&mut sock);
+
+    sock.create_bridge("br-test", true).unwrap();
+    let arena = Bump::new();
+    let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+    assert_eq!(bridge.flags & IFF_UP, IFF_UP, "bridge is up from create");
+
+    sock.create_vlan("br-test.7", bridge.index, 7).unwrap();
+    let arena = Bump::new();
+    let vlan = sock.get_link_by_name(&arena, "br-test.7").unwrap().unwrap();
+    assert_eq!(
+        vlan.flags & IFF_UP,
+        0,
+        "no parent transition, no auto-up — the vlan is born down"
+    );
+
+    sock.set_link(SetLink::new(vlan.index).up()).unwrap();
+    let arena = Bump::new();
+    let vlan = sock.get_link_by_name(&arena, "br-test.7").unwrap().unwrap();
+    assert_eq!(vlan.flags & IFF_UP, IFF_UP);
 }
 
 /// Deleting a vlan link is the unwind half of the apply, and it must leave

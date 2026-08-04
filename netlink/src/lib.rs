@@ -217,7 +217,10 @@ impl NetlinkRouteSocket {
         Ok(parse_link_get(arena, response)?)
     }
 
-    /// Create a new bridge link.
+    /// Create a new bridge link, administratively up. A bridge has no
+    /// lower device, so up-at-create cannot fail the way it can for a
+    /// vlan — and a bridge that is admin-down forwards nothing, so a
+    /// down bridge is never the state a caller wants from "create".
     pub fn create_bridge(
         &mut self,
         name: &str,
@@ -229,6 +232,7 @@ impl NetlinkRouteSocket {
         NewLink::new(name)
             .bridge()
             .vlan_filtering(vlan_filtering)
+            .up()
             .build(&mut self.0.send_buf, seq);
         self.exec_ack()
     }
@@ -328,7 +332,11 @@ impl NetlinkRouteSocket {
 
     /// Remove one or more VLANs from the addressed device's own entries
     /// (the bridge-device counterpart of [`Self::del_bridge_vlans`]).
-    pub fn del_bridge_vlans_self(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
+    pub fn del_bridge_vlans_self(
+        &mut self,
+        index: u32,
+        vids: &[u16],
+    ) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
         build_vlan_del_request(&mut self.0.send_buf, seq, index, vids, true);
@@ -608,8 +616,10 @@ impl SwitchManager {
         self.route.create_bridge(name, vlan_filtering)
     }
 
-    /// Create a VLAN subinterface over `parent_index`. Admin state is left to
-    /// the kernel, which binds a vlan's state to its lower device.
+    /// Create a VLAN subinterface over `parent_index`. Created admin-down on
+    /// purpose: asking for IFF_UP in the create fails with ENETDOWN while the
+    /// parent is down. The caller ups it afterwards (the kernel also ups every
+    /// vlan when its lower device transitions to up).
     pub fn create_vlan(
         &mut self,
         name: &str,
@@ -667,7 +677,11 @@ impl SwitchManager {
     }
 
     /// Remove one or more VLANs from the bridge device's own entries.
-    pub fn del_bridge_vlans_self(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
+    pub fn del_bridge_vlans_self(
+        &mut self,
+        index: u32,
+        vids: &[u16],
+    ) -> Result<(), TransportError> {
         self.route.del_bridge_vlans_self(index, vids)
     }
 
