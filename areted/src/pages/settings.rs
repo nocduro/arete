@@ -101,7 +101,7 @@ pub async fn settings(depot: &mut Depot, res: &mut Response) {
         }
         (bootstrap_section(&running.bootstrap))
     };
-    res.render(Page::new("Settings", content));
+    res.render(Page::new("Settings", content).with_banner(super::confirm::page_banner(depot)));
 }
 
 fn identity_form(

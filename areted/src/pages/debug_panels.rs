@@ -175,7 +175,7 @@ fn one(def: &'static PlatformDef) -> Markup {
 }
 
 #[handler]
-pub async fn panels(res: &mut Response) {
+pub async fn panels(depot: &mut Depot, res: &mut Response) {
     let content = html! {
         h2 { "Platform faceplates" }
         p { small {
@@ -189,5 +189,5 @@ pub async fn panels(res: &mut Response) {
             (one(def))
         }
     };
-    res.render(Page::new("Panel debug", content));
+    res.render(Page::new("Panel debug", content).with_banner(super::confirm::page_banner(depot)));
 }

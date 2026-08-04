@@ -41,5 +41,5 @@ pub async fn html(depot: &mut Depot, res: &mut Response) {
             p { (dst) " " (via) " " (dev) }
         }
     };
-    res.render(Page::new("Routes", content));
+    res.render(Page::new("Routes", content).with_banner(super::confirm::page_banner(depot)));
 }

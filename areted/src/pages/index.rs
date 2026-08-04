@@ -21,7 +21,7 @@ pub async fn index(depot: &mut Depot, res: &mut Response) {
         }
     };
 
-    let mut page = Page::new("Dashboard", body);
+    let mut page = Page::new("Dashboard", body).with_banner(super::confirm::page_banner(depot));
     page.head_extra = Some(system_visualization::head_script());
     res.render(page);
 }

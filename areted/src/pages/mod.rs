@@ -1,3 +1,4 @@
+pub mod confirm;
 pub mod debug;
 #[cfg(debug_assertions)]
 pub mod debug_panels;

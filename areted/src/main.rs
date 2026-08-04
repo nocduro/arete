@@ -223,6 +223,9 @@ async fn main() {
         .push(Router::with_path("stats/stream").get(pages::stats::stream))
         .push(Router::with_path("debug").get(pages::debug::html))
         .push(Router::with_path("debug/reconcile_all").post(pages::debug::reconcile_all))
+        .push(Router::with_path("commit/banner").get(pages::confirm::banner))
+        .push(Router::with_path("commit/confirm").post(pages::confirm::confirm))
+        .push(Router::with_path("commit/cancel").post(pages::confirm::cancel))
         .push(Router::with_path("logout").get(pages::login::logout));
     // Pure dev tool (renders all 16 platforms with synthetic data per
     // request); keep it out of production builds entirely.

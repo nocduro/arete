@@ -192,7 +192,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
         // Close open dialogs when the server signals a successful edit
         script { "document.addEventListener('closeDialog', () => document.querySelectorAll('dialog[open]').forEach(d => d.close()));" }
     };
-    res.render(Page::new("Interfaces", content));
+    res.render(Page::new("Interfaces", content).with_banner(super::confirm::page_banner(depot)));
 }
 
 /// Speed column: "Auto" (negotiating, no link), "Auto (25G)" (negotiated),

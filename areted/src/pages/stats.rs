@@ -17,7 +17,7 @@ use crate::page::Page;
 use crate::stats::{Sample, SampleSubscriber};
 
 #[handler]
-pub async fn stats(res: &mut Response) {
+pub async fn stats(depot: &mut Depot, res: &mut Response) {
     let body = html! {
         h2 { "Throughput" }
         p { "Live per-port rates from the kernel byte counters." }
@@ -35,7 +35,7 @@ pub async fn stats(res: &mut Response) {
         }
         script { (PreEscaped(STREAM_JS)) }
     };
-    res.render(Page::new("Throughput", body));
+    res.render(Page::new("Throughput", body).with_banner(super::confirm::page_banner(depot)));
 }
 
 const STREAM_JS: &str = r#"

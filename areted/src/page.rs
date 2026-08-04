@@ -9,6 +9,10 @@ pub struct Page {
     pub head_extra: Option<Markup>,
     pub header: Markup,
     pub main: Markup,
+    /// Site-wide banner slot between header and main — the pending
+    /// commit-confirmation notice. The wrapper div always renders so
+    /// htmx can repopulate it on `pendingChanged` without a reload.
+    pub banner: Markup,
     // footer: Markup
 }
 
@@ -61,6 +65,10 @@ impl Page {
                 }
                 body {
                     (self.header)
+                    div id="commit-banner" .container hx-get="/commit/banner"
+                        hx-trigger="pendingChanged from:body" hx-swap="innerHTML" {
+                        (self.banner)
+                    }
                     main.container {(self.main)}
                     div id="toast" {}
                 }
@@ -88,6 +96,7 @@ impl Page {
             head_extra: None,
             header,
             main: body,
+            banner: html! {},
         }
     }
 
@@ -97,7 +106,15 @@ impl Page {
             head_extra: None,
             header: html! {},
             main: body,
+            banner: html! {},
         }
+    }
+
+    /// Fill the banner slot — every authenticated page passes the
+    /// pending-confirmation banner through here.
+    pub fn with_banner(mut self, banner: Markup) -> Self {
+        self.banner = banner;
+        self
     }
 }
 

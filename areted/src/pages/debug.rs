@@ -4,7 +4,7 @@ use salvo::prelude::*;
 use crate::{page::Page, state::SharedSwitch};
 
 #[handler]
-pub async fn html(res: &mut Response) {
+pub async fn html(depot: &mut Depot, res: &mut Response) {
     let content = html! {
         h2 { "Debug" }
 
@@ -15,7 +15,7 @@ pub async fn html(res: &mut Response) {
             }
         }
     };
-    res.render(Page::new("Debug", content));
+    res.render(Page::new("Debug", content).with_banner(super::confirm::page_banner(depot)));
 }
 
 #[handler]
