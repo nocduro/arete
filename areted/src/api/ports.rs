@@ -173,8 +173,8 @@ impl std::fmt::Display for PortPlan {
 // `controller` is the desired controller resolved to a live ifindex
 // (the config only stores names; see `resolve_controller`).
 pub fn plan_port(
-    desired: &mut PortConfig,
-    actual: &mut KernelPortState,
+    desired: &PortConfig,
+    actual: &KernelPortState,
     controller: Option<ControllerId>,
 ) -> PortPlan {
     let mut ops = Vec::new();
@@ -269,7 +269,7 @@ pub fn plan_port(
 /// its port's hardware. Runs before planning so an invalid config rejects
 /// the whole apply instead of half-applying.
 /// Both slices must be sorted by name.
-fn validate_speeds(desired: &[PortConfig], actual: &[KernelPortState]) -> Vec<PortsError> {
+fn validate_speeds(desired: &[&PortConfig], actual: &[&KernelPortState]) -> Vec<PortsError> {
     let mut errors = Vec::new();
     for d in desired {
         let Some(mbps) = d.speed.as_kernel() else {
@@ -377,8 +377,6 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
 
 /// Plan every port change without touching the kernel: sort, validate
 /// speeds against hardware, resolve controllers, and diff each port.
-/// No netlink access (it sorts and diffs over the caller's slices), so
-/// the whole decision layer tests without a socket.
 ///
 /// Fail fast: a config the switch can't satisfy — an unsupported speed,
 /// a dangling controller, no bridge — returns the errors and no plans,
@@ -389,15 +387,17 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, 
 /// other 47 ports. It logs and is skipped.
 fn plan_all(
     bridge_name: &str,
-    desired_ports: &mut [PortConfig],
-    actual_ports: &mut [KernelPortState],
+    desired_ports: &[PortConfig],
+    actual_ports: &[KernelPortState],
 ) -> Result<Vec<PortPlan>, Vec<PortsError>> {
+    let mut desired_ports: Vec<&PortConfig> = desired_ports.iter().collect();
+    let mut actual_ports: Vec<&KernelPortState> = actual_ports.iter().collect();
     desired_ports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     actual_ports.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
     // Config the hardware can't satisfy rejects the whole apply up front;
     // planning below is infallible.
-    let speed_errors = validate_speeds(desired_ports, actual_ports);
+    let speed_errors = validate_speeds(&desired_ports, &actual_ports);
     if !speed_errors.is_empty() {
         return Err(speed_errors);
     }
@@ -416,8 +416,8 @@ fn plan_all(
     };
 
     let walk = desired_ports
-        .iter_mut()
-        .merge_join_by(actual_ports.iter_mut(), |d, a| d.name.cmp(&a.name));
+        .iter()
+        .merge_join_by(actual_ports.iter(), |d, a| d.name.cmp(&a.name));
 
     let mut errors: Vec<PortsError> = Vec::new();
     let mut plans: Vec<PortPlan> = Vec::new();
@@ -438,12 +438,12 @@ fn plan_all(
                     continue;
                 }
                 // Unconfigured switch port → default to bridge with PVID 1.
-                let mut desired = PortConfig {
+                let desired = PortConfig {
                     name: actual.name.clone(),
                     controller: Some(Controller::Bridge(bridge_name.to_string())),
                     ..PortConfig::default()
                 };
-                plan_port(&mut desired, actual, Some(ControllerId::Bridge(bridge_id)))
+                plan_port(&desired, actual, Some(ControllerId::Bridge(bridge_id)))
             }
             EitherOrBoth::Left(desired) => {
                 tracing::warn!(port = %desired.name, "in config but not in kernel; skipping");
@@ -468,8 +468,8 @@ fn plan_all(
 pub fn reconcile_all(
     manager: &mut SwitchManager,
     bridge_name: &str,
-    desired_ports: &mut [PortConfig],
-    actual_ports: &mut [KernelPortState],
+    desired_ports: &[PortConfig],
+    actual_ports: &[KernelPortState],
 ) -> Result<(), Vec<PortsError>> {
     let plans = plan_all(bridge_name, desired_ports, actual_ports)?;
 
@@ -515,12 +515,15 @@ fn resolve_controller(
 
 // Construct vlan deletions, and vlan additions to the port (del, add)
 fn diff_vlans(
-    desired: &mut PortConfig,
+    desired: &PortConfig,
     actual: &KernelPortState,
     controller_changed: bool,
 ) -> (VlanList, Vec<BridgeVlanEntry>) {
+    // The native VLAN is implicitly allowed; fold it into a local
+    // effective set rather than mutating the caller's config.
+    let mut allowed_vlans = desired.allowed_vlans.clone();
     if let Some(native) = desired.native_vlan {
-        desired.allowed_vlans.insert(native);
+        allowed_vlans.insert(native);
     }
 
     // Moving onto a new bridge wipes VLAN membership as part of the master
@@ -534,8 +537,7 @@ fn diff_vlans(
     let mut del = Vec::new();
     let mut add = Vec::new();
 
-    let walk = desired
-        .allowed_vlans
+    let walk = allowed_vlans
         .iter()
         .merge_join_by(actual_vlans.iter(), |d, a| d.cmp(a));
 
@@ -639,45 +641,45 @@ mod tests {
 
     #[test]
     fn noop_when_state_matches() {
-        let mut actual = kernel_port("swp1");
+        let actual = kernel_port("swp1");
 
-        let mut desired = port_config("swp1");
+        let desired = port_config("swp1");
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert!(plan.is_empty());
     }
 
     #[test]
     fn single_admin_change() {
-        let mut actual = kernel_port("swp1");
+        let actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
         desired.admin_up = false;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(op_labels(&plan), vec!["set_admin"]);
     }
 
     #[test]
     fn single_mtu_change() {
-        let mut actual = kernel_port("swp1");
+        let actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
         desired.mtu = 1500;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(op_labels(&plan), vec!["set_mtu"]);
     }
 
     #[test]
     fn controller_before_vlans() {
-        let mut actual = kernel_port("swp1");
+        let actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(200)));
         assert_before(&plan, "set_controller", "add_vlans");
     }
 
@@ -691,7 +693,7 @@ mod tests {
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_before(&plan, "del_vlans", "add_vlans");
     }
 
@@ -707,7 +709,7 @@ mod tests {
         desired.allowed_vlans = vec![10].into();
         desired.native_vlan = Some(10);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(200)));
         let labels = op_labels(&plan);
         assert_eq!(
             labels.last(),
@@ -718,12 +720,12 @@ mod tests {
 
     #[test]
     fn bond_port_has_no_vlan_ops() {
-        let mut actual = kernel_port("swp1");
+        let actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
         desired.allowed_vlans = vec![10, 20].into();
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bond(42)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bond(42)));
         let labels = op_labels(&plan);
         assert!(!labels.contains(&"add_vlans"));
         assert!(!labels.contains(&"del_vlans"));
@@ -740,7 +742,7 @@ mod tests {
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(200)));
         let labels = op_labels(&plan);
 
         // old VLANs are wiped by the master change
@@ -762,7 +764,7 @@ mod tests {
         desired.admin_up = false;
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         let labels = op_labels(&plan);
 
         assert_eq!(
@@ -782,7 +784,7 @@ mod tests {
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(20);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
 
         assert_eq!(
             plan.ops[0],
@@ -809,7 +811,7 @@ mod tests {
         desired.allowed_vlans = vec![1, 2].into();
         desired.native_vlan = None;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops[0],
             PortOp::AddVlans {
@@ -829,7 +831,7 @@ mod tests {
         desired.allowed_vlans = vec![1, 2].into();
         desired.native_vlan = Some(100);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops[0],
             PortOp::AddVlans {
@@ -855,7 +857,7 @@ mod tests {
         desired.allowed_vlans = vec![1, 2].into();
         desired.native_vlan = Some(1);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops[0],
             PortOp::DeleteVlans {
@@ -875,7 +877,7 @@ mod tests {
         desired.allowed_vlans = vec![3, 4, 5, 6, 7].into();
         desired.native_vlan = Some(3);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops[0],
             PortOp::DeleteVlans {
@@ -909,7 +911,7 @@ mod tests {
         desired.allowed_vlans = vec![].into();
         desired.native_vlan = None;
 
-        let plan = plan_port(&mut desired, &mut actual, None);
+        let plan = plan_port(&desired, &actual, None);
         assert_eq!(
             plan.ops[0],
             PortOp::SetController {
@@ -929,7 +931,7 @@ mod tests {
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops[0],
             PortOp::AddVlans {
@@ -952,7 +954,7 @@ mod tests {
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         let labels = op_labels(&plan);
 
         assert_eq!(labels, vec!["add_vlans"], "pvid change updates vlans");
@@ -972,7 +974,7 @@ mod tests {
 
         // No del_vlans because we changed the controller(bridge), all VLANs get wiped out with
         // the controller change
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(200)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(200)));
         let labels = op_labels(&plan);
         println!("{}", plan);
 
@@ -985,12 +987,12 @@ mod tests {
 
     #[test]
     fn force_speed_from_autoneg() {
-        let mut actual = kernel_port("swp1");
+        let actual = kernel_port("swp1");
 
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S25G;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops,
             vec![PortOp::SetSpeed {
@@ -1011,7 +1013,7 @@ mod tests {
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S25G;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert!(plan.is_empty());
     }
 
@@ -1029,7 +1031,7 @@ mod tests {
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S25G;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(op_labels(&plan), vec!["set_speed"]);
     }
 
@@ -1040,9 +1042,9 @@ mod tests {
         actual.speed = Some(PortSpeed::S10G);
         actual.advertised_speeds = Vec::new();
 
-        let mut desired = port_config("swp1"); // default speed: Auto
+        let desired = port_config("swp1"); // default speed: Auto
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(
             plan.ops,
             vec![PortOp::SetSpeed {
@@ -1060,9 +1062,9 @@ mod tests {
         let mut actual = kernel_port("swp1");
         actual.advertised_speeds = vec![10000];
 
-        let mut desired = port_config("swp1");
+        let desired = port_config("swp1");
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(op_labels(&plan), vec!["set_speed"]);
     }
 
@@ -1073,7 +1075,7 @@ mod tests {
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S100G;
 
-        let errors = validate_speeds(&[desired], &[actual]);
+        let errors = validate_speeds(&[&desired], &[&actual]);
         assert!(matches!(errors[..], [PortsError::UnsupportedSpeed { .. }]));
     }
 
@@ -1088,7 +1090,7 @@ mod tests {
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S100G;
 
-        assert!(validate_speeds(&[desired], &[actual]).is_empty());
+        assert!(validate_speeds(&[&desired], &[&actual]).is_empty());
     }
 
     /// Interfaces without ethtool link modes (no autoneg info) get no
@@ -1105,7 +1107,7 @@ mod tests {
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S25G;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert!(plan.is_empty());
     }
 
@@ -1117,7 +1119,7 @@ mod tests {
         let mut desired = port_config("swp1");
         desired.speed = PortSpeed::S10G;
 
-        let plan = plan_port(&mut desired, &mut actual, Some(ControllerId::Bridge(100)));
+        let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_before(&plan, "set_speed", "set_admin");
     }
 
@@ -1128,7 +1130,7 @@ mod tests {
         let mut actual = vec![kernel_bridge("bridge"), kernel_port("swp1")];
         actual[1].admin_up = false; // differs from the default (up)
 
-        let plans = plan_all("bridge", &mut [], &mut actual).unwrap();
+        let plans = plan_all("bridge", &[], &actual).unwrap();
 
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].port_name, "swp1");
@@ -1142,7 +1144,7 @@ mod tests {
         let mut actual = vec![kernel_bridge("bridge"), kernel_port("eth0")];
         actual[1].admin_up = false;
 
-        let plans = plan_all("bridge", &mut [], &mut actual).unwrap();
+        let plans = plan_all("bridge", &[], &actual).unwrap();
         assert!(plans.is_empty(), "got {plans:?}");
     }
 
@@ -1151,7 +1153,7 @@ mod tests {
     /// a real failure, not a config choice.
     #[test]
     fn plan_all_requires_the_bridge() {
-        let errors = plan_all("bridge", &mut [], &mut [kernel_port("swp1")]).unwrap_err();
+        let errors = plan_all("bridge", &[], &[kernel_port("swp1")]).unwrap_err();
         assert!(
             matches!(&errors[..], [PortsError::InterfaceNotFound { name }] if name == "bridge"),
             "got {errors:?}"
@@ -1168,13 +1170,13 @@ mod tests {
             d.admin_up = false; // differs from the kernel (up)
             d.controller = Some(Controller::Bridge("bridge".into()));
         }
-        let mut actual = vec![
+        let actual = vec![
             kernel_port("swp2"),
             kernel_bridge("bridge"),
             kernel_port("swp1"),
         ];
 
-        let plans = plan_all("bridge", &mut desired, &mut actual).unwrap();
+        let plans = plan_all("bridge", &desired, &actual).unwrap();
 
         let names: Vec<_> = plans.iter().map(|p| p.port_name.as_str()).collect();
         assert_eq!(names, ["swp1", "swp2"]);
@@ -1189,11 +1191,11 @@ mod tests {
     /// a bigger model, a breakout mid-change) must not brick every apply.
     #[test]
     fn plan_all_skips_a_configured_port_missing_from_the_kernel() {
-        let mut desired = vec![port_config("swp9")];
+        let desired = vec![port_config("swp9")];
         let mut actual = vec![kernel_bridge("bridge"), kernel_port("swp1")];
         actual[1].admin_up = false; // swp1 still needs its plan
 
-        let plans = plan_all("bridge", &mut desired, &mut actual).unwrap();
+        let plans = plan_all("bridge", &desired, &actual).unwrap();
 
         assert_eq!(plans.len(), 1, "got {plans:?}");
         assert_eq!(plans[0].port_name, "swp1");
