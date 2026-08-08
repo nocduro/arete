@@ -526,10 +526,23 @@ fn diff_vlans(
         allowed_vlans.insert(native);
     }
 
-    // Moving onto a new bridge wipes VLAN membership as part of the master
-    // change, so treat actual as empty to skip the (invalid) DELs.
+    // Moving onto a bridge: the old master's membership dies with the
+    // move, and joining leaves the port with exactly one entry — the
+    // bridge's default_pvid, vid 1, PVID|UNTAGGED — installed by the
+    // kernel during the master change. Diff against that post-enslave
+    // state: not the pre-move membership (those DELs would be invalid)
+    // and not empty (the vid-1 entry would silently survive until the
+    // next converge, passing traffic the config never allowed).
+    //
+    // ASSUMPTION: default_pvid == 1, hardcoded. This holds because
+    // areted never configures default_pvid — the bridge reconcile
+    // manages vlan_filtering only. If bridge config ever grows a
+    // default_pvid knob, this baseline must become the observed value
+    // or enslaved ports will converge against the wrong starting set.
+    // The netns test `enslaving_reconcile_converges_in_one_pass` pins
+    // the kernel half of the claim.
     let (actual_vlans, actual_native): (&[u16], Option<u16>) = if controller_changed {
-        (&[], None)
+        (&[1], Some(1))
     } else {
         (&actual.allowed_vlans, actual.native_vlan)
     };
@@ -731,8 +744,13 @@ mod tests {
         assert!(!labels.contains(&"del_vlans"));
     }
 
+    /// A bridge move diffs against the post-enslave state, not the
+    /// pre-move membership: the old bridge's 50/60 die with the move
+    /// (no DELs for them — they'd be invalid), and the one entry the
+    /// new bridge installs at enslave time (default_pvid, vid 1) is
+    /// planned for deletion, so the move converges in one pass.
     #[test]
-    fn bridge_move_treats_actual_vlans_as_empty() {
+    fn bridge_move_diffs_against_the_new_bridge_default_pvid() {
         let mut actual = kernel_port("swp1");
         actual.controller = Some(ControllerId::Bridge(100));
         actual.allowed_vlans = vec![50, 60].into();
@@ -743,14 +761,17 @@ mod tests {
         desired.native_vlan = Some(10);
 
         let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(200)));
-        let labels = op_labels(&plan);
 
-        // old VLANs are wiped by the master change
-        assert!(
-            !labels.contains(&"del_vlans"),
-            "no del on bridge move: {labels:?}"
+        assert_eq!(
+            plan.ops[1],
+            PortOp::DeleteVlans {
+                index: 7,
+                vids: vec![1].into(),
+            },
+            "exactly the default_pvid entry, none of the old bridge's: {:?}",
+            plan.ops
         );
-        assert!(labels.contains(&"add_vlans"));
+        assert!(op_labels(&plan).contains(&"add_vlans"));
     }
 
     #[test]
@@ -972,15 +993,22 @@ mod tests {
         desired.allowed_vlans = vec![10, 20].into();
         desired.native_vlan = Some(10);
 
-        // No del_vlans because we changed the controller(bridge), all VLANs get wiped out with
-        // the controller change
+        // The del is the new bridge's enslave-time default_pvid entry
+        // (vid 1) — the old membership (1, 30) dies with the master
+        // change and is never deleted explicitly.
         let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(200)));
         let labels = op_labels(&plan);
         println!("{}", plan);
 
         assert_eq!(
             labels,
-            vec!["set_controller", "add_vlans", "set_mtu", "set_admin"],
+            vec![
+                "set_controller",
+                "del_vlans",
+                "add_vlans",
+                "set_mtu",
+                "set_admin"
+            ],
             "full change order"
         );
     }

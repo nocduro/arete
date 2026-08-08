@@ -393,3 +393,34 @@ netns_test! {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+netns_test! {
+    /// A reconcile that *enslaves* a port converges its VLANs in one
+    /// pass. The planner diffs against the post-enslave state — the
+    /// default_pvid entry (vid 1) the kernel installs during the
+    /// master change — so the DEL for it is planned up front rather
+    /// than left for a second converge to observe. This is the kernel
+    /// half of the hardcoded default_pvid == 1 assumption in
+    /// `diff_vlans`: if enslaving ever leaves anything other than a
+    /// vid-1 pvid entry, this test is what fails.
+    fn enslaving_reconcile_converges_in_one_pass(manager) {
+        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        manager.create_dummy("swp1").unwrap();
+
+        let mut swp1 = bridged_port("swp1");
+        swp1.allowed_vlans = vec![10, 20].into();
+        swp1.native_vlan = Some(10);
+        let desired = vec![swp1];
+
+        let actual = ports::read_kernel(&mut manager).unwrap();
+        ports::reconcile_all(&mut manager, BRIDGE_NAME, &desired, &actual).unwrap();
+
+        let observed = state_of(&mut manager, "swp1");
+        assert_eq!(
+            &*observed.allowed_vlans,
+            &[10, 20],
+            "no enslave-time default_pvid entry left behind"
+        );
+        assert_eq!(observed.native_vlan, Some(10));
+    }
+}
