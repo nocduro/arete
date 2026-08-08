@@ -322,6 +322,44 @@ netns_test! {
 }
 
 netns_test! {
+    /// A dummy link must take the operations a physical switch port
+    /// does — enslave to a bridge, MTU, admin up, VLAN membership via
+    /// its master — because dummies are what stand in for ports when
+    /// the reconcile layer is tested inside a netns.
+    fn dummy_link_stands_in_for_a_switch_port(sock) {
+        const IFF_UP: u32 = 1;
+
+        sock.create_bridge("br-test", true).unwrap();
+        sock.create_dummy("swp1").unwrap();
+
+        let arena = Bump::new();
+        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let port = sock
+            .get_link_by_name(&arena, "swp1")
+            .unwrap()
+            .expect("dummy exists after create");
+        assert_eq!(port.link_kind, Some("dummy"));
+
+        sock.set_link(
+            SetLink::new(port.index)
+                .controller(bridge.index)
+                .mtu(9216)
+                .up(),
+        )
+        .unwrap();
+        // Enslaved: the flagless VLAN add routes through the master.
+        sock.add_bridge_vlans(port.index, &[BridgeVlanEntry::trunk_tagged(100)])
+            .unwrap();
+
+        let arena = Bump::new();
+        let port = sock.get_link_by_name(&arena, "swp1").unwrap().unwrap();
+        assert_eq!(port.master_index, Some(bridge.index));
+        assert_eq!(port.mtu, 9216);
+        assert_eq!(port.flags & IFF_UP, IFF_UP);
+    }
+}
+
+netns_test! {
     /// A duplicate create must fail rather than silently succeed: NLM_F_EXCL is
     /// what makes the reconcile's "create if missing" safe to retry.
     fn duplicate_vlan_create_is_an_error(sock) {

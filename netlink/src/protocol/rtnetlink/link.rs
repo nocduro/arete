@@ -469,6 +469,12 @@ pub struct Bridge {
     vlan_filtering: Option<bool>,
 }
 
+/// Dummy link kind. Obtained via `.dummy()`. Carries no kind-specific
+/// data: a dummy is a software netdev that accepts the attribute and
+/// enslavement operations a physical port does, which is what makes it
+/// a switch-port stand-in for tests inside a network namespace.
+pub struct Dummy;
+
 /// VLAN link kind. Obtained via `.vlan(parent_index, vid)`.
 ///
 /// Both values are taken by the transition rather than by later setters: the
@@ -564,6 +570,16 @@ impl<'a> NewLink<'a, Generic> {
         }
     }
 
+    /// Transition to a dummy-kind builder.
+    pub fn dummy(self) -> NewLink<'a, Dummy> {
+        NewLink {
+            name: self.name,
+            mtu: self.mtu,
+            up: self.up,
+            kind: Dummy,
+        }
+    }
+
     /// Transition to a vlan-specific builder over `parent_index`.
     ///
     /// `parent_index` is an ifindex, not a name, because the caller has
@@ -603,6 +619,21 @@ impl<'a> NewLink<'a, Bridge> {
             finish_nested(buf, info_data, len);
         }
 
+        let len = buf.len();
+        finish_nested(buf, linkinfo, len);
+
+        patch_length(buf, header_offset);
+        buf.len() - start
+    }
+}
+
+impl<'a> NewLink<'a, Dummy> {
+    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
+        let (start, header_offset) = self.begin_msg(buf, seq);
+
+        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
+        write_attr_str(buf, IFLA_INFO_KIND, "dummy");
         let len = buf.len();
         finish_nested(buf, linkinfo, len);
 

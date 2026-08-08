@@ -253,6 +253,18 @@ impl NetlinkRouteSocket {
         self.exec_ack()
     }
 
+    /// Create a dummy link: a software netdev that takes the same
+    /// attribute and enslavement operations a physical port does. Its
+    /// use here is as a switch-port stand-in for tests running inside a
+    /// network namespace, where no real ports exist.
+    pub fn create_dummy(&mut self, name: &str) -> Result<(), TransportError> {
+        use crate::protocol::rtnetlink::link::NewLink;
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        NewLink::new(name).dummy().build(&mut self.0.send_buf, seq);
+        self.exec_ack()
+    }
+
     /// Modify an existing link. Uses the `SetLink` builder.
     pub fn set_link(&mut self, link: SetLink) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
@@ -627,6 +639,12 @@ impl SwitchManager {
         vid: u16,
     ) -> Result<(), TransportError> {
         self.route.create_vlan(name, parent_index, vid)
+    }
+
+    /// Create a dummy link — a switch-port stand-in for netns tests.
+    /// See [`NetlinkRouteSocket::create_dummy`].
+    pub fn create_dummy(&mut self, name: &str) -> Result<(), TransportError> {
+        self.route.create_dummy(name)
     }
 
     /// Modify an existing link. Uses the `SetLink` builder.
