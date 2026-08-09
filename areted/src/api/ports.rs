@@ -1213,6 +1213,34 @@ mod tests {
         }
     }
 
+    /// The kernel dump → config mapping: every entry's vid is allowed,
+    /// and the pvid entry — the kernel's spelling of the untagged vlan
+    /// — reads back as the native vlan.
+    #[test]
+    fn build_vlans_maps_the_pvid_entry_to_native() {
+        let entries = [
+            vlan_entry(30, None),
+            vlan_entry(10, None),
+            vlan_entry(20, Some(20)),
+        ];
+        let (allowed, native) = build_vlans(&entries);
+        assert_eq!(allowed, VlanList::from(vec![10, 20, 30]));
+        assert_eq!(native, Some(20));
+    }
+
+    /// A pure trunk (no pvid entry) and an empty membership both read
+    /// back with no native vlan — `None`, not a default.
+    #[test]
+    fn build_vlans_without_a_pvid_has_no_native() {
+        let (allowed, native) = build_vlans(&[vlan_entry(10, None), vlan_entry(20, None)]);
+        assert_eq!(allowed, VlanList::from(vec![10, 20]));
+        assert_eq!(native, None);
+
+        let (allowed, native) = build_vlans(&[]);
+        assert!(allowed.is_empty());
+        assert_eq!(native, None);
+    }
+
     /// A configured port the kernel doesn't have is transient state, not
     /// a config error: it's skipped with a warning and the rest of the
     /// dataplane still converges. One stale entry (a config copied from

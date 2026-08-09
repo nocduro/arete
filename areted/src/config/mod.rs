@@ -845,6 +845,25 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// The bootstrap twin: the daemon can't listen on a bad bootstrap,
+    /// so it is just as fatal at load — and checked first, since the
+    /// section is never re-validated while the daemon runs.
+    #[test]
+    fn config_failing_bootstrap_validation_is_rejected_at_load() {
+        let path = temp_path("invalid-bootstrap");
+        let mut config = base_config();
+        config.bootstrap.http_port = config.bootstrap.https_port;
+        config.save(&path).unwrap();
+
+        let err = Config::load(&path).unwrap_err();
+
+        assert!(
+            matches!(err, PersistError::ValidateBootstrap { .. }),
+            "got {err}"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
     fn base_config() -> Config {
         let mut config = Config::default();
         config.system.users.push(UserEntry {
@@ -1699,6 +1718,36 @@ mod tests {
         store.confirm(&id).unwrap();
         let err = store.confirm(&id).unwrap_err();
         assert!(matches!(err, ConfirmError::NoPending), "got {err}");
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Confirm's twin on the revert side: a revert that doesn't name
+    /// the pending window touches nothing — not the window, not
+    /// running, and nothing is driven at the box — and once the window
+    /// is gone it reports NoPending.
+    #[test]
+    fn revert_rejects_wrong_id_and_no_pending() {
+        let (mut store, path, _, old, new, id) = armed_store("cc-revert-wrong-id");
+
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store
+            .revert(&CommitId("web-999".into()), &mut fake)
+            .unwrap_err();
+        assert!(matches!(err, RevertError::WrongId { .. }), "got {err}");
+        assert!(
+            store.pending().is_some(),
+            "wrong id must not consume the window"
+        );
+        assert_eq!(store.running(), &new, "running must stay at the candidate");
+        assert!(fake.applied.is_empty(), "nothing may be driven");
+        assert_eq!(Config::load(&path).unwrap().unwrap(), old);
+
+        store.confirm(&id).unwrap();
+        let err = store
+            .revert(&id, &mut FakeApply::scripted(vec![]))
+            .unwrap_err();
+        assert!(matches!(err, RevertError::NoPending), "got {err}");
 
         std::fs::remove_file(&path).unwrap();
     }

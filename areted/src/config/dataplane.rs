@@ -462,6 +462,39 @@ mod tests {
         assert!(valid().validate().is_ok());
     }
 
+    /// The indirect speed read on mlxsw (the admin speed isn't
+    /// exposed): autoneg on is Auto no matter what else was read, a
+    /// lone advertised speed is authoritative with autoneg off, and
+    /// the oper speed is the fallback — right while the link is up,
+    /// unknown (`None`) rather than a guess while it's down.
+    #[test]
+    fn speed_inference_prefers_autoneg_then_advertised_then_oper() {
+        assert_eq!(
+            PortSpeed::infer(Some(true), &[25000], Some(10000)),
+            Some(PortSpeed::Auto)
+        );
+        assert_eq!(
+            PortSpeed::infer(Some(false), &[25000], Some(10000)),
+            Some(PortSpeed::S25G)
+        );
+        // No lone advertisement — empty or a set — falls back to oper.
+        assert_eq!(
+            PortSpeed::infer(Some(false), &[], Some(10000)),
+            Some(PortSpeed::S10G)
+        );
+        assert_eq!(
+            PortSpeed::infer(Some(false), &[1000, 10000], Some(10000)),
+            Some(PortSpeed::S10G)
+        );
+        // Unreadable autoneg (no ethtool) behaves like off.
+        assert_eq!(
+            PortSpeed::infer(None, &[25000], None),
+            Some(PortSpeed::S25G)
+        );
+        // Link down, nothing advertised: unknown.
+        assert_eq!(PortSpeed::infer(Some(false), &[], None), None);
+    }
+
     /// Configs written before VlanList stored allowed_vlans as a plain
     /// number array; those files must still load. The stale "fec" and
     /// "breakout" keys are intentional: configs written before those
