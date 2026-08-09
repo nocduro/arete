@@ -861,8 +861,11 @@ impl SystemConfig {
     /// created by areted's boot reapply, which always has a socket, and
     /// dhcpcd copes with the interface appearing after its own start.
     ///
-    /// Forward-only, like the port reconcile: an op that fails aborts
-    /// the rest and the unwind happens one layer up in
+    /// Keep-going, like the port reconcile: a failed op is collected
+    /// and the rest still run — a failed shadow write must not stop
+    /// the dhcpcd conf from converging. Safe because every op drives
+    /// its own slice of the box toward the same desired state; the
+    /// unwind for the collected failures happens one layer up in
     /// [`ConfigStore`](crate::config::ConfigStore), which is the only
     /// place that knows the previous config.
     pub fn apply(
@@ -876,10 +879,18 @@ impl SystemConfig {
             return Ok(());
         }
         tracing::info!("system: {}", ops.iter().join(" → "));
+        let mut errors: Vec<SystemApplyError> = Vec::new();
         for op in &ops {
-            execute_op(files, &mut manager, op)?;
+            if let Err(e) = execute_op(files, &mut manager, op) {
+                tracing::warn!(%op, err = %e, "system op failed");
+                errors.push(e);
+            }
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(SystemApplyError::Ops { errors })
+        }
     }
 }
 
@@ -915,6 +926,15 @@ pub enum SystemApplyError {
 
     #[snafu(display("Interface `{name}` not found"))]
     InterfaceNotFound { name: String },
+
+    /// The apply's collected per-op failures — the system counterpart
+    /// of [`DataplaneError::PortReconcile`](crate::config::dataplane::DataplaneError).
+    #[snafu(display(
+        "failed to execute {} system ops: {}",
+        errors.len(),
+        errors.iter().join("; ")
+    ))]
+    Ops { errors: Vec<SystemApplyError> },
 }
 
 #[cfg(test)]
@@ -1227,8 +1247,11 @@ mod tests {
         desired.root_password_hash = Some("$6$new$hash".into());
         let err = desired.apply(&files, None).unwrap_err();
 
+        let SystemApplyError::Ops { errors } = &err else {
+            panic!("expected collected op errors, got {err}");
+        };
         assert!(
-            matches!(err, SystemApplyError::NoRootEntry { .. }),
+            matches!(errors[..], [SystemApplyError::NoRootEntry { .. }]),
             "got {err}"
         );
         cleanup(&files);
@@ -1449,18 +1472,52 @@ static domain_name_servers=10.0.0.53 2001:db8::53
         cleanup(&files);
     }
 
-    /// A failing op returns an error naming the path, and does not
-    /// continue: the unwind belongs to the store, which needs to know the
-    /// apply stopped.
+    /// A failing op does not stop the rest: against an unwritable root
+    /// every planned op fails, and every failure comes back — each
+    /// naming its path — rather than only the first.
     #[test]
-    fn a_failed_write_names_the_path() {
+    fn a_failed_op_does_not_stop_the_rest() {
         let files = SystemFiles::under("/nonexistent-areted-test-root");
         let err = config("leaf-01", "").apply(&files, None).unwrap_err();
+        let SystemApplyError::Ops { errors } = &err else {
+            panic!("expected collected op errors, got {err}");
+        };
+        assert_eq!(errors.len(), 2, "set_hostname and write_hosts: {err}");
         assert!(
-            matches!(err, SystemApplyError::Write { .. }),
-            "expected a write error, got {err}"
+            errors
+                .iter()
+                .all(|e| matches!(e, SystemApplyError::Write { .. })),
+            "got {err}"
         );
         assert!(err.to_string().contains("etc/hostname"), "got {err}");
+        assert!(err.to_string().contains("etc/hosts"), "got {err}");
+    }
+
+    /// The point of the keep-going policy: an op that fails (the live
+    /// hostname landing in an unwritable /proc stand-in) must not stop
+    /// the later hosts write from converging.
+    #[test]
+    fn later_ops_converge_past_an_earlier_failure() {
+        let files = scratch("keep-going");
+        let live = files.live_hostname();
+        let proc_dir = live.parent().unwrap();
+        std::fs::set_permissions(proc_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let desired = config("leaf-01", "example.net");
+        let err = desired.apply(&files, None).unwrap_err();
+
+        let SystemApplyError::Ops { errors } = &err else {
+            panic!("expected collected op errors, got {err}");
+        };
+        assert_eq!(errors.len(), 1, "only set_hostname fails: {err}");
+        assert_eq!(
+            std::fs::read_to_string(files.hosts()).unwrap(),
+            render_hosts(&desired),
+            "the hosts write must run despite the earlier failure"
+        );
+
+        std::fs::set_permissions(proc_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cleanup(&files);
     }
 
     // --- In-band planning ------------------------------------------------
