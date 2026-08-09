@@ -17,11 +17,11 @@ use areted::api::system::SystemFiles;
 use areted::api::{bridge, ports};
 use areted::config::BRIDGE_NAME;
 use areted::config::dataplane::{
-    BridgeConfig, Controller, ControllerId, KernelPortState, PortConfig,
+    BridgeConfig, Controller, ControllerId, DataplaneConfig, KernelPortState, PortConfig,
 };
 use areted::config::system::{Addressing, Inband, Management, SystemConfig};
 use netlink_arena::protocol::rtnetlink::link::{IFF_UP, SetLink};
-use netlink_arena::types::LinkData;
+use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{Bump, SwitchManager};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
@@ -389,6 +389,218 @@ netns_test! {
             .unwrap()
             .unwrap();
         assert_eq!(link.flags & IFF_UP, IFF_UP, "kernel upped it with the parent");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+// --- forward-order revert ---
+//
+// `ConfigStore::rollback` unwinds a failed commit by applying the old
+// config system-first, on the theory that the system section may
+// reference dataplane objects that are about to revert away. These
+// tests pin the claim that the reverse order is unnecessary: a plain
+// *forward* converge of the old config — dataplane before system,
+// identical to `ConfigStore::apply` — restores the kernel from every
+// state a failed or completed new-config apply can leave behind. That
+// is the prerequisite for deleting `rollback()` and its reverse-order
+// subtlety (kb/config-system-review-2026-08.md, items 3–4).
+
+/// One forward converge, the same section order as the store's apply:
+/// the bridge and ports exist before the system pass plans in-band
+/// links against them.
+fn converge(
+    manager: &mut SwitchManager,
+    files: &SystemFiles,
+    dataplane: &DataplaneConfig,
+    system: &SystemConfig,
+) {
+    dataplane.apply(manager).unwrap();
+    system.apply(files, Some(manager)).unwrap();
+}
+
+fn dataplane(ports: Vec<PortConfig>) -> DataplaneConfig {
+    DataplaneConfig {
+        bridge: BridgeConfig {
+            vlan_filtering: true,
+        },
+        ports,
+    }
+}
+
+/// The bridge device's own VLAN entries, by vid.
+fn bridge_self_vids(manager: &mut SwitchManager) -> Vec<u16> {
+    let bridge_index = index_of(manager, BRIDGE_NAME);
+    let arena = Bump::new();
+    let dump = manager.dump_bridge_vlans(&arena).unwrap();
+    dump.by_index(bridge_index)
+        .map(|e| e.vlans.iter().map(|v| v.vid).collect())
+        .unwrap_or_default()
+}
+
+netns_test! {
+    /// Revert from a *fully applied* new config: forward converge(old)
+    /// puts every port attribute, VLAN membership, in-band link, and
+    /// bridge self-vid back exactly where the old config had them —
+    /// asserted by comparing full kernel observations, not spot checks.
+    /// Nothing the system section owns (the stale `bridge.200` link)
+    /// blocks the dataplane pass that runs first.
+    fn forward_order_revert_restores_the_previous_config(manager) {
+        for name in ["swp1", "swp2"] {
+            manager.create_dummy(name).unwrap();
+        }
+        let (root, files) = scratch("fwd-revert");
+
+        let mut swp1 = bridged_port("swp1");
+        swp1.allowed_vlans = vec![10, 20].into();
+        swp1.native_vlan = Some(10);
+        let old_dp = dataplane(vec![swp1, bridged_port("swp2")]);
+        let old_sys = inband_vlan_config(100);
+
+        // The in-band link is the one object a revert legitimately
+        // recreates (new ifindex); it's excluded from the exact
+        // comparison and asserted on its own below. Keeping indexes in
+        // the snapshot is the point for everything else: ports and
+        // bridge must be converged in place, not flapped.
+        let without_inband = |ports: Vec<KernelPortState>| {
+            ports
+                .into_iter()
+                .filter(|p| p.name != "bridge.100")
+                .collect::<Vec<_>>()
+        };
+
+        converge(&mut manager, &files, &old_dp, &old_sys);
+        let ports_before = without_inband(ports::read_kernel(&mut manager).unwrap());
+        let bridges_before = bridge::read_kernel(&mut manager).unwrap();
+
+        let mut swp1 = bridged_port("swp1");
+        swp1.allowed_vlans = vec![30].into();
+        swp1.native_vlan = Some(30);
+        let mut swp2 = bridged_port("swp2");
+        swp2.admin_up = false;
+        let new_dp = dataplane(vec![swp1, swp2]);
+        let new_sys = inband_vlan_config(200);
+
+        converge(&mut manager, &files, &new_dp, &new_sys);
+        let arena = Bump::new();
+        assert!(
+            manager.get_link_by_name(&arena, "bridge.100").unwrap().is_none(),
+            "new config landed: old in-band link gone"
+        );
+        drop(arena);
+
+        // The revert under test: forward order, old config.
+        converge(&mut manager, &files, &old_dp, &old_sys);
+
+        assert_eq!(
+            without_inband(ports::read_kernel(&mut manager).unwrap()),
+            ports_before,
+            "ports restored exactly, in place"
+        );
+        assert_eq!(
+            bridge::read_kernel(&mut manager).unwrap(),
+            bridges_before,
+            "bridge restored exactly"
+        );
+        let arena = Bump::new();
+        let link = manager
+            .get_link_by_name(&arena, "bridge.100")
+            .unwrap()
+            .expect("old in-band link recreated");
+        match link.link_data {
+            Some(LinkData::Vlan(d)) => assert_eq!(d.id, 100),
+            other => panic!("expected vlan link data, got {other:?}"),
+        }
+        assert!(
+            manager.get_link_by_name(&arena, "bridge.200").unwrap().is_none(),
+            "new in-band link torn down"
+        );
+        drop(arena);
+        assert_eq!(
+            bridge_self_vids(&mut manager),
+            vec![1, 100],
+            "bridge membership restored"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+netns_test! {
+    /// The rollback scenario proper: a commit's forward apply dies
+    /// partway — new dataplane fully applied, new system section only
+    /// as far as its first op (`AddBridgeVid 200`; the vlan link never
+    /// got created). Forward converge(old) unwinds it: ports revert,
+    /// the orphaned self-vid is deleted, and the old in-band link —
+    /// still correct throughout — is left in place, not flapped.
+    fn forward_order_revert_unwinds_a_partial_apply(manager) {
+        manager.create_dummy("swp1").unwrap();
+        let (root, files) = scratch("fwd-partial");
+
+        let mut swp1 = bridged_port("swp1");
+        swp1.allowed_vlans = vec![10].into();
+        let old_dp = dataplane(vec![swp1]);
+        let old_sys = inband_vlan_config(100);
+        converge(&mut manager, &files, &old_dp, &old_sys);
+        let ports_before = ports::read_kernel(&mut manager).unwrap();
+        let inband_index = index_of(&mut manager, "bridge.100");
+
+        // The interrupted new apply: dataplane done, system crashed
+        // right after joining the bridge to the new vid.
+        let mut swp1 = bridged_port("swp1");
+        swp1.allowed_vlans = vec![30].into();
+        dataplane(vec![swp1]).apply(&mut manager).unwrap();
+        let bridge_index = index_of(&mut manager, BRIDGE_NAME);
+        manager
+            .add_bridge_vlans_self(bridge_index, &[BridgeVlanEntry::trunk_tagged(200)])
+            .unwrap();
+
+        converge(&mut manager, &files, &old_dp, &old_sys);
+
+        assert_eq!(
+            ports::read_kernel(&mut manager).unwrap(),
+            ports_before,
+            "ports restored exactly"
+        );
+        assert_eq!(
+            bridge_self_vids(&mut manager),
+            vec![1, 100],
+            "orphaned self-vid 200 deleted"
+        );
+        assert_eq!(
+            index_of(&mut manager, "bridge.100"),
+            inband_index,
+            "the still-correct in-band link was not flapped"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+netns_test! {
+    /// The case that forced `plan_inband`'s absent-bridge guard: an
+    /// apply that died before the bridge ever existed. Reverse-order
+    /// rollback runs system-first against no bridge and can only skip
+    /// the in-band create, leaving management unconverged. Forward
+    /// order has no such gap — the dataplane pass creates the bridge,
+    /// so the same system pass brings up the in-band link. One
+    /// converge, fully converged.
+    fn forward_order_revert_converges_inband_from_a_bridgeless_box(manager) {
+        manager.create_dummy("swp1").unwrap();
+        let (root, files) = scratch("fwd-bridgeless");
+
+        let old_dp = dataplane(vec![bridged_port("swp1")]);
+        let old_sys = inband_vlan_config(100);
+        converge(&mut manager, &files, &old_dp, &old_sys);
+
+        let arena = Bump::new();
+        let link = manager
+            .get_link_by_name(&arena, "bridge.100")
+            .unwrap()
+            .expect("in-band link created in the same pass as the bridge");
+        assert_eq!(link.flags & IFF_UP, IFF_UP, "and brought up");
+        drop(arena);
+        assert_eq!(bridge_self_vids(&mut manager), vec![1, 100]);
 
         let _ = std::fs::remove_dir_all(root);
     }
