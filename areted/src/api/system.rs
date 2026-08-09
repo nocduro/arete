@@ -471,10 +471,10 @@ pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
 /// the links exactly as it is for dhcpcd.conf, so clearing management
 /// can never delete the interface an operator is connected through
 /// while leaving the conf pointing at it. And the create half only
-/// runs against an observed bridge: within a commit the dataplane
-/// section applied first so it normally exists, but the rollback path
-/// runs system-first and must not die on a bridge that was never
-/// created.
+/// runs against an observed bridge: every converge runs the dataplane
+/// section first so it normally exists, but the no-hostage rule runs
+/// this pass even when that apply failed — possibly before the bridge
+/// was ever created — and must not die on the missing device.
 fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mut Vec<SystemOp>) {
     let Some(links) = &actual.links else { return };
     if desired.management.is_empty() {
@@ -1858,10 +1858,12 @@ static domain_name_servers=10.0.0.53 2001:db8::53
         );
     }
 
-    /// The guard the rollback path needs: with no bridge observed,
-    /// nothing is created against it (the executor would die on the
-    /// missing device and latch "the box is inconsistent"), while the
-    /// teardown half — which never touches the bridge — still runs.
+    /// The guard the no-hostage rule needs: a dataplane apply can fail
+    /// before the bridge exists and this pass still runs. With no
+    /// bridge observed, nothing is created against it (the executor
+    /// would die on the missing device and latch "the box is
+    /// inconsistent"), while the teardown half — which never touches
+    /// the bridge — still runs.
     #[test]
     fn absent_bridge_plans_no_creates() {
         let mut desired = config("leaf-01", "");

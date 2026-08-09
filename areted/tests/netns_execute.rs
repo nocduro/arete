@@ -396,15 +396,15 @@ netns_test! {
 
 // --- forward-order revert ---
 //
-// `ConfigStore::rollback` unwinds a failed commit by applying the old
-// config system-first, on the theory that the system section may
-// reference dataplane objects that are about to revert away. These
-// tests pin the claim that the reverse order is unnecessary: a plain
-// *forward* converge of the old config — dataplane before system,
-// identical to `ConfigStore::apply` — restores the kernel from every
-// state a failed or completed new-config apply can leave behind. That
-// is the prerequisite for deleting `rollback()` and its reverse-order
-// subtlety (kb/config-system-review-2026-08.md, items 3–4).
+// The store's unwind — a failed commit's rollback and the confirm
+// window's revert — is a plain *forward* converge of the old config,
+// dataplane before system, identical to the forward apply. There used
+// to be a reverse-order `rollback()` on the theory that the system
+// section may reference dataplane objects about to revert away; these
+// tests pin the claim that let it be deleted: a forward converge
+// restores the kernel from every state a failed or completed
+// new-config apply can leave behind
+// (kb/config-system-review-2026-08.md, items 3–4).
 
 /// One forward converge, the same section order as the store's apply:
 /// the bridge and ports exist before the system pass plans in-band
@@ -580,7 +580,7 @@ netns_test! {
 netns_test! {
     /// The case that forced `plan_inband`'s absent-bridge guard: an
     /// apply that died before the bridge ever existed. Reverse-order
-    /// rollback runs system-first against no bridge and can only skip
+    /// rollback ran system-first against no bridge and could only skip
     /// the in-band create, leaving management unconverged. Forward
     /// order has no such gap — the dataplane pass creates the bridge,
     /// so the same system pass brings up the in-band link. One

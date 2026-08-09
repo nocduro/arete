@@ -362,6 +362,13 @@ impl ConfigStore {
     /// the bridge, so the bridge and its VLAN membership must exist
     /// first.
     ///
+    /// This is also the unwind: rolling back to the old config is just
+    /// converging to it, in the same section order. The dataplane
+    /// converge never deletes anything the system section references
+    /// (the bridge is never deleted, only reconciled), so no reverse
+    /// order is needed — pinned against a live kernel by the
+    /// forward-order revert tests in `tests/netns_execute.rs`.
+    ///
     /// The manage gates come from the bootstrap section, which is
     /// immutable while the daemon runs — so within any commit, the
     /// forward apply and the rollback are guaranteed to run under the
@@ -394,34 +401,6 @@ impl ConfigStore {
                 Err(dataplane.into())
             }
             (None, Some(system)) => Err(system.into()),
-            (None, None) => Ok(()),
-        }
-    }
-
-    /// [`Self::apply`] in reverse section order, for the unwind: the
-    /// system section may reference dataplane objects, so it lets go
-    /// before the dataplane reverts. Same no-hostage rule as the
-    /// forward apply: a failed system unwind must not stop the
-    /// dataplane from reverting as far as it can.
-    fn rollback(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
-        let system = config
-            .bootstrap
-            .manage_system
-            .then(|| applier.apply_system(&config.system).err())
-            .flatten();
-        let dataplane = config
-            .bootstrap
-            .manage_dataplane
-            .then(|| applier.apply_dataplane(&config.dataplane).err())
-            .flatten();
-        match (system, dataplane) {
-            (Some(system), dataplane) => {
-                if let Some(dataplane) = dataplane {
-                    tracing::error!("dataplane rollback also failed: {dataplane}");
-                }
-                Err(system.into())
-            }
-            (None, Some(dataplane)) => Err(dataplane.into()),
             (None, None) => Ok(()),
         }
     }
@@ -540,9 +519,10 @@ impl ConfigStore {
         let saved = self.pending.take().expect("checked above").saved;
         self.publish_pending();
         // Not routed through commit(): that would re-validate, re-save
-        // an unchanged file, and trip the pending guard. The unwind
-        // primitive is exactly the revert action.
-        let result = Self::rollback(applier, &saved);
+        // an unchanged file, and trip the pending guard. A revert is
+        // just a converge of the saved config — the same thing a crash
+        // in the window gets from the boot reapply.
+        let result = Self::apply(applier, &saved);
         // `running` returns to the confirmed config unconditionally —
         // desired state must not keep pointing at the abandoned
         // candidate even when the unwind failed partway.
@@ -604,7 +584,7 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Drive the box to `new`, unwinding to the running config on
+    /// Drive the box to `new`, converging back to the running config on
     /// failure. Owns the `needs_reapply` bookkeeping for both outcomes.
     fn apply_with_rollback(
         &mut self,
@@ -613,7 +593,7 @@ impl ConfigStore {
     ) -> Result<(), CommitError> {
         if let Err(primary) = Self::apply(applier, new) {
             tracing::error!(?primary, "apply failed; rolling back to running config");
-            if let Err(rollback) = Self::rollback(applier, &self.running) {
+            if let Err(rollback) = Self::apply(applier, &self.running) {
                 tracing::error!(?rollback, "rollback failed; the box is inconsistent");
                 self.needs_reapply = true;
                 return Err(CommitError::RollbackFailed {
@@ -913,7 +893,7 @@ mod tests {
 
     /// Which section an apply drove, with the desired state it was asked
     /// to drive. One shared recording in call order: the ordering
-    /// assertions (dataplane before system, unwind reversed) read it.
+    /// assertions (dataplane before system, unwind included) read it.
     #[derive(Debug, Clone, PartialEq)]
     enum Applied {
         Dataplane(DataplaneConfig),
@@ -1017,10 +997,11 @@ mod tests {
 
     /// The transaction across both sections, order pinned: dataplane
     /// before system (an in-band management VLAN hangs off the bridge),
-    /// and the unwind exactly reversed — a failed commit's recording
-    /// reads as a palindrome.
+    /// and the unwind is the *same* forward converge at the old config
+    /// — there is no reverse-order path. Forward-order correctness at
+    /// the kernel is pinned by the netns revert tests.
     #[test]
-    fn sections_apply_in_order_and_unwind_in_reverse() {
+    fn sections_apply_in_order_and_unwind_forward() {
         let (mut store, path, _) = both_managed_store("ordering");
         let mut new = store.running().clone();
         new.dataplane.ports.push(PortConfig::new("swp1"));
@@ -1050,10 +1031,10 @@ mod tests {
             vec![
                 Applied::Dataplane(worse.dataplane.clone()),
                 Applied::System(worse.system.clone()),
-                Applied::System(new.system.clone()),
                 Applied::Dataplane(new.dataplane.clone()),
+                Applied::System(new.system.clone()),
             ],
-            "the unwind must run the sections in reverse"
+            "the unwind must converge the old config in forward order"
         );
 
         std::fs::remove_file(&path).unwrap();
@@ -1723,8 +1704,8 @@ mod tests {
     }
 
     /// Revert drives the box back to the saved config through the same
-    /// unwind order a failed commit uses — system before dataplane —
-    /// and restores running/published to it. Disk never moved.
+    /// forward converge a commit uses — dataplane before system — and
+    /// restores running/published to it. Disk never moved.
     #[test]
     fn revert_drives_saved_config_and_restores_running() {
         let (mut store, path, published) = both_managed_store("cc-revert");
@@ -1756,10 +1737,10 @@ mod tests {
         assert_eq!(
             fake.applied,
             vec![
-                Applied::System(old.system.clone()),
                 Applied::Dataplane(old.dataplane.clone()),
+                Applied::System(old.system.clone()),
             ],
-            "revert must unwind in reverse section order"
+            "revert must converge the saved config in forward order"
         );
         assert_eq!(store.running(), &old);
         assert_eq!(*published.load().clone(), old);
