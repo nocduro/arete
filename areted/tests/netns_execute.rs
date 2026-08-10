@@ -190,6 +190,29 @@ netns_test! {
 }
 
 netns_test! {
+    /// The boot path for a converged box: the reconcile touches
+    /// nothing. The ifindex comparison is the proof it wasn't
+    /// deleted and recreated.
+    fn bridge_reconcile_leaves_a_converged_bridge_alone(manager) {
+        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        let bridge_index = index_of(&mut manager, BRIDGE_NAME);
+
+        let desired = BridgeConfig { vlan_filtering: true };
+        let actual = bridge::read_kernel(&mut manager).unwrap();
+        bridge::reconcile(&mut manager, &desired, &actual).unwrap();
+
+        let bridges = bridge::read_kernel(&mut manager).unwrap();
+        assert_eq!(bridges.len(), 1);
+        assert!(bridges[0].vlan_filtering && bridges[0].admin_up);
+        assert_eq!(
+            index_of(&mut manager, BRIDGE_NAME),
+            bridge_index,
+            "left in place, not recreated"
+        );
+    }
+}
+
+netns_test! {
     fn bridge_reconcile_ups_a_hand_downed_bridge(manager) {
         manager.create_bridge(BRIDGE_NAME, true).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);

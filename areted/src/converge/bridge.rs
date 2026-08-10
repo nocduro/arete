@@ -1,6 +1,5 @@
 use crate::config::BRIDGE_NAME;
 use crate::config::dataplane::BridgeConfig;
-use itertools::Itertools;
 use netlink_arena::{
     Bump, SwitchManager,
     error::TransportError,
@@ -59,95 +58,39 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelBridge>, Bri
         .collect())
 }
 
-/// A single change to the kernel's bridge devices. Each variant is one
-/// netlink call.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BridgeOp {
-    /// Delete a bridge that isn't [`BRIDGE_NAME`].
-    Delete { name: String },
-    /// Update vlan_filtering on the bridge in place, keeping member
-    /// ports, MAC, and addresses intact.
-    SetVlanFiltering { enabled: bool },
-    /// Bring an admin-down bridge back up. Creation already ups it;
-    /// this is for a bridge somebody downed by hand.
-    SetUp,
-    /// Create the bridge (it doesn't exist yet); it comes up with the
-    /// create.
-    Create { config: BridgeConfig },
-}
-
-impl std::fmt::Display for BridgeOp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BridgeOp::Delete { name } => write!(f, "delete={name}"),
-            BridgeOp::SetVlanFiltering { enabled } => write!(f, "vlan_filtering={enabled}"),
-            BridgeOp::SetUp => write!(f, "up={BRIDGE_NAME}"),
-            BridgeOp::Create { .. } => write!(f, "create={BRIDGE_NAME}"),
-        }
-    }
-}
-
-/// Diff desired vs actual bridges into the minimal set of operations.
-/// [`BRIDGE_NAME`] is never deleted — attribute drift is fixed in place
+/// Drive the kernel's bridge devices to `desired`, imperatively — four
+/// cases don't earn an op vocabulary, and each helper logs what it does.
+/// [`BRIDGE_NAME`] is never deleted: attribute drift is fixed in place
 /// so a config apply doesn't flap the dataplane.
 ///
 /// Every other bridge is deleted, unconditionally. This box is a
 /// switch: it runs exactly one bridge, areted owns bridge lifecycle,
 /// and a leftover would silently keep forwarding. Dev machines are
 /// protected by `manage_dataplane` defaulting off, not by this layer.
-pub fn plan(desired: &BridgeConfig, actual: &[KernelBridge]) -> Vec<BridgeOp> {
-    let mut ops = Vec::new();
-    let mut found = false;
-    for bridge in actual {
-        if bridge.name == BRIDGE_NAME {
-            // bridges in the kernel have unique names, only one
-            // bridge should match
-            found = true;
-            if bridge.vlan_filtering != desired.vlan_filtering {
-                ops.push(BridgeOp::SetVlanFiltering {
-                    enabled: desired.vlan_filtering,
-                });
-            }
-            if !bridge.admin_up {
-                ops.push(BridgeOp::SetUp);
-            }
-        } else {
-            ops.push(BridgeOp::Delete {
-                name: bridge.name.clone(),
-            });
-        }
-    }
-    if !found {
-        ops.push(BridgeOp::Create {
-            config: desired.clone(),
-        });
-    }
-    ops
-}
-
-fn execute_op(manager: &mut SwitchManager, op: &BridgeOp) -> Result<(), BridgeError> {
-    match op {
-        BridgeOp::Delete { name } => delete(manager, name),
-        BridgeOp::SetVlanFiltering { enabled } => {
-            set_vlan_filtering(manager, BRIDGE_NAME, *enabled)
-        }
-        BridgeOp::SetUp => set_up(manager, BRIDGE_NAME),
-        BridgeOp::Create { config } => create(manager, config),
-    }
-}
-
 pub fn reconcile(
     manager: &mut SwitchManager,
     desired: &BridgeConfig,
     actual: &[KernelBridge],
 ) -> Result<(), BridgeError> {
-    let ops = plan(desired, actual);
-    if ops.is_empty() {
-        return Ok(());
+    let mut found = false;
+    for bridge in actual {
+        if bridge.name != BRIDGE_NAME {
+            delete(manager, &bridge.name)?;
+            continue;
+        }
+        // Kernel link names are unique: at most one match.
+        found = true;
+        if bridge.vlan_filtering != desired.vlan_filtering {
+            set_vlan_filtering(manager, BRIDGE_NAME, desired.vlan_filtering)?;
+        }
+        // Creation already ups it; this is for a bridge somebody
+        // downed by hand.
+        if !bridge.admin_up {
+            set_up(manager, BRIDGE_NAME)?;
+        }
     }
-    tracing::info!("bridge: {}", ops.iter().join(" → "));
-    for op in &ops {
-        execute_op(manager, op)?;
+    if !found {
+        create(manager, desired)?;
     }
     Ok(())
 }
@@ -167,7 +110,7 @@ impl<'a> TryFrom<&'a LinkInfo<'a>> for KernelBridge {
     }
 }
 
-pub fn create(manager: &mut SwitchManager, config: &BridgeConfig) -> Result<(), BridgeError> {
+fn create(manager: &mut SwitchManager, config: &BridgeConfig) -> Result<(), BridgeError> {
     info!("Creating bridge {BRIDGE_NAME}");
     manager
         .create_bridge(BRIDGE_NAME, config.vlan_filtering)
@@ -212,7 +155,7 @@ fn set_vlan_filtering(
         })
 }
 
-pub fn delete(manager: &mut SwitchManager, name: &str) -> Result<(), BridgeError> {
+fn delete(manager: &mut SwitchManager, name: &str) -> Result<(), BridgeError> {
     info!("Deleting bridge {}", name);
     let arena = Bump::new();
     let bridge = manager
@@ -225,80 +168,4 @@ pub fn delete(manager: &mut SwitchManager, name: &str) -> Result<(), BridgeError
     manager.delete_link(bridge.index).context(DeleteSnafu {
         name: name.to_string(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn observed(name: &str, vlan_filtering: bool) -> KernelBridge {
-        KernelBridge {
-            name: name.to_string(),
-            vlan_filtering,
-            admin_up: true,
-        }
-    }
-
-    fn desired() -> BridgeConfig {
-        BridgeConfig {
-            vlan_filtering: true,
-        }
-    }
-
-    #[test]
-    fn noop_when_bridge_matches() {
-        let ops = plan(&desired(), &[observed("bridge", true)]);
-        assert!(ops.is_empty());
-    }
-
-    #[test]
-    fn create_when_no_bridges() {
-        let ops = plan(&desired(), &[]);
-        assert_eq!(ops, vec![BridgeOp::Create { config: desired() }]);
-    }
-
-    #[test]
-    fn vlan_filtering_drift_is_fixed_in_place() {
-        let ops = plan(&desired(), &[observed("bridge", false)]);
-        assert_eq!(ops, vec![BridgeOp::SetVlanFiltering { enabled: true }]);
-    }
-
-    /// A hand-downed bridge is drift: everything hanging off it (port
-    /// forwarding, the in-band vlan links) is dead until it comes back
-    /// up, so the reconcile ups it rather than reading it as converged.
-    #[test]
-    fn admin_down_bridge_is_brought_up() {
-        let mut down = observed("bridge", true);
-        down.admin_up = false;
-        let ops = plan(&desired(), &[down]);
-        assert_eq!(ops, vec![BridgeOp::SetUp]);
-    }
-
-    #[test]
-    fn stray_bridge_is_deleted_matching_kept() {
-        let ops = plan(
-            &desired(),
-            &[observed("br-old", true), observed("bridge", true)],
-        );
-        assert_eq!(
-            ops,
-            vec![BridgeOp::Delete {
-                name: "br-old".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn stray_deleted_and_bridge_created() {
-        let ops = plan(&desired(), &[observed("br-old", true)]);
-        assert_eq!(
-            ops,
-            vec![
-                BridgeOp::Delete {
-                    name: "br-old".to_string(),
-                },
-                BridgeOp::Create { config: desired() },
-            ]
-        );
-    }
 }
