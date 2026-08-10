@@ -97,6 +97,16 @@ impl Config {
                 path.display()
             );
         }
+        // The cross-section rules get the same treatment for the same
+        // reason. [`ConfigStore::apply`] re-checks them before anything
+        // is driven; this line exists so the operator meets the problem
+        // in the boot log rather than only in a failed reapply.
+        if let Err(e) = config.validate_cross() {
+            tracing::error!(
+                "config {}: invalid section combination, it will not be applied until fixed: {e}",
+                path.display()
+            );
+        }
         Ok(Some(config))
     }
 
@@ -333,19 +343,6 @@ impl ConfigStore {
     /// `running` is the desired state until the window resolves — and
     /// neither confirms, extends, nor cancels it.
     pub fn reapply(&mut self, applier: &mut impl SwitchApply) -> Result<(), ApplyError> {
-        // The running system section is always valid — load and commit
-        // both insist on it — but the dataplane section can be inherited
-        // invalid from a hand-edited file, and must not reach the kernel;
-        // same for a hand-edited management/dataplane collision.
-        if self.running.bootstrap.manage_dataplane {
-            self.running
-                .dataplane
-                .validate()
-                .map_err(DataplaneError::from)?;
-        }
-        if self.running.bootstrap.manage_system {
-            self.running.validate_cross()?;
-        }
         // The reconciles keep going past per-item failures, so a failed
         // apply means partially applied — the box may no longer match
         // `running` until a later converge succeeds.
@@ -382,11 +379,44 @@ impl ConfigStore {
     /// system apply every boot, so skipping it means no management at
     /// all that boot. The first section's error still fails the apply;
     /// the second's converge just isn't held hostage by it.
+    ///
+    /// Validation lives here rather than at the call sites because this
+    /// is the only door to the box — boot, manual reconcile, commit, and
+    /// the confirm window's revert all come through it — so checking
+    /// here is what makes "an invalid config is never driven" structural
+    /// instead of a rule every caller has to remember. It is not
+    /// redundant with [`Self::validate_incoming`]: that one runs earlier
+    /// so a commit can *refuse* a bad config before touching anything,
+    /// while the unwind paths have nothing to refuse — their config is
+    /// already on disk — and rely on this. The running system section is
+    /// always valid (load and commit both insist), but the dataplane
+    /// section can be inherited invalid from a hand-edited file, and
+    /// load only logs the cross rules rather than enforcing them.
     fn apply(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
+        // The cross rules span both sections, so they gate the whole
+        // apply rather than one arm: a management interface that is also
+        // a bridged switch port poisons the dataplane converge too —
+        // enslaving it can cut management on a box someone set up by
+        // hand. Gated on manage_system because every rule is about the
+        // system section's management fields.
+        if config.bootstrap.manage_system {
+            config.validate_cross()?;
+        }
         let dataplane = config
             .bootstrap
             .manage_dataplane
-            .then(|| applier.apply_dataplane(&config.dataplane).err())
+            .then(|| {
+                // Self-consistency only, so it fails just this arm: an
+                // invalid dataplane is no reason to leave /etc
+                // unconverged, by the same no-hostage rule as a failed
+                // dataplane apply below.
+                config
+                    .dataplane
+                    .validate()
+                    .map_err(DataplaneError::from)
+                    .and_then(|()| applier.apply_dataplane(&config.dataplane))
+                    .err()
+            })
             .flatten();
         let system = config
             .bootstrap
@@ -1302,7 +1332,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// reapply validates before applying, so an invalid running config
+    /// The apply validates first, so an invalid running config
     /// (inheritable from a hand-edited file) is refused with zero
     /// applies rather than driven at the kernel.
     #[test]
@@ -1324,6 +1354,85 @@ mod tests {
             "got {err}"
         );
         assert!(fake.applied.is_empty());
+    }
+
+    /// The unwind is held to the same rule: rolling back to a running
+    /// config that was inherited invalid refuses instead of driving it.
+    /// Reachable by a hand-edited file that boot's reapply already
+    /// refused, an operator commit on top of it, and a forward apply
+    /// that fails.
+    #[test]
+    fn rollback_refuses_to_drive_an_invalid_running_config() {
+        let (mut store, path, _) = managed_store("rollback-invalid");
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+
+        let mut new = store.running().clone();
+        new.dataplane.ports = vec![PortConfig::new("swp1")];
+
+        let mut fake = FakeApply::scripted(vec![FakeApply::failure()]);
+        let err = store.commit(new.clone(), &mut fake).unwrap_err();
+
+        match err {
+            CommitError::RollbackFailed { rollback, .. } => assert!(
+                matches!(
+                    *rollback,
+                    ApplyError::Dataplane {
+                        source: DataplaneError::Invalid { .. }
+                    }
+                ),
+                "got {rollback}"
+            ),
+            other => panic!("got {other}"),
+        }
+        assert_eq!(
+            fake.applied,
+            vec![Applied::Dataplane(new.dataplane)],
+            "only the forward apply may reach the box"
+        );
+        assert!(store.needs_reapply());
+        assert!(!path.exists());
+    }
+
+    /// Revert's twin, and the one reachable without any apply failure:
+    /// the window's revert target is the config on disk, which can be
+    /// that same inherited-invalid section. Refused rather than driven —
+    /// and running still returns to it, since desired state must not
+    /// keep pointing at the abandoned candidate.
+    #[test]
+    fn revert_refuses_to_drive_an_invalid_saved_config() {
+        let (mut store, path, _) = managed_store("revert-invalid");
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        store.running.dataplane.ports.push(PortConfig::new("swp1"));
+        let saved = store.running().clone();
+
+        let mut new = saved.clone();
+        new.dataplane.ports = vec![PortConfig::new("swp1")];
+        let id = store
+            .commit_confirmed(new, WINDOW, None, &mut FakeApply::scripted(vec![Ok(())]))
+            .unwrap()
+            .id()
+            .clone();
+
+        let mut fake = FakeApply::scripted(vec![]);
+        let err = store.revert(&id, &mut fake).unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                RevertError::Apply {
+                    source: ApplyError::Dataplane {
+                        source: DataplaneError::Invalid { .. }
+                    }
+                }
+            ),
+            "got {err}"
+        );
+        assert!(fake.applied.is_empty(), "nothing may reach the box");
+        assert_eq!(store.running(), &saved);
+        assert!(store.pending().is_none());
+        assert!(store.needs_reapply());
+        assert!(!path.exists());
     }
 
     /// A system-only change on a box managing nothing touches neither
