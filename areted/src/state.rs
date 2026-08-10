@@ -17,12 +17,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use salvo::prelude::*;
 
-use crate::api::system::SystemApplyError;
 use crate::auth::HmacKey;
 use crate::config::dataplane::{DataplaneConfig, DataplaneError};
 use crate::config::device_map::SwitchModel;
 use crate::config::system::SystemConfig;
 use crate::config::{CommitId, Config, ConfigStore, SwitchApply};
+use crate::converge::system::SystemApplyError;
 
 /// Read half of the config snapshot. Freely cloneable; can only load.
 #[derive(Clone)]
@@ -100,14 +100,14 @@ pub type SessionKey = Arc<HmacKey>;
 /// commit takes both.
 pub struct KernelApply {
     pub manager: netlink_arena::SwitchManager,
-    files: crate::api::system::SystemFiles,
+    files: crate::converge::system::SystemFiles,
 }
 
 impl KernelApply {
     pub fn new(manager: netlink_arena::SwitchManager) -> Self {
         Self {
             manager,
-            files: crate::api::system::SystemFiles::live(),
+            files: crate::converge::system::SystemFiles::live(),
         }
     }
 }

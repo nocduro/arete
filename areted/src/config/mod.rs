@@ -30,10 +30,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
-use crate::api::system::SystemApplyError;
 use crate::config::bootstrap::{BootConfig, BootError};
 use crate::config::dataplane::{DataplaneConfig, DataplaneError, InvalidDataplane};
 use crate::config::system::{SystemConfig, SystemError};
+use crate::converge::system::SystemApplyError;
 use crate::persist::atomic_write_private;
 use crate::state::{ConfigPublisher, PendingPublisher, PendingView};
 

@@ -5,9 +5,9 @@
 //! and apply code the daemon runs, instead of reimplementing file
 //! handling with different guarantees.
 
-pub mod api;
 pub mod auth;
 pub mod config;
+pub mod converge;
 pub mod hwmon;
 pub mod mdns;
 pub mod page;

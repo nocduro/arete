@@ -15,7 +15,7 @@
 use std::fmt::Display;
 
 use super::BRIDGE_NAME;
-use crate::api::{bridge, ports};
+use crate::converge::{bridge, ports};
 use crate::vlan::VlanList;
 use itertools::Itertools;
 

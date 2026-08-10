@@ -13,13 +13,13 @@
 
 use std::process::Command;
 
-use areted::api::system::SystemFiles;
-use areted::api::{bridge, ports};
 use areted::config::BRIDGE_NAME;
 use areted::config::dataplane::{
     BridgeConfig, Controller, ControllerId, DataplaneConfig, KernelPortState, PortConfig,
 };
 use areted::config::system::{Addressing, Inband, Management, SystemConfig};
+use areted::converge::system::SystemFiles;
+use areted::converge::{bridge, ports};
 use netlink_arena::protocol::rtnetlink::link::{IFF_UP, SetLink};
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{Bump, SwitchManager};

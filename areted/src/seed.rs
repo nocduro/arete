@@ -37,12 +37,12 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 
-use crate::api::system::SystemFiles;
 use crate::config::BRIDGE_NAME;
 use crate::config::Config;
 use crate::config::system::{
     Addressing, Inband, Ipv4Mode, Ipv6Mode, OobIface, valid_domain, valid_hostname,
 };
+use crate::converge::system::SystemFiles;
 use crate::persist::atomic_write_private;
 
 /// The web account PASSWORD= provisions, matching the shipped default
