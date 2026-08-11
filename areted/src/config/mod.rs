@@ -16,6 +16,35 @@
 //! each planning against observed state, so applying a converged
 //! section costs a read and an empty plan. Skipping work is the plan
 //! layer's job; the store's job is the transaction.
+//!
+//! # Rules
+//!
+//! Four rules the store is built around, stated once here. Comments
+//! elsewhere refer to them by name.
+//!
+//! - **Accepted-but-not-applied is forbidden.** Anything a commit
+//!   accepts is applied to the box in that commit. Changes that can't
+//!   be (bootstrap fields, sections the daemon doesn't manage) are
+//!   refused up front.
+//! - **No hostages.** Independent things fail independently: a failed
+//!   dataplane apply doesn't skip the system apply, one bad port
+//!   doesn't stop the others, an invalid dataplane section inherited
+//!   from a hand-edited file doesn't block system edits. The first
+//!   failure still fails the commit — the rest of the converge just
+//!   isn't skipped because of it. The stakes: on a tagged in-band box
+//!   the system apply recreates the management link each boot, so
+//!   skipping it over an unrelated failure means no management at all
+//!   that boot.
+//! - **Rollback is a forward converge.** Undoing a failed or cancelled
+//!   change is just applying the old config — same code path, same
+//!   section order. Any successful converge means the box matches
+//!   `running`, so it clears `needs_reapply` no matter which path ran
+//!   it.
+//! - **Disk holds the revert target.** A commit saves only after it
+//!   fully applied, and a confirm-window commit doesn't save until
+//!   confirmed. The file on disk is therefore always the config to
+//!   fall back to, and a crash or reboot reverts through the ordinary
+//!   boot path with no recovery code.
 
 pub mod bootstrap;
 pub mod dataplane;
@@ -262,12 +291,11 @@ pub struct ConfigStore {
     /// from `running`. Owning the sole [`ConfigPublisher`] makes this
     /// struct the only possible writer.
     published: ConfigPublisher,
-    /// An applied-but-unconfirmed commit: `running` is live on the box
-    /// but deliberately NOT on disk — disk still holds this commit's
-    /// `saved` config, so a crash or reboot reverts via the ordinary
-    /// boot reapply with no recovery logic. Unlike the two flags above
-    /// this IS control flow: commits are refused while it is set, and
-    /// confirm/revert consume it. Memory-only by design.
+    /// An applied-but-unconfirmed commit: `running` is live but not
+    /// saved — disk keeps the old config as the revert target (module
+    /// doc). Unlike the two flags above this IS control flow: commits
+    /// are refused while it is set, and confirm/revert consume it.
+    /// Memory-only by design.
     pending: Option<PendingCommit>,
     /// Generator for window ids the store hands out itself; callers
     /// with their own id scheme (gNMI) bypass it.
@@ -359,39 +387,25 @@ impl ConfigStore {
     /// the bridge, so the bridge and its VLAN membership must exist
     /// first.
     ///
-    /// This is also the unwind: rolling back to the old config is just
-    /// converging to it, in the same section order. The dataplane
-    /// converge never deletes anything the system section references
-    /// (the bridge is never deleted, only reconciled), so no reverse
-    /// order is needed — pinned against a live kernel by the
-    /// forward-order revert tests in `tests/netns_execute.rs`.
+    /// Rollback and revert also come through here, in the same forward
+    /// order ("rollback is a forward converge", module doc). Forward
+    /// order is safe because the dataplane converge never deletes
+    /// anything the system section uses — pinned by the revert tests
+    /// in `tests/netns_execute.rs`. The manage gates can't change
+    /// while the daemon runs, so an apply and its rollback always run
+    /// under the same gates.
     ///
-    /// The manage gates come from the bootstrap section, which is
-    /// immutable while the daemon runs — so within any commit, the
-    /// forward apply and the rollback are guaranteed to run under the
-    /// same gates. There is no "which config's flags govern the unwind"
-    /// question; the states that posed it are unrepresentable.
-    /// A failed section does not skip the other one: the port
-    /// reconcile already continues past per-port failures for the same
-    /// reason (ports fail independently), and one port refusing a
-    /// speed must not leave the management path unconverged — on a
-    /// tagged in-band box the `bridge.<vid>` link is recreated by the
-    /// system apply every boot, so skipping it means no management at
-    /// all that boot. The first section's error still fails the apply;
-    /// the second's converge just isn't held hostage by it.
+    /// A failed section doesn't skip the other one ("no hostages",
+    /// module doc); the first section's error still fails the apply.
     ///
-    /// Validation lives here rather than at the call sites because this
-    /// is the only door to the box — boot, manual reconcile, commit, and
-    /// the confirm window's revert all come through it — so checking
-    /// here is what makes "an invalid config is never driven" structural
-    /// instead of a rule every caller has to remember. It is not
-    /// redundant with [`Self::validate_incoming`]: that one runs earlier
-    /// so a commit can *refuse* a bad config before touching anything,
-    /// while the unwind paths have nothing to refuse — their config is
-    /// already on disk — and rely on this. The running system section is
-    /// always valid (load and commit both insist), but the dataplane
-    /// section can be inherited invalid from a hand-edited file, and
-    /// load only logs the cross rules rather than enforcing them.
+    /// Validation happens here because every path that drives the box
+    /// comes through this function: boot, commit, manual reconcile,
+    /// revert. It is not redundant with [`Self::validate_incoming`] —
+    /// that one lets a commit refuse a bad config up front, while
+    /// rollback and revert have nothing to refuse (their config is
+    /// already on disk) and rely on this check. What can actually be
+    /// invalid here: a dataplane section from a hand-edited file, and
+    /// the cross rules, which load() only logs.
     fn apply(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
         // The cross rules span both sections, so they gate the whole
         // apply rather than one arm: a management interface that is also
@@ -436,14 +450,6 @@ impl ConfigStore {
     }
 
     /// Apply `new` as one transaction and make it the running config.
-    ///
-    /// Every commit converges everything the new config manages; there
-    /// is no change-detection here, because the applies plan against
-    /// observed state and are no-ops when converged. The one diff that
-    /// remains is a *guard*, not flow control: an edit to a section the
-    /// daemon doesn't manage would be accepted but never applied — the
-    /// failure mode a desired-state system must not have — so it is
-    /// refused outright.
     ///
     /// On success the config is persisted and republished. The box is
     /// already at the new state by then, so a failed write still leaves
@@ -543,9 +549,7 @@ impl ConfigStore {
         }
         let saved = self.set_pending(None).expect("checked above").saved;
         // Not routed through commit(): that would re-validate, re-save
-        // an unchanged file, and trip the pending guard. A revert is
-        // just a converge of the saved config — the same thing a crash
-        // in the window gets from the boot reapply.
+        // an unchanged file, and trip the pending guard.
         let result = Self::apply(applier, &saved);
         // `running` returns to the confirmed config unconditionally —
         // desired state must not keep pointing at the abandoned
@@ -553,8 +557,7 @@ impl ConfigStore {
         self.set_running(saved);
         match result {
             Ok(()) => {
-                // A successful revert IS a full converge of `running`,
-                // same as commit's rollback path.
+                // Any successful converge clears the flag (module doc).
                 self.needs_reapply = false;
                 tracing::warn!("reverted unconfirmed config {id}");
                 Ok(())
@@ -576,12 +579,9 @@ impl ConfigStore {
     /// The guards and validation every commit runs before anything
     /// touches the box.
     fn validate_incoming(&self, new: &Config) -> Result<(), CommitError> {
-        // Bootstrap is read-only at runtime: its fields were consumed at
-        // startup (listeners, TLS, the manage gates), so accepting an
-        // edit here would take effect only on some future restart —
-        // accepted-but-not-applied, the failure mode this store exists
-        // to rule out. Refusing also means it never needs re-validation:
-        // the running bootstrap was validated fatally at load.
+        // Refuse bootstrap changes: bootstrap can't be modified while
+        // the daemon is running. No need to validate it either — it's
+        // unchanged since load() validated it.
         ensure!(
             new.bootstrap == self.running.bootstrap,
             BootstrapChangedSnafu
@@ -624,8 +624,7 @@ impl ConfigStore {
                     rollback: Box::new(rollback),
                 });
             }
-            // A successful rollback IS a full converge of `running` —
-            // exactly what any pending reapply was waiting for.
+            // Any successful converge clears the flag (module doc).
             self.needs_reapply = false;
             return Err(CommitError::RolledBack { primary });
         }
