@@ -26,10 +26,10 @@ pub fn inband_link_name(vid: u16) -> String {
 }
 
 /// The vid of an in-band link name areted could have created, or None
-/// for any other name. This is the ownership record: a link is
-/// areted's to replace and delete exactly when its name parses here —
-/// a valid vid in canonical form (the round trip pins that; it also
-/// rejects `bridge.0100` and `bridge.+100`, which `u16` would accept).
+/// for any other name. A link is areted's to replace and delete
+/// exactly when its name parses here: a valid vid in canonical form —
+/// the round trip through [`inband_link_name`] rejects `bridge.0100`
+/// and `bridge.+100`, which the `u16` parse alone would accept.
 /// `bridge.9999` or `bridge.1` can only be hand-made — no config
 /// produces them — so they are foreign and never touched.
 pub fn parse_inband_link_name(name: &str) -> Option<u16> {
@@ -45,7 +45,10 @@ pub fn parse_inband_link_name(name: &str) -> Option<u16> {
 /// /etc/dhcpcd.conf and reloads; dhcpcd owns the addresses). At most
 /// two interfaces exist by construction: the physical out-of-band port
 /// and the in-band path over the dataplane bridge. Both `None` means
-/// hands-off — areted neither writes dhcpcd.conf nor touches links.
+/// hands-off — areted neither writes dhcpcd.conf nor touches links, and
+/// whatever the seed or the shipped baseline put there governs, so
+/// upgrading a box never has areted seize a file the operator didn't
+/// ask it to own.
 /// `deny_unknown_fields` because a typo'd slot key would otherwise
 /// parse silently to an *empty* Management — and empty means hands-off,
 /// which on an in-band box would read as "tear the management link
@@ -190,10 +193,8 @@ pub struct SystemConfig {
     #[serde(default)]
     pub root_password_hash: Option<String>,
     /// Management addressing, applied by rendering /etc/dhcpcd.conf
-    /// and reloading dhcpcd. Both slots `None` means hands-off: areted
-    /// neither writes nor reloads, and whatever the seed or the shipped
-    /// baseline put there governs — so upgrading a box never has
-    /// areted seize a file the operator didn't ask it to own.
+    /// and reloading dhcpcd. See [`Management`] for the both-slots-
+    /// `None` hands-off rule.
     #[serde(default)]
     pub management: Management,
     #[serde(default)]
@@ -262,10 +263,8 @@ impl SystemConfig {
         }
         if let Some(inband) = &self.management.inband {
             if let Inband::Vlan { vid, .. } = inband {
-                // Not 1: the kernel's default_pvid gives every bridge a
-                // vid-1 self entry with pvid/untagged semantics that
-                // must never be areted's to own — untagged management
-                // is `Native`, which creates nothing.
+                // vid 1 is never areted's to manage (the `vid` field
+                // doc); untagged management is `Native`.
                 ensure!(
                     (2..=crate::vlan::VLAN_MAX).contains(vid),
                     VlanVidSnafu { vid: *vid }
@@ -296,6 +295,7 @@ impl SystemConfig {
     }
 }
 
+/// Check a slot's static addresses: prefix lengths must be at least 1.
 /// ipnet accepts /0, but as an interface address it can only be a typo.
 fn validate_addressing(name: &str, addressing: &Addressing) -> Result<(), SystemError> {
     if let Ipv4Mode::Static { address, .. } = &addressing.ipv4 {
@@ -488,8 +488,6 @@ mod tests {
                 "oob iface in the in-band vlan namespace",
                 Box::new(|c: &mut SystemConfig| c.management.oob = oob("bridge.100")),
             ),
-            // ipnet parses /0, but as an interface address it can only
-            // be a typo.
             (
                 "oob static v4 with /0",
                 Box::new(|c: &mut SystemConfig| {
@@ -519,8 +517,8 @@ mod tests {
                 "inband vid 0",
                 Box::new(|c: &mut SystemConfig| c.management.inband = inband(0)),
             ),
-            // vid 1 is the kernel's default VLAN; its bridge self entry
-            // is not areted's to own (see the vid validation comment).
+            // vid 1 is not areted's to own (the `Inband::Vlan` vid
+            // field doc).
             (
                 "inband vid 1",
                 Box::new(|c: &mut SystemConfig| c.management.inband = inband(1)),
@@ -606,9 +604,8 @@ mod tests {
         assert!(Management::default().is_empty());
     }
 
-    /// The typo that used to be a silent teardown: an unknown slot key
-    /// must be a parse error, not an empty (= hands-off) management
-    /// that reads as "delete the live in-band link".
+    /// Pins the strict slot keys on [`Management`]: an unknown slot
+    /// key is a parse error, not an empty (= hands-off) management.
     #[test]
     fn management_rejects_unknown_slot_keys() {
         for bad in [
