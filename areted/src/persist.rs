@@ -84,10 +84,8 @@ mod tests {
         std::env::temp_dir().join(format!("areted-persist-{tag}-{}.dat", std::process::id()))
     }
 
-    /// The daemon's config path is a bare filename relative to its
-    /// working directory, and `Path::parent` reports that as `Some("")`
-    /// rather than `None`. Treating the empty parent as "no directory"
-    /// skips the post-rename fsync on exactly the path production uses.
+    /// Pins the empty-parent rule on `parent_dir`: a bare filename's
+    /// parent is the cwd, not "no directory".
     #[test]
     fn parent_dir_of_a_bare_filename_is_the_cwd() {
         assert_eq!(parent_dir(Path::new("config.json")), Path::new("."));
@@ -135,9 +133,8 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// The temp file is `<path>.tmp`, appended rather than substituted for
-    /// the extension: `with_extension` would stage /etc/dhcpcd.conf through
-    /// /etc/dhcpcd.tmp, which is a different file's name.
+    /// Pins `tmp_path`'s append (see the caption in `atomic_write`):
+    /// `.tmp` is added, never substituted for the extension.
     #[test]
     fn temp_path_appends_rather_than_replaces() {
         assert_eq!(
@@ -175,8 +172,7 @@ mod tests {
     }
 
     /// A failure after the temp file was written (here: the rename,
-    /// because the target is a directory) must clean the temp file up
-    /// rather than leave it for someone to find during an incident.
+    /// because the target is a directory) must clean the temp file up.
     #[test]
     fn failed_rename_cleans_up_the_temp_file() {
         let dir = std::env::temp_dir().join(format!("areted-persist-isdir-{}", std::process::id()));
