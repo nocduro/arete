@@ -12,6 +12,16 @@
 //! Apply is forward-only. Failure recovery happens one layer up by
 //! re-applying the last-known-good config; see
 //! [`ConfigStore::commit`](crate::config::ConfigStore::commit).
+//!
+//! The enslave baseline: a port joining the bridge loses its old
+//! membership and gains exactly one kernel-installed entry — vid 1,
+//! PVID|UNTAGGED, the bridge's default_pvid. Post-enslave diffs must
+//! start from that entry, or it silently survives and passes traffic
+//! the config never allowed. default_pvid is 1 by assumption: areted
+//! never configures it (the bridge reconcile manages vlan_filtering
+//! only); if a default_pvid knob ever appears, the baseline must
+//! become the observed value. The netns test
+//! `enslaving_reconcile_converges_in_one_pass` pins the kernel half.
 
 use std::collections::HashMap;
 
@@ -139,7 +149,7 @@ impl std::fmt::Display for PortOp {
     }
 }
 
-// Plan: applies operations according to their phase. `ops` is a sorted list based on Phase
+/// A port's ops, sorted by phase.
 #[derive(Debug)]
 pub struct PortPlan {
     pub port_name: String,
@@ -182,7 +192,6 @@ pub fn plan_port(
     let controller_changed = controller != actual.controller;
     let desired_is_bridge = matches!(controller, Some(ControllerId::Bridge(_)));
 
-    // Controller
     if controller_changed {
         ops.push(PortOp::SetController {
             index,
@@ -190,7 +199,6 @@ pub fn plan_port(
         });
     }
 
-    // MTU
     if desired.mtu != actual.mtu {
         ops.push(PortOp::SetMtu {
             index,
@@ -198,7 +206,7 @@ pub fn plan_port(
         });
     }
 
-    // Speed — only for interfaces with ethtool link modes
+    // Only interfaces with ethtool link modes have a speed to plan.
     if let Some(actual_autoneg) = actual.autoneg {
         match desired.speed {
             PortSpeed::Auto => {
@@ -231,7 +239,6 @@ pub fn plan_port(
         }
     }
 
-    // Admin state
     if desired.admin_up != actual.admin_up {
         ops.push(PortOp::SetAdminUp {
             index,
@@ -239,7 +246,7 @@ pub fn plan_port(
         });
     }
 
-    // VLANs (only meaningful for bridge ports)
+    // VLAN membership is only meaningful for bridge ports.
     if desired_is_bridge {
         let (del_vids, add_entries) = diff_vlans(desired, actual, controller_changed);
         if !del_vids.is_empty() {
@@ -434,6 +441,8 @@ fn plan_all(
                 }
             }
             EitherOrBoth::Right(actual) => {
+                // "swp" is the platform's front-panel port prefix; other
+                // unconfigured links (mgmt, the bridge itself) aren't adopted.
                 if !actual.name.starts_with("swp") {
                     continue;
                 }
@@ -526,21 +535,8 @@ fn diff_vlans(
         allowed_vlans.insert(native);
     }
 
-    // Moving onto a bridge: the old master's membership dies with the
-    // move, and joining leaves the port with exactly one entry — the
-    // bridge's default_pvid, vid 1, PVID|UNTAGGED — installed by the
-    // kernel during the master change. Diff against that post-enslave
-    // state: not the pre-move membership (those DELs would be invalid)
-    // and not empty (the vid-1 entry would silently survive until the
-    // next converge, passing traffic the config never allowed).
-    //
-    // ASSUMPTION: default_pvid == 1, hardcoded. This holds because
-    // areted never configures default_pvid — the bridge reconcile
-    // manages vlan_filtering only. If bridge config ever grows a
-    // default_pvid knob, this baseline must become the observed value
-    // or enslaved ports will converge against the wrong starting set.
-    // The netns test `enslaving_reconcile_converges_in_one_pass` pins
-    // the kernel half of the claim.
+    // Enslave in flight: diff against the enslave baseline (module doc),
+    // not the pre-move membership its DELs would no longer match.
     let (actual_vlans, actual_native): (&[u16], Option<u16>) = if controller_changed {
         (&[1], Some(1))
     } else {
@@ -1045,10 +1041,8 @@ mod tests {
         assert!(plan.is_empty());
     }
 
-    /// mlxsw can't report a forced speed while the link is down (autoneg
-    /// off, speed unknown), so an unverifiable forced speed is always
-    /// programmed — harmless on a link-down port, and it catches both a
-    /// changed config and out-of-band drift.
+    /// Pins `plan_port`'s forced-speed rule: an unverifiable forced
+    /// speed is always programmed.
     #[test]
     fn dark_port_forced_speed_is_programmed() {
         let mut actual = kernel_port("swp1");
@@ -1241,10 +1235,7 @@ mod tests {
         assert_eq!(native, None);
     }
 
-    /// A configured port the kernel doesn't have is transient state, not
-    /// a config error: it's skipped with a warning and the rest of the
-    /// dataplane still converges. One stale entry (a config copied from
-    /// a bigger model, a breakout mid-change) must not brick every apply.
+    /// Pins the transient-port skip documented on `plan_all`.
     #[test]
     fn plan_all_skips_a_configured_port_missing_from_the_kernel() {
         let desired = vec![port_config("swp9")];
