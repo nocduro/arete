@@ -22,6 +22,11 @@
 //! happens so the seed retries next boot). Everything after the merge
 //! degrades to a warning — areted's own boot reapply converges `/etc`
 //! from the merged config anyway, so the daemon is the retry.
+//!
+//! The MGMT_IFACE veto: a refused MGMT_IFACE refuses the *whole*
+//! management block. The other MGMT_* keys were written for the
+//! refused interface; planting them on a fallback port is its own way
+//! to strand the box.
 
 use std::path::PathBuf;
 
@@ -117,9 +122,7 @@ pub struct Seed {
     pub mgmt_iface: Option<String>,
     /// MGMT_IFACE was given but refused (a `bridge.<vid>` value, or not
     /// an interface name). The seed then leaves management entirely
-    /// alone: falling back to some other interface would plant this
-    /// seed's addressing — meant for the refused interface — on a port
-    /// it was never written for.
+    /// alone — the MGMT_IFACE veto, module doc.
     pub mgmt_iface_rejected: bool,
     pub mgmt_ip: Option<SeedV4>,
     pub mgmt_gateway: Option<Ipv4Addr>,
@@ -361,9 +364,8 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
                 // now: a mistyped vid on an in-band-only box would
                 // leave it unreachable, and the seed is the one place
                 // with nobody watching. Configure it from the running
-                // daemon instead. Refusal means refusing the *whole*
-                // management block — the other MGMT_* keys were
-                // written for this interface, not for a fallback.
+                // daemon instead. Refusal triggers the MGMT_IFACE
+                // veto (module doc).
                 let bridge_dot = value
                     .strip_prefix(BRIDGE_NAME)
                     .is_some_and(|rest| rest.starts_with('.'));
@@ -448,11 +450,11 @@ fn mac_hostname(paths: &SeedPaths) -> Option<String> {
         .then(|| format!("arete-{}", hex[6..].to_ascii_lowercase()))
 }
 
-// The gen_users pattern, one level deeper: only what the seed touches
-// is modelled, everything else rides through the flattened maps so
-// this tool can't drop config it doesn't know about. Scalar fields
-// are edited through the map (not typed Options) so an absent key
-// stays absent instead of becoming an explicit null.
+// Like gen_users's `Config`: only what the seed touches is modelled,
+// everything else rides through the flattened maps so this tool can't
+// drop config it doesn't know about. Scalar fields are edited through
+// the map (not typed Options) so an absent key stays absent instead
+// of becoming an explicit null.
 #[derive(Serialize, Deserialize, Default)]
 struct RawConfig {
     #[serde(default)]
@@ -663,17 +665,13 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
     log.push("config.json updated".into());
 
     // --- Warning zone -------------------------------------------------
-    // /etc convergence, dhcpcd.conf and SSH keys degrade to warnings:
-    // areted's boot reapply converges /etc from the config we just
-    // wrote, so the daemon is the retry for this half.
+    // /etc convergence, dhcpcd.conf and SSH keys degrade to warnings
+    // (failure philosophy, module doc).
 
     if typed.bootstrap.manage_system {
-        // No netlink here, deliberately: the seed only converges files.
-        // With the kernel unobserved the apply plans nothing
-        // vlan-shaped — a recovery seed on an in-band box must not
-        // fail on a bridge that doesn't exist yet (areted creates it),
-        // and a seed run must never touch the in-band link areted
-        // manages. areted's boot reapply owns the vlans.
+        // No netlink here, deliberately: the seed only converges files
+        // (an unobserved kernel plans nothing vlan-shaped; the inband
+        // module doc). areted's boot reapply owns the vlans.
         match typed.system.apply(&paths.system_files(), None) {
             Ok(()) => log.push("applied hostname/hosts/shadow".into()),
             Err(e) => log.push(format!(
@@ -858,10 +856,8 @@ mod tests {
         assert!(seed.dns.is_empty());
         assert_eq!(warnings.len(), 4, "{warnings:?}");
 
-        // The veto in action: the static address above was written for
-        // the refused interface, so no entry is produced at all —
-        // defaulting to eth0 would plant a wrong-subnet static on the
-        // factory OOB port.
+        // The MGMT_IFACE veto (module doc) in action: no entry is
+        // produced at all.
         assert_eq!(seed.management_entry(None, None, &mut Vec::new()), None);
     }
 
@@ -1023,12 +1019,9 @@ mod tests {
         };
         assert_eq!(addressing.ipv6, Ipv6Mode::Slaac);
 
-        // Tagged in-band can't be seeded, valid vid or not: a mistyped
-        // vid on an unattended box would strand it. Every bridge.*
-        // value — whatever its case — is refused, and the refusal
-        // vetoes the other MGMT_* keys too: they were written for the
-        // vlan, and planting them on a fallback port is its own way to
-        // strand the box.
+        // Tagged in-band can't be seeded, valid vid or not: every
+        // bridge.* value — whatever its case — is refused, and the
+        // refusal triggers the MGMT_IFACE veto (module doc).
         for tagged in [
             "bridge.100",
             "bridge.99999",
@@ -1397,9 +1390,9 @@ mod tests {
         cleanup(&paths);
     }
 
-    /// A refused MGMT_IFACE (tagged in-band) leaves management exactly
-    /// as it was — including when other MGMT_* keys came along: their
-    /// addressing was written for the vlan, not for eth0.
+    /// The MGMT_IFACE veto (module doc): a refused MGMT_IFACE leaves
+    /// management exactly as it was, even when other MGMT_* keys came
+    /// along.
     #[test]
     fn rejected_mgmt_iface_leaves_management_untouched() {
         let paths = scratch("rejected-iface");
