@@ -99,13 +99,10 @@ const CAGE_STROKE: &str = "#454c56";
 const TEXT_DIM: &str = "#88919c";
 const TEXT_DARK: &str = "#101418";
 
-/// Speed buckets and their fills, ordered for the legend. Fills are all
-/// light enough to carry dark label text (>=6:1) and deliberately muted
-/// (~40% less chroma than full saturation) so a wall of linked ports
-/// doesn't shout; the lost chroma distance is repaid as lightness spread
-/// (yellow lighter, orange/blue darker), which keeps every adjacent pair
-/// at least as separable as the old saturated set under normal vision
-/// and protan/deutan simulation (OKLab dE, Machado 1.0).
+/// Speed buckets and their fills, ordered for the legend. Fills are
+/// light enough to carry dark label text (>=6:1) and deliberately
+/// muted so a wall of linked ports doesn't shout; the lightness spread
+/// keeps adjacent pairs separable under color-vision deficiency.
 const SPEED_COLORS: &[(u32, &str, &str)] = &[
     (1_000, "1G", "#9aa3b2"),
     (10_000, "10G", "#5d9bd8"),
@@ -376,11 +373,9 @@ fn fmt_w(mw: u32) -> String {
 
 /// Fan rotor: housing circle, three blades, hub. `scale` sizes it (1.0 for
 /// chassis fan modules, smaller for the PSU fan). Spin is the `fan-spin`
-/// CSS animation (see page.rs): constant-rate so the markup never changes
-/// between polls — the morph swap then leaves the node untouched and the
-/// spin stays continuous — and CSS (unlike SMIL) honours
-/// prefers-reduced-motion via the stylesheet. Real speed belongs in the
-/// adjacent label; a stopped fan draws with the blades frozen.
+/// CSS animation (see page.rs), constant-rate so the markup never changes
+/// between polls. Real speed belongs in the adjacent label; a stopped fan
+/// draws with the blades frozen.
 fn spinner(cx: i32, cy: i32, scale: f32, spinning: bool) -> Markup {
     let s = |v: f32| (v * scale * 100.0).round() / 100.0;
     html! {
@@ -698,10 +693,9 @@ fn render_panel(sw: &mut crate::state::Switch) -> Result<Markup, String> {
         (ifaces, sensors.join())
     });
     let ifaces = ifaces.map_err(|e| format!("netlink read: {e}"))?;
-    // join() only errs if the sensor thread panicked, and release builds
-    // ship panic=abort so the process is already dead before we get here;
-    // re-raise rather than pretend it's contained. TODO: rethink whether
-    // panic=abort is worth it vs letting handlers survive a panic.
+    // join() only errs if the sensor thread panicked; re-raise rather
+    // than pretend it's contained. TODO: rethink whether panic=abort
+    // is worth it vs letting handlers survive a panic.
     let platform = platform.unwrap_or_else(|e| std::panic::resume_unwind(e));
 
     Ok(html! {
@@ -722,7 +716,7 @@ pub fn content(sw: &mut crate::state::Switch) -> Markup {
     };
     html! {
         // morph (idiomorph) instead of a plain swap: unchanged elements are
-        // left in the DOM, so the SMIL fan animation isn't restarted by the
+        // left in the DOM, so the CSS fan animation isn't restarted by the
         // poll and the spin stays continuous.
         div id="panel" hx-ext="morph" hx-get="/system/panel" hx-trigger="every 2s"
             hx-swap="morph:innerHTML" {
