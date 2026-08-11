@@ -8,8 +8,7 @@
 //!
 //! Every path is taken from a [`SystemFiles`] root rather than hardcoded,
 //! so the tests exercise the same code production does against a scratch
-//! directory — the seam `arete-apply-config`'s `ARETE_ROOT` was supposed
-//! to provide and never had tests for.
+//! directory.
 //!
 //! This module owns the op vocabulary, the plan, and the execute loop.
 //! The /etc renders live in [`render`]; the in-band management link
@@ -119,18 +118,14 @@ pub struct SystemState {
     /// Verbatim `/etc/dhcpcd.conf`. Empty if absent.
     pub dhcpcd_conf: String,
     /// The netlink half, observed by [`read_current`] when it has a
-    /// manager. `None` means the kernel was not observed at all (no
-    /// netlink connection) and [`plan`] must not touch vlans — deleting
-    /// or creating against an unobserved kernel would be acting on a
-    /// guess.
+    /// manager. `None` means the kernel was not observed at all, and
+    /// [`plan`] must not touch vlans (see the [`inband`] module doc).
     pub links: Option<LinkState>,
 }
 
 /// A single change to the OS. Each variant is one observable fact, not
 /// necessarily one syscall: `SetHostname` writes the file *and* the
-/// running kernel because those are two copies of the same fact and a
-/// plan that could apply one without the other would be a plan that can
-/// leave the box inconsistent.
+/// running kernel — two copies of one fact, applied together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemOp {
     SetHostname(String),
@@ -179,23 +174,18 @@ enum Phase {
     Hostname = 0,
     /// Independent of everything else; ordered only to be deterministic.
     RootPassword = 1,
-    /// The file lands before the vlan ops, not after: writing a conf
-    /// that names a link that doesn't exist yet is harmless (the seed
-    /// does exactly that), but a failed vlan op must not block the
-    /// conf from converging — an unrelated OOB addressing change would
-    /// be held hostage by, say, a foreign link squatting on the
-    /// in-band name. Only the *reload* has to wait for the links.
+    /// The file lands before the vlan ops: a conf naming a link that
+    /// doesn't exist yet is harmless, and a failed vlan op must not
+    /// block the conf ("no hostages", config/mod.rs). Only the
+    /// *reload* has to wait for the links.
     DhcpcdConf = 2,
     /// New vlan links exist before the dhcpcd reload goes looking for
     /// them.
     VlanCreate = 3,
     ReloadDhcpcd = 4,
-    /// Stale vlan links go away only after the reload has been issued.
-    /// That is command order, not effect order: `dhcpcd -n` returns
-    /// when the control client exits, and the rebind settles for ~6s
-    /// after — deleting the link out from under it is fine, dhcpcd
-    /// handles a disappearing interface; the ordering just avoids
-    /// doing so gratuitously.
+    /// Stale vlan links go away only after the reload has been issued
+    /// — courtesy order, not a correctness need: dhcpcd handles a
+    /// disappearing interface.
     VlanDelete = 5,
 }
 
@@ -255,7 +245,6 @@ impl std::fmt::Display for SystemOp {
 pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
     let mut ops = Vec::new();
 
-    // Check both the current hostname, and the persisted hostname are at desired
     if desired.hostname != actual.hostname || desired.hostname != actual.live_hostname {
         ops.push(SystemOp::SetHostname(desired.hostname.clone()));
     }
@@ -418,10 +407,10 @@ fn execute_op(
     }
 }
 
-/// The vlan ops need the kernel; the file ops don't. Unreachable through
-/// [`SystemConfig::apply`] — without a manager the kernel goes unobserved and the
-/// plan contains no vlan ops — so this is a belt against a future caller
-/// pairing an observed state with no manager.
+/// The manager, or an error naming `op`. The vlan ops need the kernel;
+/// through [`SystemConfig::apply`] an unobserved kernel plans no vlan
+/// ops, so this only guards a future caller pairing an observed state
+/// with no manager.
 fn need_netlink<'a>(
     manager: &'a mut Option<&mut SwitchManager>,
     op: &SystemOp,
@@ -515,18 +504,13 @@ impl SystemConfig {
     ///
     /// The one manager both observes and executes, so a plan can never
     /// act on state it didn't see. `None` (file-only tests, the seed)
-    /// leaves the kernel unobserved: the file half converges completely
-    /// and vlans are left entirely alone — a configured in-band link is
-    /// created by areted's boot reapply, which always has a socket, and
-    /// dhcpcd copes with the interface appearing after its own start.
+    /// leaves the kernel unobserved and vlans alone (see the [`inband`]
+    /// module doc); the boot reapply, which always has a socket,
+    /// creates any configured in-band link.
     ///
-    /// Keep-going, like the port reconcile: a failed op is collected
-    /// and the rest still run — a failed shadow write must not stop
-    /// the dhcpcd conf from converging. Safe because every op drives
-    /// its own slice of the box toward the same desired state; the
-    /// unwind for the collected failures happens one layer up in
-    /// [`ConfigStore`](crate::config::ConfigStore), which is the only
-    /// place that knows the previous config.
+    /// A failed op is collected and the rest still run ("no hostages",
+    /// config/mod.rs); the unwind for the collected failures lives in
+    /// [`ConfigStore`](crate::config::ConfigStore).
     pub fn apply(
         &self,
         files: &SystemFiles,
@@ -944,9 +928,9 @@ mod tests {
         cleanup(&files);
     }
 
-    /// A failing op does not stop the rest: against an unwritable root
-    /// every planned op fails, and every failure comes back — each
-    /// naming its path — rather than only the first.
+    /// Pins the no-hostages rule: against an unwritable root every
+    /// planned op fails, and every failure comes back, each naming its
+    /// path.
     #[test]
     fn a_failed_op_does_not_stop_the_rest() {
         let files = SystemFiles::under("/nonexistent-areted-test-root");
@@ -965,9 +949,8 @@ mod tests {
         assert!(err.to_string().contains("etc/hosts"), "got {err}");
     }
 
-    /// The point of the keep-going policy: an op that fails (the live
-    /// hostname landing in an unwritable /proc stand-in) must not stop
-    /// the later hosts write from converging.
+    /// No hostages across op order: a failed live-hostname write must
+    /// not stop the later hosts write from converging.
     #[test]
     fn later_ops_converge_past_an_earlier_failure() {
         let files = scratch("keep-going");

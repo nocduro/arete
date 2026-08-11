@@ -27,9 +27,9 @@ pub(super) fn op_labels(ops: &[SystemOp]) -> Vec<&'static str> {
     ops.iter().map(SystemOp::label).collect()
 }
 
-/// A scratch root with the directories the apply writes into, so the
-/// live-hostname write lands somewhere assertable instead of being
-/// skipped in tests.
+/// A scratch root with the directories the apply writes into,
+/// including the /proc stand-in for the live hostname (see
+/// [`SystemFiles`]).
 pub(super) fn scratch(tag: &str) -> SystemFiles {
     let root: PathBuf =
         std::env::temp_dir().join(format!("areted-sysapply-{tag}-{}", std::process::id()));
