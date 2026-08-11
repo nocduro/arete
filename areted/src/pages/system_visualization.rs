@@ -340,7 +340,13 @@ fn panel_svg(
                 fill=(CHASSIS_FILL) stroke=(CHASSIS_STROKE) {}
 
             @for p in places {
-                @let temp = port_temp_mc.get(p.num as usize - 1).copied().flatten();
+                // Cage numbers are 1-based; a layout yielding cage 0 renders
+                // without a temperature instead of underflowing.
+                @let temp = (p.num as usize)
+                    .checked_sub(1)
+                    .and_then(|i| port_temp_mc.get(i))
+                    .copied()
+                    .flatten();
                 @let members = cages.get(&p.num).map_or(&[][..], |v| v.as_slice());
                 (cage(p.x, p.y, p.w, CAGE_H, &format!("swp{}", p.num), &p.num.to_string(), members, temp))
             }
