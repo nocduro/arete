@@ -19,7 +19,6 @@ use salvo::prelude::*;
 use serde::Deserialize;
 use sha_crypt::{Sha512Params, sha512_simple};
 
-use crate::config::CommitError;
 use crate::config::bootstrap::BootConfig;
 use crate::config::system::{
     Addressing, Ipv4Mode, Ipv6Mode, OobIface, SystemConfig, valid_domain, valid_hostname,
@@ -274,39 +273,14 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         }
     }
 
-    let result = if form.confirm_required.is_empty() {
-        sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
-    } else {
-        sw.store
-            .commit_confirmed(new_config, window, None, &mut sw.kernel)
-            .map(|p| Some((p.id().clone(), p.deadline())))
-    };
-    let armed = match result {
-        Ok(armed) => armed,
-        Err(e) => {
-            let (status, msg) = match &e {
-                CommitError::System { .. }
-                | CommitError::Dataplane { .. }
-                | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
-                CommitError::NotManaged | CommitError::BootstrapChanged => {
-                    (StatusCode::FORBIDDEN, e.to_string())
-                }
-                // Also rejected up front: another change is mid-window.
-                CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
-                CommitError::Persist { .. } => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(
-                        "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
-                    ),
-                ),
-                CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
-                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                }
-            };
-            res.status_code(status);
-            res.render(msg);
-            return;
-        }
+    let Ok(armed) = super::confirm::commit_and_respond(
+        sw,
+        new_config,
+        !form.confirm_required.is_empty(),
+        window,
+        res,
+    ) else {
+        return;
     };
 
     let trigger = if armed.is_some() {
@@ -682,39 +656,14 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
 
     // With confirmation requested the commit arms a revert window
     // instead of saving; the timer spawned below is what enforces it.
-    let result = if values.confirm_required.is_empty() {
-        sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
-    } else {
-        sw.store
-            .commit_confirmed(new_config, window, None, &mut sw.kernel)
-            .map(|p| Some((p.id().clone(), p.deadline())))
-    };
-    let armed = match result {
-        Ok(armed) => armed,
-        Err(e) => {
-            let (status, msg) = match &e {
-                CommitError::System { .. }
-                | CommitError::Dataplane { .. }
-                | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
-                CommitError::NotManaged | CommitError::BootstrapChanged => {
-                    (StatusCode::FORBIDDEN, e.to_string())
-                }
-                // Also rejected up front: another change is mid-window.
-                CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
-                CommitError::Persist { .. } => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(
-                        "applied, but saving failed — the change is live now and will be LOST on reboot; re-submit to retry the save: {e}"
-                    ),
-                ),
-                CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
-                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                }
-            };
-            res.status_code(status);
-            res.render(msg);
-            return;
-        }
+    let Ok(armed) = super::confirm::commit_and_respond(
+        sw,
+        new_config,
+        !values.confirm_required.is_empty(),
+        window,
+        res,
+    ) else {
+        return;
     };
 
     let toast = if armed.is_some() {

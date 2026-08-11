@@ -12,9 +12,61 @@ use maud::{Markup, html};
 use salvo::prelude::*;
 use serde::Deserialize;
 
-use crate::config::{CommitId, ConfirmError, RevertError};
+use crate::config::{CommitError, CommitId, Config, ConfirmError, RevertError};
 use crate::page::Fragment;
-use crate::state::{PendingReader, PendingView, SharedSwitch};
+use crate::state::{PendingReader, PendingView, SharedSwitch, Switch};
+
+/// One wording for live-but-not-durable, shared by the commit and
+/// confirm failure paths so they can't drift apart.
+const SAVE_FAILED: &str = "failed to save the config to disk — a reboot will undo this change";
+
+/// The commit step every config form shares: plain or confirmed per
+/// the form's checkbox, with the `CommitError` → (status, message)
+/// table stated once. `Ok(None)`: committed and saved. `Ok(Some(_))`:
+/// a confirmation window is armed — the caller passes it to
+/// [`spawn_revert_timer`] after dropping the switch lock. `Err(())`:
+/// the error response is already rendered; just return.
+pub fn commit_and_respond(
+    sw: &mut Switch,
+    new_config: Config,
+    confirm_required: bool,
+    window: std::time::Duration,
+    res: &mut Response,
+) -> Result<Option<(CommitId, std::time::Instant)>, ()> {
+    let result = if confirm_required {
+        sw.store
+            .commit_confirmed(new_config, window, None, &mut sw.kernel)
+            .map(|p| Some((p.id().clone(), p.deadline())))
+    } else {
+        sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
+    };
+    result.map_err(|e| {
+        // Four very different outcomes hide behind one error type; the
+        // operator needs to know which happened, not just that one did.
+        let (status, msg) = match &e {
+            // Rejected up front: nothing was applied or written.
+            CommitError::System { .. }
+            | CommitError::Dataplane { .. }
+            | CommitError::Cross { .. } => (StatusCode::BAD_REQUEST, format!("invalid: {e}")),
+            CommitError::NotManaged | CommitError::BootstrapChanged => {
+                (StatusCode::FORBIDDEN, e.to_string())
+            }
+            // Also rejected up front: another change is mid-window.
+            CommitError::ConfirmPending { .. } => (StatusCode::CONFLICT, e.to_string()),
+            // Applied and live, only the save failed — the opposite of
+            // "nothing happened", which is what a bare 500 reads as.
+            CommitError::Persist { .. } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("applied, but {SAVE_FAILED}: {e}"),
+            ),
+            CommitError::RolledBack { .. } | CommitError::RollbackFailed { .. } => {
+                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+            }
+        };
+        res.status_code(status);
+        res.render(msg);
+    })
+}
 
 /// The banner slot for the current pending state — empty when idle.
 /// Lock-free: reads the published view, never the switch mutex.
@@ -106,14 +158,7 @@ pub async fn confirm(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             // Confirmed but not durable — same state and wording as a
             // plain commit whose save failed; the unsaved banner backs
             // this up on the next page load.
-            toast(
-                res,
-                &format!(
-                    "confirmed, but saving failed — the change is live now and will \
-                     be LOST on reboot; re-submit any edit to retry the save: {e}"
-                ),
-                "error",
-            );
+            toast(res, &format!("confirmed, but {SAVE_FAILED}: {e}"), "error");
         }
     }
     drop(guard);
