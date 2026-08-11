@@ -40,10 +40,8 @@ pub struct DataplaneConfig {
 impl DataplaneConfig {
     /// Reject configs that can't describe any switch, before every
     /// apply. Self-consistency only — whether a port exists or a speed
-    /// is supported needs the kernel and stays in the reconcile. That
-    /// keeps this callable with no netlink socket, and turns a confusing
-    /// mid-apply failure (or a boot with a half-applied dataplane) into
-    /// an error that names the actual mistake.
+    /// is supported needs the kernel and stays in the reconcile — so
+    /// this is callable with no netlink socket.
     pub fn validate(&self) -> Result<(), InvalidDataplane> {
         let mut seen = std::collections::HashSet::new();
         for port in &self.ports {
@@ -69,9 +67,6 @@ impl DataplaneConfig {
                 );
             }
 
-            // 1280 = the IPv6 minimum; nothing on a switch port should
-            // sit below it. One rule, shared with the edit form, so the
-            // UI and a hand-edited (or future gNMI) config agree.
             ensure!(
                 (MTU_MIN..=MTU_MAX).contains(&port.mtu),
                 MtuSnafu {
@@ -158,9 +153,8 @@ pub enum DataplaneError {
 /// Attributes of the one bridge (named [`BRIDGE_NAME`]).
 ///
 /// `deny_unknown_fields`: this struct used to carry a `name` field, and
-/// a config still setting it must fail loudly at load rather than have
-/// the key accepted, persisted, and silently ignored — the failure mode
-/// the comment at the bottom of this module forbids.
+/// a config still setting it must fail loudly at load —
+/// accepted-but-not-applied is forbidden (config/mod.rs).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeConfig {
@@ -397,10 +391,9 @@ impl std::str::FromStr for PortSpeed {
     }
 }
 
-// No addresses, routes, or breakout config yet: fields that are
-// accepted, persisted, and silently ignored are the one failure mode a
-// desired-state system must not have (and a hand-written address in a
-// placeholder field used to abort boot). They return with their apply.
+// No addresses, routes, or breakout config yet:
+// accepted-but-not-applied is forbidden (config/mod.rs), so the fields
+// return with their apply.
 
 #[cfg(test)]
 mod tests {
