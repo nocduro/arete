@@ -141,7 +141,6 @@ fn build_sans(cfg: &Config) -> Vec<String> {
 pub fn init_tls(cfg: &Config) -> Result<RustlsConfig, TlsError> {
     let paths = CertPaths::new(&cfg.bootstrap.certs_dir);
 
-    // Try to reuse existing cert
     if let Some(pair) = load_pem_pair(&paths.self_signed_cert, &paths.self_signed_key) {
         tracing::info!("Reusing self-signed cert from {}", cfg.bootstrap.certs_dir);
         restrict_to_owner(&paths.self_signed_key);
@@ -150,7 +149,6 @@ pub fn init_tls(cfg: &Config) -> Result<RustlsConfig, TlsError> {
         return Ok(build_config(pair, acme));
     }
 
-    // Generate new self-signed cert
     let sans = build_sans(cfg);
     tracing::info!("Generating self-signed cert for {:?}", sans);
     let mut params = CertificateParams::new(sans).context(GenerateSnafu)?;

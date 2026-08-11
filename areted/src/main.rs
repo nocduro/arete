@@ -120,11 +120,8 @@ async fn main() {
 
     let tls_config = tls::init_tls(&config).expect("Failed to initialize TLS");
 
-    // The store owns the write half of the snapshot and publishes on
-    // every commit, so what handlers read can never drift from what the
-    // box is driven to. The session key lives outside the snapshot: it
-    // never changes after startup, so republishing config can't
-    // accidentally rotate it.
+    // The session key lives outside the config snapshot on purpose —
+    // see the state module doc.
     let (publisher, state) = state::config_channel(config.clone());
     let (pending_publisher, pending) = state::pending_channel();
     let session_key = Arc::new(auth::HmacKey::generate());

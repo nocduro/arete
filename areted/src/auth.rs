@@ -101,7 +101,6 @@ impl AuthGuard {
             ctrl.call_next(req, depot, res).await;
         } else if req.headers().get("HX-Request").is_some() {
             // htmx request — don't redirect (htmx would swap login HTML into the target).
-            // Send HX-Redirect so htmx does a full-page navigation to login.
             res.status_code(StatusCode::UNAUTHORIZED);
             res.headers_mut()
                 .insert("HX-Redirect", "/login".parse().unwrap());
