@@ -97,7 +97,6 @@ fn validate_edit(form: &EditForm) -> Result<ValidatedEdit, FieldErrors> {
         }
     };
 
-    // Only validate native_vlan against the allowed list if vlans parsed successfully
     let native_vlan = {
         let nv = form.native_vlan.trim();
         if nv.is_empty() {
@@ -543,6 +542,8 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
 
+    // On success, retarget the swap from the form's dialog to the
+    // table row, replacing it with the re-read state.
     res.headers_mut().insert(
         "HX-Retarget",
         format!("#row-{}", port_name).parse().unwrap(),
