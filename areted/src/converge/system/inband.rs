@@ -120,12 +120,10 @@ pub(super) fn read_links(manager: &mut SwitchManager) -> Result<LinkState, Syste
 /// The in-band portion of [`plan`], under the module's ownership
 /// doctrine: the desired link is created, every other owned link
 /// deleted, unclaimed plain-tagged self entries swept. Native in-band
-/// creates nothing at all; it only tears stale tagged links down. And
-/// the create half only runs against an observed bridge: every
-/// converge runs the dataplane section first so it normally exists,
-/// but the no-hostage rule runs this pass even when that apply failed
-/// — possibly before the bridge was ever created — and must not die
-/// on the missing device.
+/// creates nothing at all; it only tears stale tagged links down. The
+/// create half only runs against an observed bridge: this pass runs
+/// even when the dataplane apply failed ("no hostages", config/mod.rs)
+/// and must not die on the missing device.
 pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mut Vec<SystemOp>) {
     let Some(links) = &actual.links else { return };
     if desired.management.is_empty() {
@@ -154,8 +152,8 @@ pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mu
         // flags would deliver the frames untagged to the bridge device
         // and starve the vlan link. Re-adding clears the flags, so
         // both "absent" and "flagged" plan the same add. Validation
-        // bans vid 1; the belt keeps a hand-edited config from
-        // clobbering the default_pvid entry.
+        // bans vid 1; the `vid != 1` check keeps a hand-edited config
+        // from clobbering the default_pvid entry.
         let member = self_vids.iter().any(|e| e.vid == vid && e.flags == 0);
         if vid != 1 && !member {
             ops.push(SystemOp::AddBridgeVid {
@@ -593,11 +591,9 @@ mod tests {
         );
     }
 
-    /// The leak the link-keyed teardown used to have: `AddBridgeVid`
-    /// succeeded, `CreateVlanLink` crashed, and the rollback re-applied
-    /// a config with no in-band — leaving a self-vid with no link.
-    /// The membership pass is keyed on the observed entries, so the
-    /// orphan is reclaimed.
+    /// `AddBridgeVid` can succeed and `CreateVlanLink` crash, leaving
+    /// a self-vid with no link. The membership pass is keyed on the
+    /// observed entries, so the orphan is reclaimed.
     #[test]
     fn orphaned_self_vid_is_reclaimed() {
         let mut desired = config("leaf-01", "");
@@ -615,10 +611,9 @@ mod tests {
         );
     }
 
-    /// A flagged (pvid/untagged) self entry for the desired vid is the
-    /// wrong shape — frames would reach the bridge device untagged and
-    /// starve the vlan link — and the kernel clears flags on re-add,
-    /// so the same add op fixes it.
+    /// Pins the plain-tagged membership rule in `plan_inband`: a
+    /// flagged self entry for the desired vid plans the same add,
+    /// which clears the flags.
     #[test]
     fn flagged_membership_for_the_desired_vid_is_readded() {
         let mut desired = config("leaf-01", "");
@@ -678,12 +673,11 @@ mod tests {
         );
     }
 
-    /// The guard the no-hostage rule needs: a dataplane apply can fail
-    /// before the bridge exists and this pass still runs. With no
-    /// bridge observed, nothing is created against it (the executor
-    /// would die on the missing device and latch "the box is
-    /// inconsistent"), while the teardown half — which never touches
-    /// the bridge — still runs.
+    /// The guard the no-hostages rule (config/mod.rs) needs: a
+    /// dataplane apply can fail before the bridge exists and this pass
+    /// still runs. With no bridge observed nothing is created against
+    /// it, while the teardown half — which never touches the bridge —
+    /// still runs.
     #[test]
     fn absent_bridge_plans_no_creates() {
         let mut desired = config("leaf-01", "");
@@ -800,10 +794,8 @@ mod tests {
         assert_eq!(op_labels(&plan(&desired, &actual)), vec!["add_bridge_vid"]);
     }
 
-    /// With no netlink connection the kernel goes unobserved: the file
-    /// half converges completely and nothing vlan-shaped is planned —
-    /// the seed path, where areted's boot reapply creates the link
-    /// later and dhcpcd copes with it appearing after its own start.
+    /// Unobserved kernel (no netlink): the file half converges
+    /// completely and nothing vlan-shaped is planned.
     #[test]
     fn no_netlink_converges_files_and_leaves_vlans_alone() {
         let files = scratch("no-netlink");
