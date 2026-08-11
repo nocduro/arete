@@ -458,11 +458,8 @@ impl ConfigStore {
         self.validate_incoming(&new)?;
         self.apply_with_rollback(&new, applier)?;
 
-        self.running = new;
-        self.publish();
-        self.unsaved = true;
-        self.running.save(&self.path)?;
-        self.unsaved = false;
+        self.set_running(new);
+        self.save_running()?;
 
         tracing::info!("committed config");
         Ok(())
@@ -492,13 +489,14 @@ impl ConfigStore {
             CommitId(format!("web-{}", self.next_pending_id))
         });
         tracing::info!("applied config, awaiting confirmation of {id}");
-        self.pending = Some(PendingCommit {
+        // The old config is still on disk (this path never saves) — it
+        // becomes the window's revert target.
+        let old = self.set_running(new);
+        self.set_pending(Some(PendingCommit {
             id,
-            saved: std::mem::replace(&mut self.running, new),
+            saved: old,
             deadline: Instant::now() + window,
-        });
-        self.publish();
-        self.publish_pending();
+        }));
         // Deliberately no save and no `unsaved`: that flag means "a save
         // failed", and this one hasn't been attempted yet — the pending
         // banner owns telling the operator the change isn't durable.
@@ -520,11 +518,8 @@ impl ConfigStore {
                 given: id.clone(),
             });
         }
-        self.pending = None;
-        self.publish_pending();
-        self.unsaved = true;
-        self.running.save(&self.path)?;
-        self.unsaved = false;
+        self.set_pending(None);
+        self.save_running()?;
 
         tracing::info!("confirmed config {id}");
         Ok(())
@@ -546,8 +541,7 @@ impl ConfigStore {
                 given: id.clone(),
             });
         }
-        let saved = self.pending.take().expect("checked above").saved;
-        self.publish_pending();
+        let saved = self.set_pending(None).expect("checked above").saved;
         // Not routed through commit(): that would re-validate, re-save
         // an unchanged file, and trip the pending guard. A revert is
         // just a converge of the saved config — the same thing a crash
@@ -556,8 +550,7 @@ impl ConfigStore {
         // `running` returns to the confirmed config unconditionally —
         // desired state must not keep pointing at the abandoned
         // candidate even when the unwind failed partway.
-        self.running = saved;
-        self.publish();
+        self.set_running(saved);
         match result {
             Ok(()) => {
                 // A successful revert IS a full converge of `running`,
@@ -640,21 +633,38 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Republish the read snapshot. A plain store: the snapshot is just
-    /// the config, so there is no other state to carry forward and
-    /// nothing for a concurrent reader or writer to race against.
-    fn publish(&self) {
+    /// Make `new` the running config and update the snapshot pages
+    /// read from. Returns the old config. Always use this instead of
+    /// assigning `self.running`, so the snapshot update can't be
+    /// forgotten.
+    fn set_running(&mut self, new: Config) -> Config {
+        let old = std::mem::replace(&mut self.running, new);
         self.published.store(Arc::new(self.running.clone()));
+        old
     }
 
-    /// Republish the pending-commit snapshot; called wherever `pending`
-    /// changes, so the banner can never drift from the store.
-    fn publish_pending(&self) {
+    /// Set or clear the pending commit and update the snapshot the
+    /// banner reads from. Returns the old value. Always use this
+    /// instead of assigning `self.pending`, for the same reason as
+    /// [`Self::set_running`].
+    fn set_pending(&mut self, pending: Option<PendingCommit>) -> Option<PendingCommit> {
+        let old = std::mem::replace(&mut self.pending, pending);
         self.pending_published
             .store(self.pending.as_ref().map(|p| PendingView {
                 id: p.id.clone(),
                 deadline: p.deadline,
             }));
+        old
+    }
+
+    /// Write the running config to disk. `unsaved` is set before the
+    /// write and cleared after it succeeds, so a failed write leaves
+    /// the flag set — which is exactly what the flag means.
+    fn save_running(&mut self) -> Result<(), PersistError> {
+        self.unsaved = true;
+        self.running.save(&self.path)?;
+        self.unsaved = false;
+        Ok(())
     }
 }
 
