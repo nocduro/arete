@@ -54,8 +54,8 @@ impl FieldErrors {
     }
 }
 
-/// Field-level checks, using the exact predicates `validate()` uses at
-/// commit, so the form can't accept what the store would refuse.
+/// Field-level checks, using the exact predicates the store's commit
+/// validation uses.
 fn validate(hostname: &str, domain: &str) -> FieldErrors {
     let mut errors = FieldErrors::default();
     if !valid_hostname(hostname) {
@@ -79,8 +79,6 @@ pub async fn settings(depot: &mut Depot, res: &mut Response) {
 
     let content = html! {
         h2 { "Settings" }
-        // The same two failure banners /interfaces shows: both mean
-        // "what you see running is not what survives".
         @if sw.store.needs_reapply() {
             mark { "A rollback failed: the switch may not match the running config. Committing any change (or Reconcile all on the debug page) re-applies it." }
         }
@@ -406,8 +404,6 @@ impl MgmtErrors {
 /// the interfaces edit does. Address fields are only consulted (and
 /// only error) when their mode is Static. An empty interface name is
 /// `Ok(None)`: no OOB slot — the one way the form can clear it.
-// Boxed error: the accumulated field errors are ~6 pointers wide, and
-// clippy rightly objects to every Ok paying for them inline.
 fn build_management(v: &MgmtValues) -> Result<Option<OobIface>, Box<MgmtErrors>> {
     let mut errors = MgmtErrors::default();
 
@@ -649,13 +645,11 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
     };
 
     // The form edits the OOB slot only; a configured in-band slot is a
-    // separate field and rides along untouched. An empty name clears
-    // the slot.
+    // separate field and rides along untouched.
     let mut new_config = sw.store.running().clone();
     new_config.system.management.oob = entry;
 
-    // With confirmation requested the commit arms a revert window
-    // instead of saving; the timer spawned below is what enforces it.
+    // The timer spawned below enforces an armed revert window.
     let Ok(armed) = super::confirm::commit_and_respond(
         sw,
         new_config,
@@ -770,10 +764,8 @@ mod tests {
         assert_eq!(rendered.dns, "10.0.0.53");
     }
 
-    /// An empty interface name is the form's way to say "no OOB slot"
-    /// — the only path that can clear it — and the way an in-band-only
-    /// box renders: nothing prefilled, so saving the form as shown
-    /// can't invent an eth0 entry.
+    /// Pins `build_management`'s empty-name rule: empty clears the
+    /// slot, and an unconfigured slot renders empty.
     #[test]
     fn empty_name_clears_the_oob_slot() {
         let mut v = values("");
@@ -787,9 +779,9 @@ mod tests {
         assert_eq!(rendered.ipv4_mode, "dhcp");
     }
 
-    /// The same reservation validate() enforces at commit, surfaced as
-    /// a field error the operator can read instead of a generic 400
-    /// (htmx swallows non-2xx bodies).
+    /// Pins the reserved-name field error: the same reservation the
+    /// store's commit validation enforces, surfaced where the operator
+    /// can read it.
     #[test]
     fn reserved_inband_names_are_field_errors() {
         for reserved in ["bridge", "bridge.40"] {

@@ -7,6 +7,11 @@
 //! page they land on must show it. The countdown is client-side
 //! cosmetics; the authoritative deadline lives in the store and the
 //! timer spawned next to it.
+//!
+//! Form outcomes here and in the config forms are 200 with a
+//! re-rendered fragment, success or failure: htmx swallows non-2xx
+//! bodies, so an error status would blank the UI instead of showing
+//! the message.
 
 use maud::{Markup, html};
 use salvo::prelude::*;
@@ -147,8 +152,7 @@ pub async fn confirm(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
     let mut guard = switch.lock().await;
 
-    // All outcomes are 200 with a re-rendered banner: htmx swallows
-    // non-2xx bodies, and the banner correcting itself is the point.
+    // All outcomes are 200 with a re-rendered banner.
     match guard.store.confirm(&CommitId(form.id)) {
         Ok(()) => toast(res, "change confirmed and saved", "success"),
         Err(e @ (ConfirmError::NoPending | ConfirmError::WrongId { .. })) => {
