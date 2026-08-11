@@ -234,16 +234,18 @@ pub fn parse_neigh_dump<'a>(
         let msg = NdMsg::read_from(payload)?;
         let attr_data = &payload[NDMSG_SIZE..];
 
+        // Wire format is i32 but valid indices are always positive; a
+        // non-positive value (which would wrap to a huge u32) is malformed.
+        if msg.ifindex <= 0 {
+            return Ok(());
+        }
+
         let mut visitor = NeighAttrVisitor::new(msg.family);
         walk_attributes(attr_data, &mut visitor)?;
 
         neighbours.push(NeighInfo {
             family: msg.family,
-            ifindex: if msg.ifindex > 0 {
-                msg.ifindex as u32
-            } else {
-                0
-            },
+            ifindex: msg.ifindex as u32,
             state: msg.state,
             flags: msg.flags,
             dst: visitor.builder.dst,
