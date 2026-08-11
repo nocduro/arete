@@ -1,16 +1,13 @@
 //! First-boot seed: translate `arete-config.txt` into `config.json`.
 //!
-//! The Rust replacement for the old `arete-apply-config` shell script.
 //! Runs from the `arete-firstboot` service before hostname, networking
 //! and dhcpcd, so a config file dropped on the config partition takes
 //! effect the same boot. The flow:
 //!
-//! 1. parse the seed file (tolerantly — it is hand-typed on a laptop);
+//! 1. parse the hand written seed file tolerantly;
 //! 2. merge it into `config.json`, carrying every unmodelled field
 //!    through verbatim;
-//! 3. converge `/etc` by calling the daemon's own system apply — the
-//!    seed is an early invocation of `SystemConfig::apply`, not a
-//!    second implementation of it;
+//! 3. converge `/etc` by calling the daemon's own system apply
 //! 4. render `/etc/dhcpcd.conf` for non-default management addressing
 //!    (interim: these keys move into the config model when management
 //!    addressing lands there);
