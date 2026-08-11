@@ -25,6 +25,9 @@ use crate::state::{PendingReader, PendingView, SharedSwitch, Switch};
 /// confirm failure paths so they can't drift apart.
 const SAVE_FAILED: &str = "failed to save the config to disk — a reboot will undo this change";
 
+/// How long an unconfirmed change stays live before auto-revert.
+pub const WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The commit step every config form shares: plain or confirmed per
 /// the form's checkbox, with the `CommitError` → (status, message)
 /// table stated once. `Ok(None)`: committed and saved. `Ok(Some(_))`:
@@ -35,12 +38,11 @@ pub fn commit_and_respond(
     sw: &mut Switch,
     new_config: Config,
     confirm_required: bool,
-    window: std::time::Duration,
     res: &mut Response,
 ) -> Result<Option<(CommitId, std::time::Instant)>, ()> {
     let result = if confirm_required {
         sw.store
-            .commit_confirmed(new_config, window, None, &mut sw.kernel)
+            .commit_confirmed(new_config, WINDOW, None, &mut sw.kernel)
             .map(|p| Some((p.id().clone(), p.deadline())))
     } else {
         sw.store.commit(new_config, &mut sw.kernel).map(|()| None)
@@ -206,47 +208,14 @@ pub async fn cancel(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     res.render(Fragment(page_banner(depot)));
 }
 
-pub const DEFAULT_WINDOW_SECS: u64 = 120;
-pub const MIN_WINDOW_SECS: u64 = 5;
-pub const MAX_WINDOW_SECS: u64 = 3600;
-
-/// Parse a form's confirm-window field: empty means the default,
-/// otherwise whole seconds within the allowed range.
-pub fn parse_window(raw: &str) -> Result<std::time::Duration, String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(std::time::Duration::from_secs(DEFAULT_WINDOW_SECS));
-    }
-    match raw.parse::<u64>() {
-        Ok(n) if (MIN_WINDOW_SECS..=MAX_WINDOW_SECS).contains(&n) => {
-            Ok(std::time::Duration::from_secs(n))
-        }
-        _ => Err(format!(
-            "must be whole seconds, {MIN_WINDOW_SECS}–{MAX_WINDOW_SECS}"
-        )),
-    }
-}
-
-/// The per-form opt-in pair, named uniformly (`confirm_required`,
-/// `confirm_window`) so every handler extracts and re-renders the same
-/// way. `checked`/`window` are the raw form values so a failed
-/// validation re-renders exactly what was typed.
-pub fn confirm_controls(checked: bool, window: &str, error: Option<&str>) -> Markup {
+/// The per-form opt-in checkbox, named `confirm_required` uniformly so
+/// every handler extracts it the same way.
+pub fn confirm_controls(checked: bool) -> Markup {
     html! {
         fieldset {
             label {
                 input type="checkbox" name="confirm_required" checked[checked];
-                "Require confirmation — the change reverts automatically unless confirmed"
-            }
-            label {
-                "Confirmation window (seconds)"
-                input type="number" name="confirm_window" value=(window)
-                    min=(MIN_WINDOW_SECS) max=(MAX_WINDOW_SECS)
-                    placeholder=(DEFAULT_WINDOW_SECS)
-                    aria-invalid=[error.map(|_| "true")];
-                @if let Some(err) = error {
-                    small { (err) }
-                }
+                "Require confirmation"
             }
         }
     }
@@ -269,24 +238,4 @@ pub fn spawn_revert_timer(switch: SharedSwitch, id: CommitId, deadline: std::tim
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_window_defaults_bounds_and_rejects() {
-        assert_eq!(
-            parse_window("").unwrap().as_secs(),
-            DEFAULT_WINDOW_SECS,
-            "empty means default"
-        );
-        assert_eq!(parse_window(" 300 ").unwrap().as_secs(), 300);
-        assert_eq!(parse_window("5").unwrap().as_secs(), MIN_WINDOW_SECS);
-        assert_eq!(parse_window("3600").unwrap().as_secs(), MAX_WINDOW_SECS);
-        for bad in ["4", "3601", "-1", "1.5", "soon", "120s"] {
-            assert!(parse_window(bad).is_err(), "{bad:?} must be rejected");
-        }
-    }
 }

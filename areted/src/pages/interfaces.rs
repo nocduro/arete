@@ -28,8 +28,6 @@ struct EditForm {
     native_vlan: String,
     #[serde(default)]
     confirm_required: String,
-    #[serde(default)]
-    confirm_window: String,
 }
 
 #[derive(Default)]
@@ -38,7 +36,6 @@ struct FieldErrors {
     speed: Option<String>,
     vlans: Option<String>,
     native_vlan: Option<String>,
-    confirm_window: Option<String>,
 }
 
 impl FieldErrors {
@@ -47,7 +44,6 @@ impl FieldErrors {
             || self.speed.is_some()
             || self.vlans.is_some()
             || self.native_vlan.is_some()
-            || self.confirm_window.is_some()
     }
 }
 
@@ -272,7 +268,6 @@ fn port_row(port: &FullInterface, cfg: Option<&PortConfig>) -> Markup {
                             &vlan_list,
                             &native.map(|vid| vid.to_string()).unwrap_or_default(),
                             false,
-                            "",
                             &FieldErrors::default(),
                         ))
                     }
@@ -291,7 +286,6 @@ fn edit_dialog_content(
     vlans: &str,
     native_vlan: &str,
     confirm_checked: bool,
-    confirm_window: &str,
     errors: &FieldErrors,
 ) -> Markup {
     html! {
@@ -369,11 +363,7 @@ fn edit_dialog_content(
 
             // A port edit can sever in-band management, so the same
             // opt-in as the management form — just defaulted off.
-            (super::confirm::confirm_controls(
-                confirm_checked,
-                confirm_window,
-                errors.confirm_window.as_deref(),
-            ))
+            (super::confirm::confirm_controls(confirm_checked))
         }
 
         footer {
@@ -424,14 +414,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
         }
     };
 
-    let (validated, window) = match (
-        validate_edit(&form),
-        super::confirm::parse_window(&form.confirm_window),
-    ) {
-        (Ok(v), Ok(window)) => (v, window),
-        (validated, window) => {
-            let mut errors = validated.err().unwrap_or_default();
-            errors.confirm_window = window.err();
+    let validated = match validate_edit(&form) {
+        Ok(v) => v,
+        Err(errors) => {
             // Re-read the port for the speed options; on failure fall back
             // to just the submitted value so the form stays usable.
             let arena = Bump::new();
@@ -456,7 +441,6 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
                 &form.vlans,
                 &form.native_vlan,
                 !form.confirm_required.is_empty(),
-                &form.confirm_window,
                 &errors,
             )));
             return;
@@ -513,13 +497,9 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     port.allowed_vlans = validated.vlans;
     port.native_vlan = validated.native_vlan;
 
-    let Ok(armed) = super::confirm::commit_and_respond(
-        sw,
-        new_config,
-        !form.confirm_required.is_empty(),
-        window,
-        res,
-    ) else {
+    let Ok(armed) =
+        super::confirm::commit_and_respond(sw, new_config, !form.confirm_required.is_empty(), res)
+    else {
         return;
     };
 
@@ -553,7 +533,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     let trigger = if armed.is_some() {
         let msg = format!(
             "applied — confirm within {} s or the port reverts",
-            window.as_secs()
+            super::confirm::WINDOW.as_secs()
         );
         serde_json::json!({
             "closeDialog": {},

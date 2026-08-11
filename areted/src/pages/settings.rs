@@ -37,20 +37,17 @@ struct SettingsForm {
     root_password: String,
     #[serde(default)]
     confirm_required: String,
-    #[serde(default)]
-    confirm_window: String,
 }
 
 #[derive(Default)]
 struct FieldErrors {
     hostname: Option<String>,
     domain: Option<String>,
-    confirm_window: Option<String>,
 }
 
 impl FieldErrors {
     fn has_errors(&self) -> bool {
-        self.hostname.is_some() || self.domain.is_some() || self.confirm_window.is_some()
+        self.hostname.is_some() || self.domain.is_some()
     }
 }
 
@@ -91,7 +88,6 @@ pub async fn settings(depot: &mut Depot, res: &mut Response) {
                 &running.system.domain,
                 sw.store.manages_system(),
                 false,
-                "",
                 &FieldErrors::default(),
             ))
         }
@@ -113,7 +109,6 @@ fn identity_form(
     domain: &str,
     manages_system: bool,
     confirm_checked: bool,
-    confirm_window: &str,
     errors: &FieldErrors,
 ) -> Markup {
     let fqdn = SystemConfig {
@@ -152,10 +147,21 @@ fn identity_form(
                 }
             }
 
-            p { small { "Web identity: " code { (fqdn) } " — used for the TLS certificate and as the mDNS name (" code { (hostname) ".local" } ")." } }
+            p { small {
+                span data-tooltip=(format!("Used for the TLS certificate and as the mDNS name ({hostname}.local)")) {
+                    "Web identity"
+                }
+                ": " code { (fqdn) }
+            } }
 
             label for="root_password" {
-                "Root password"
+                @if manages_system {
+                    "Root password"
+                } @else {
+                    span data-tooltip="Managed only when bootstrap.manage_system is on; this box's /etc is not areted's to write." {
+                        "Root password"
+                    }
+                }
                 input
                     type="password"
                     id="root_password"
@@ -165,16 +171,10 @@ fn identity_form(
                     disabled[!manages_system];
                 @if manages_system {
                     small { "Sets the OS root account (SSH/console). Leave empty to keep the current password." }
-                } @else {
-                    small { "Managed only when bootstrap.manage_system is on; this box's /etc is not areted's to write." }
                 }
             }
 
-            (super::confirm::confirm_controls(
-                confirm_checked,
-                confirm_window,
-                errors.confirm_window.as_deref(),
-            ))
+            (super::confirm::confirm_controls(confirm_checked))
         }
 
         button
@@ -234,14 +234,7 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let hostname = form.hostname.trim().to_ascii_lowercase();
     let domain = form.domain.trim().to_ascii_lowercase();
 
-    let mut errors = validate(&hostname, &domain);
-    let window = match super::confirm::parse_window(&form.confirm_window) {
-        Ok(window) => window,
-        Err(e) => {
-            errors.confirm_window = Some(e);
-            std::time::Duration::ZERO
-        }
-    };
+    let errors = validate(&hostname, &domain);
     if errors.has_errors() {
         // 200 with the fragment re-rendered in place: a validation
         // failure is a page state, not a protocol error.
@@ -250,7 +243,6 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             &domain,
             sw.store.manages_system(),
             !form.confirm_required.is_empty(),
-            &form.confirm_window,
             &errors,
         )));
         return;
@@ -271,20 +263,16 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         }
     }
 
-    let Ok(armed) = super::confirm::commit_and_respond(
-        sw,
-        new_config,
-        !form.confirm_required.is_empty(),
-        window,
-        res,
-    ) else {
+    let Ok(armed) =
+        super::confirm::commit_and_respond(sw, new_config, !form.confirm_required.is_empty(), res)
+    else {
         return;
     };
 
     let trigger = if armed.is_some() {
         let msg = format!(
             "applied — confirm within {} s or the settings revert",
-            window.as_secs()
+            super::confirm::WINDOW.as_secs()
         );
         serde_json::json!({ "showToast": { "message": msg, "level": "success" }, "pendingChanged": {} })
     } else {
@@ -299,7 +287,6 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         &running.system.domain,
         sw.store.manages_system(),
         false,
-        "",
         &FieldErrors::default(),
     )));
 
@@ -333,8 +320,6 @@ struct MgmtValues {
     /// lockout surface commit-confirmed exists for.
     #[serde(default)]
     confirm_required: String,
-    #[serde(default)]
-    confirm_window: String,
 }
 
 impl MgmtValues {
@@ -374,7 +359,6 @@ impl MgmtValues {
             ipv6_address,
             dns: m.addressing.dns.iter().join(" "),
             confirm_required: "on".into(),
-            confirm_window: String::new(),
         }
     }
 }
@@ -386,7 +370,6 @@ struct MgmtErrors {
     ipv4_gateway: Option<String>,
     ipv6_address: Option<String>,
     dns: Option<String>,
-    confirm_window: Option<String>,
 }
 
 impl MgmtErrors {
@@ -396,7 +379,6 @@ impl MgmtErrors {
             || self.ipv4_gateway.is_some()
             || self.ipv6_address.is_some()
             || self.dns.is_some()
-            || self.confirm_window.is_some()
     }
 }
 
@@ -506,13 +488,13 @@ fn management_form(
         }
         form id="mgmt-form" {
             label for="mgmt_name" {
-                "Interface"
+                span data-tooltip="Leave empty for no OOB interface" { "Interface" }
                 input
                     type="text"
                     id="mgmt_name"
                     name="name"
                     value=(v.name)
-                    placeholder="eth0 — empty for no OOB interface"
+                    placeholder="eth0"
                     aria-invalid=[errors.name.as_ref().map(|_| "true")];
                 @if let Some(err) = &errors.name {
                     small { (err) }
@@ -563,13 +545,13 @@ fn management_form(
                 }
             }
             label for="ipv6_address" {
-                "IPv6 address/prefix"
+                span data-tooltip="Static only; the default route comes from RA" { "IPv6 address/prefix" }
                 input
                     type="text"
                     id="ipv6_address"
                     name="ipv6_address"
                     value=(v.ipv6_address)
-                    placeholder="2001:db8::2/64 (Static only; default route comes from RA)"
+                    placeholder="2001:db8::2/64"
                     aria-invalid=[errors.ipv6_address.as_ref().map(|_| "true")];
                 @if let Some(err) = &errors.ipv6_address {
                     small { (err) }
@@ -577,24 +559,20 @@ fn management_form(
             }
 
             label for="dns" {
-                "DNS servers"
+                span data-tooltip="Overrides lease/RA DNS" { "DNS servers" }
                 input
                     type="text"
                     id="dns"
                     name="dns"
                     value=(v.dns)
-                    placeholder="10.0.0.53 2001:db8::53 — overrides lease/RA DNS"
+                    placeholder="10.0.0.53 2001:db8::53"
                     aria-invalid=[errors.dns.as_ref().map(|_| "true")];
                 @if let Some(err) = &errors.dns {
                     small { (err) }
                 }
             }
 
-            (super::confirm::confirm_controls(
-                !v.confirm_required.is_empty(),
-                &v.confirm_window,
-                errors.confirm_window.as_deref(),
-            ))
+            (super::confirm::confirm_controls(!v.confirm_required.is_empty()))
         }
 
         p { small { "Applying reconfigures the management interface — allow ~10 seconds. If the address changes, reconnect at the new one." } }
@@ -626,14 +604,9 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
     let sw = &mut *guard;
     let owned = !sw.store.running().system.management.is_empty();
 
-    let (entry, window) = match (
-        build_management(&values),
-        super::confirm::parse_window(&values.confirm_window),
-    ) {
-        (Ok(entry), Ok(window)) => (entry, window),
-        (entry, window) => {
-            let mut errors = entry.err().map(|b| *b).unwrap_or_default();
-            errors.confirm_window = window.err();
+    let entry = match build_management(&values) {
+        Ok(entry) => entry,
+        Err(errors) => {
             res.render(Fragment(management_form(
                 &values,
                 owned,
@@ -654,7 +627,6 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
         sw,
         new_config,
         !values.confirm_required.is_empty(),
-        window,
         res,
     ) else {
         return;
@@ -663,7 +635,7 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
     let toast = if armed.is_some() {
         format!(
             "applied — confirm within {} s or the addressing reverts; the interface reconfigures for a few seconds",
-            window.as_secs()
+            super::confirm::WINDOW.as_secs()
         )
     } else {
         "management addressing saved — the interface reconfigures for a few seconds".into()

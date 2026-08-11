@@ -52,6 +52,13 @@ impl Page {
                         }
                         .htmx-request .htmx-label { visibility: hidden; }
 
+                        /* Pico tooltips are nowrap+ellipsis; ours are sentences. */
+                        [data-tooltip]::before {
+                            white-space: normal;
+                            width: max-content;
+                            max-width: min(22rem, 80vw);
+                        }
+
                         @keyframes fan-spin { to { transform: rotate(360deg); } }
                         .fan-spin { animation: fan-spin 1.2s linear infinite; }
                         @media (prefers-reduced-motion: reduce) {
