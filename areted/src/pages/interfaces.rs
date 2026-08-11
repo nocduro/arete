@@ -530,22 +530,23 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     );
     res.headers_mut()
         .insert("HX-Reswap", "outerHTML".parse().unwrap());
-    let trigger = if armed.is_some() {
+    if armed.is_some() {
         let msg = format!(
-            "applied — confirm within {} s or the port reverts",
+            "applied: confirm within {}s",
             super::confirm::WINDOW.as_secs()
         );
-        serde_json::json!({
-            "closeDialog": {},
-            "showToast": { "message": msg, "level": "success" },
-            "pendingChanged": {}
-        })
-        .to_string()
+        crate::page::hx_trigger(
+            res,
+            &serde_json::json!({
+                "closeDialog": {},
+                "showToast": { "message": msg, "level": "success" },
+                "pendingChanged": {}
+            }),
+        );
     } else {
-        "closeDialog".to_string()
-    };
-    res.headers_mut()
-        .insert("HX-Trigger", trigger.parse().unwrap());
+        res.headers_mut()
+            .insert("HX-Trigger", "closeDialog".parse().unwrap());
+    }
     let cfg = sw
         .store
         .running()

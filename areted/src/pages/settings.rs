@@ -271,15 +271,14 @@ pub async fn edit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
 
     let trigger = if armed.is_some() {
         let msg = format!(
-            "applied — confirm within {} s or the settings revert",
+            "applied: confirm within {}s",
             super::confirm::WINDOW.as_secs()
         );
         serde_json::json!({ "showToast": { "message": msg, "level": "success" }, "pendingChanged": {} })
     } else {
         serde_json::json!({ "showToast": { "message": "settings saved", "level": "success" } })
     };
-    res.headers_mut()
-        .insert("HX-Trigger", trigger.to_string().parse().unwrap());
+    crate::page::hx_trigger(res, &trigger);
 
     let running = sw.store.running();
     res.render(Fragment(identity_form(
@@ -634,7 +633,7 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
 
     let toast = if armed.is_some() {
         format!(
-            "applied — confirm within {} s or the addressing reverts; the interface reconfigures for a few seconds",
+            "applied: confirm within {}s. The interface will reconfigure in a few seconds.",
             super::confirm::WINDOW.as_secs()
         )
     } else {
@@ -647,8 +646,7 @@ pub async fn edit_management(depot: &mut Depot, req: &mut Request, res: &mut Res
     } else {
         serde_json::json!({ "showToast": { "message": toast, "level": "success" } })
     };
-    res.headers_mut()
-        .insert("HX-Trigger", trigger.to_string().parse().unwrap());
+    crate::page::hx_trigger(res, &trigger);
 
     let running = sw.store.running();
     res.render(Fragment(management_form(

@@ -135,6 +135,26 @@ impl Scribe for Page {
     }
 }
 
+/// Set the HX-Trigger response header from a JSON value, escaping
+/// non-ASCII as \uXXXX. Browsers decode header bytes as Latin-1, so
+/// raw UTF-8 in the value (an em dash in a toast) arrives as mojibake.
+pub fn hx_trigger(res: &mut Response, json: &serde_json::Value) {
+    let mut out = String::new();
+    for c in json.to_string().chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            // Escapes are only valid inside JSON string literals, and
+            // that is the only place serialization puts non-ASCII.
+            let mut buf = [0u16; 2];
+            for unit in c.encode_utf16(&mut buf) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    res.headers_mut().insert("HX-Trigger", out.parse().unwrap());
+}
+
 /// A bare HTML fragment (no `<html>`/`<head>`/`<body>` wrapper) for htmx partial responses.
 pub struct Fragment(pub Markup);
 
@@ -145,5 +165,24 @@ impl Scribe for Fragment {
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
         let _ = res.write_body(self.0.into_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pins the header escaping: pure ASCII on the wire, and the text —
+    /// em dash, astral plane and all — round-trips through JSON.
+    #[test]
+    fn hx_trigger_header_is_ascii_and_round_trips() {
+        let mut res = Response::new();
+        let json = serde_json::json!({ "showToast": { "message": "applied — ok 🚀" } });
+        hx_trigger(&mut res, &json);
+
+        let value = res.headers().get("HX-Trigger").unwrap();
+        assert!(value.as_bytes().is_ascii());
+        let parsed: serde_json::Value = serde_json::from_str(value.to_str().unwrap()).unwrap();
+        assert_eq!(parsed["showToast"]["message"], "applied — ok 🚀");
     }
 }

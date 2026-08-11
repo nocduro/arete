@@ -91,15 +91,50 @@ fn banner_markup(pending: Option<&PendingView>) -> Markup {
         .saturating_duration_since(std::time::Instant::now())
         .as_secs();
     html! {
+        // The banner's styles travel with it: browsers apply body
+        // style elements and htmx swaps them in, so pages without a
+        // pending window never carry this CSS.
+        style {"
+            #commit-banner mark {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 0.5rem 1rem;
+                padding: 0.5rem 1rem;
+                margin-top: 0.5rem;
+                border-radius: var(--pico-border-radius);
+            }
+            #commit-banner .commit-msg { flex: 1 1 auto; }
+            #commit-banner .commit-actions {
+                display: flex;
+                gap: 0.5rem;
+            }
+            #commit-banner button {
+                width: auto;
+                margin-bottom: 0;
+                padding: 0.25rem 1rem;
+            }
+            #commit-countdown {
+                display: inline-block;
+                text-align: right;
+                font-variant-numeric: tabular-nums;
+            }
+        "}
         mark {
-            "Unconfirmed change — reverts in "
-            span id="commit-countdown" data-remaining=(secs) { (secs) }
-            " s unless confirmed. A reboot also reverts it. "
-            button hx-post="/commit/confirm" hx-vals=(id_vals(&p.id))
-                hx-target="#commit-banner" hx-swap="innerHTML" { "Confirm" }
-            " "
-            button .secondary hx-post="/commit/cancel" hx-vals=(id_vals(&p.id))
-                hx-target="#commit-banner" hx-swap="innerHTML" { "Cancel" }
+            span .commit-msg {
+                "Unconfirmed change reverts in "
+                // The digit slot is sized once at render so shrinking
+                // counts (100 → 99) don't shift the text after it.
+                span id="commit-countdown" data-remaining=(secs)
+                    style=(format!("min-width:{}ch", secs.to_string().len())) { (secs) }
+                "s unless confirmed."
+            }
+            span .commit-actions {
+                button hx-post="/commit/confirm" hx-vals=(id_vals(&p.id))
+                    hx-target="#commit-banner" hx-swap="innerHTML" { "Confirm" }
+                button .secondary hx-post="/commit/cancel" hx-vals=(id_vals(&p.id))
+                    hx-target="#commit-banner" hx-swap="innerHTML" { "Cancel" }
+            }
         }
         // Cosmetic countdown; at zero the store's timer has reverted,
         // so a full reload both clears the banner and un-stales every
@@ -140,8 +175,7 @@ struct IdForm {
 
 fn toast(res: &mut Response, message: &str, level: &str) {
     let json = serde_json::json!({ "showToast": { "message": message, "level": level } });
-    res.headers_mut()
-        .insert("HX-Trigger", json.to_string().parse().unwrap());
+    crate::page::hx_trigger(res, &json);
 }
 
 #[handler]
@@ -186,9 +220,11 @@ pub async fn cancel(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         Ok(()) => {
             // A full reload: the banner disappears and the reverted
             // values reappear in every form, with no fragment
-            // bookkeeping per page.
+            // bookkeeping per page. The empty body still needs a
+            // content type or salvo logs a warning per request.
             res.headers_mut()
                 .insert("HX-Refresh", "true".parse().unwrap());
+            res.render(Fragment(html! {}));
             return;
         }
         Err(e @ (RevertError::NoPending | RevertError::WrongId { .. })) => {
