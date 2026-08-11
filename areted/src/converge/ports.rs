@@ -482,9 +482,8 @@ pub fn reconcile_all(
 ) -> Result<(), Vec<PortsError>> {
     let plans = plan_all(bridge_name, desired_ports, actual_ports)?;
 
-    // Apply keeps going after a per-port failure: the ports are
-    // independent, and converging the rest beats stopping at the first
-    // EINVAL. Everything that can be rejected up front already was, in
+    // One bad port doesn't stop the others ("no hostages",
+    // config/mod.rs); everything rejectable up front already was, in
     // plan_all.
     let mut errors: Vec<PortsError> = Vec::new();
     for plan in &plans {
