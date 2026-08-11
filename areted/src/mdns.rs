@@ -514,10 +514,8 @@ enum Dest {
     Multicast,
     /// Multicast answer to another host probing for a name we own
     /// (§8.1: qtype ANY plus the proposed records in the authority
-    /// section). §6 exempts these from the once-per-second rule, and
-    /// the exemption matters: a prober sends three probes 250ms apart
-    /// and claims the name if all three go unanswered, so a single
-    /// second of suppression is enough to hand our name away.
+    /// section). §6 exempts these from the once-per-second rule (see
+    /// `PROBE_INTERVAL`).
     ProbeReply,
     /// Unicast back to the querier: legacy queries (source port not
     /// 5353) and QU questions (RFC 6762 §5.4).
@@ -853,13 +851,10 @@ fn build_response(
 // --- Rate limiting -----------------------------------------------
 
 /// RFC 6762 §6: a record MUST NOT be multicast more than once per
-/// second. The rule is per record, not per response. One timestamp
-/// for everything (the first cut of this limiter) silently broke the
-/// enumerate-then-browse flow every network scanner uses: we answer
-/// `_services._dns-sd._udp`, the follow-up `_https._tcp` browse lands
-/// half a second later, and the limiter counts the enumeration answer
-/// against a response that shares no records with it. Instead,
-/// records that always travel in the same response share a timestamp:
+/// second. The rule is per record, not per response — one shared
+/// timestamp would count an answer against a later response that
+/// shares no records with it. Records that always travel in the same
+/// response share a timestamp:
 const MCAST_INTERVAL: Duration = Duration::from_secs(1);
 /// The interlinked set: host A/AAAA, browse PTR, SRV, TXT. A browse
 /// answer carries the others as additionals (RFC 6763 §12), so these
@@ -895,10 +890,12 @@ impl Wants {
 /// of each other, and a flat interval would answer one and drop two.
 const UNICAST_INTERVAL: Duration = Duration::from_millis(20);
 const UNICAST_BURST: u32 = 4;
-/// Probe replies escape the once-per-second rule (§6) but not all
-/// limits: 100ms lets a real prober's three 250ms-spaced probes all
-/// through, while capping what a forged probe flood can extract at
-/// 10/s per family.
+/// Probe replies escape the once-per-second rule (§6), and the
+/// exemption matters: a prober sends three probes 250ms apart and
+/// claims the name if all three go unanswered, so a single second of
+/// suppression is enough to hand our name away. 100ms lets a real
+/// prober's three probes all through, while capping what a forged
+/// probe flood can extract at 10/s per family.
 const PROBE_INTERVAL: Duration = Duration::from_millis(100);
 
 struct RateState {
@@ -1028,9 +1025,8 @@ impl Link {
             let _ = self.v4.send_to(out, self.group_v4).await;
             let _ = self.v6.send_to(out, self.group_v6).await;
             // Announcements are required and so are not gated on the
-            // limiter, but they still put the whole record set on the
-            // wire — book them, or a query arriving just behind draws
-            // a duplicate multicast of what everyone just heard.
+            // limiter — but they still put the whole record set on the
+            // wire, so book them.
             rate.note_multicast(Instant::now());
         }
     }
@@ -1072,15 +1068,10 @@ async fn responder(
     https_port: u16,
     state: &crate::state::ConfigReader,
 ) -> std::io::Result<()> {
-    // The hostname comes from the config snapshot — the same source the
-    // system apply drives /etc/hostname from — and is re-checked on the
-    // refresh tick, so a rename commit shows up in mDNS without a
-    // restart. The ifindex IS read once and held: if the management
-    // interface were destroyed and recreated it would come back with a
-    // new index while our sockets stay bound by name — the address dump
-    // would then key on a stale index and on_link would reject
-    // everyone. That doesn't happen to a physical eth0, and handling it
-    // would need a netlink link subscription.
+    // The hostname comes from the config snapshot and is re-checked on
+    // the refresh tick, so a rename commit shows up in mDNS without a
+    // restart. The ifindex is read once and held: a physical eth0
+    // keeps its index for the process lifetime.
     //
     // Lowercased because DNS comparisons are case-insensitive and every
     // other producer of this name (files, DHCP) uses lowercase.
@@ -1143,6 +1134,8 @@ async fn responder(
                             tracing::info!("mdns: address dump recovered");
                         }
                         if next != addrs {
+                            // Swap in the new set, then diff the old
+                            // against it for goodbyes.
                             let gone = std::mem::replace(&mut addrs, next).removed(&addrs);
                             if !gone.is_empty() {
                                 link.goodbye(&mut out, &names, &gone).await;
@@ -1639,7 +1632,7 @@ mod tests {
         // enumerate service types, then browse what came back a few
         // hundred ms later. The browse response shares no records
         // with the enumeration answer, so it must not be suppressed
-        // by it — a single shared timestamp did exactly that.
+        // by it.
         let t0 = Instant::now();
         let mut rate = RateState::new(t0);
         let enumeration = Wants {
@@ -1929,9 +1922,8 @@ mod tests {
 
     #[test]
     fn probe_replies_are_not_starved_by_the_one_per_second_rule() {
-        // §6 exempts probe replies precisely because a prober gives up
-        // after three tries 250ms apart. A multicast a moment earlier
-        // must not silently cost us the name.
+        // §6 exempts probe replies (see PROBE_INTERVAL): a multicast a
+        // moment earlier must not silently cost us the name.
         let t0 = Instant::now();
         let mut rate = RateState::new(t0);
         assert!(rate.allow(&Dest::Multicast, GROUP_MAIN, 0, t0));
