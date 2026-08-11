@@ -208,7 +208,6 @@ impl AttributeVisitor for RouteAttrVisitor {
                 self.builder.priority = Some(attr_u32(data)?);
             }
             RTA_TABLE => {
-                // Extended table ID (u32) supersedes the u8 table in RtMsg
                 self.builder.table_ext = Some(attr_u32(data)?);
             }
             _ => {}

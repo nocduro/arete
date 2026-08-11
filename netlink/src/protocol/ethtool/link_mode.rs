@@ -86,8 +86,7 @@ pub struct EthtoolLinkMode<'a> {
     /// that map to a speed in [`speed_for_mode_bit`]; flag bits like Pause,
     /// FEC, and port types are excluded). This is what `LinkModesConfig::Auto`
     /// wants: setting exactly these bits in the advertising mask restores
-    /// "autonegotiate every speed" while leaving the flag bits untouched
-    /// — the same masked update the ethtool CLI performs for `autoneg on`.
+    /// "autonegotiate every speed" while leaving the flag bits untouched.
     pub supported_speed_bits: BVec<'a, u32>,
 }
 
@@ -358,7 +357,6 @@ pub fn build_linkmodes_get_request(
     };
     genlhdr.write_to(buf);
 
-    // Nested header with dev_index to select the interface
     let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
     write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
     write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
@@ -390,7 +388,6 @@ pub fn build_linkmodes_get_by_name_request(
     };
     genlhdr.write_to(buf);
 
-    // Nested header with dev_name to select the interface
     let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
     write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
     write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
@@ -417,10 +414,8 @@ pub enum LinkModesConfig<'a> {
     /// Enable autoneg, additionally advertising these link-mode bit
     /// indices. Listed bits are set in the advertising mask; every other
     /// bit — Pause, FEC, port types, already-advertised speeds — is
-    /// preserved. This mirrors what the ethtool CLI does for a bare
-    /// `autoneg on`: it advertises `supported & <real speed modes>` and
-    /// leaves the flag bits alone, so e.g. a pause advertisement disabled
-    /// via `ethtool -A` stays disabled.
+    /// preserved (the masked update [`write_bitset_verbose_set_indices`]
+    /// documents).
     ///
     /// Pass the port's `supported_speed_bits` from a GET to advertise
     /// every speed. It cannot be empty: bare AUTONEG=1 leaves the
@@ -431,9 +426,7 @@ pub enum LinkModesConfig<'a> {
 }
 
 /// Build an ETHTOOL_MSG_LINKMODES_SET request for an interface by index.
-///
-/// NLM_F_ACK is required: the kernel only replies to a successful SET when
-/// an ACK is requested, so without it receive() would block forever.
+/// NLM_F_ACK is required (see its doc).
 pub fn build_linkmodes_set_request(
     buf: &mut Vec<u8>,
     seq: u32,
@@ -524,8 +517,7 @@ pub fn parse_linkmodes_dump<'a>(
         Ok(())
     })?;
 
-    // Sort by index so by_index can binary-search. Memory is O(modes),
-    // independent of how large the dev_index values are.
+    // Sort by index so by_index can binary-search.
     modes.sort_unstable_by_key(|m| m.dev_index);
 
     Ok(EthtoolLinkModeDump { modes })

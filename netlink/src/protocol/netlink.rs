@@ -80,11 +80,15 @@ pub const NLMSG_MIN_TYPE: u16 = 0x10;
 
 pub const NLM_F_REQUEST: u16 = 0x01;
 pub const NLM_F_MULTI: u16 = 0x02;
+/// The kernel only replies to a successful SET when an ACK is
+/// requested; without this flag a receive() would block forever.
 pub const NLM_F_ACK: u16 = 0x04;
 pub const NLM_F_ROOT: u16 = 0x100;
 pub const NLM_F_MATCH: u16 = 0x200;
 pub const NLM_F_DUMP: u16 = NLM_F_ROOT | NLM_F_MATCH;
 pub const NLM_F_CREATE: u16 = 0x400;
+/// Same bit as NLM_F_MATCH: the kernel overloads 0x200 by direction
+/// (GET dumps vs NEW requests).
 pub const NLM_F_EXCL: u16 = 0x200;
 pub const NLM_F_APPEND: u16 = 0x800;
 

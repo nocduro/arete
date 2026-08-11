@@ -329,8 +329,6 @@ pub fn build_fec_set_request(
     config: FecConfig,
 ) -> usize {
     let start = buf.len();
-    // NLM_F_ACK is required: the kernel only replies to a successful SET when
-    // an ACK is requested, so without it receive() would block forever.
     let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_ACK, seq);
 
     let genlhdr = GeNlMsgHeader {
@@ -340,7 +338,6 @@ pub fn build_fec_set_request(
     };
     genlhdr.write_to(buf);
 
-    // Header with device name
     let nested = begin_nested(buf, ETHTOOL_A_FEC_HEADER);
     write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
     let len = buf.len();
@@ -348,14 +345,12 @@ pub fn build_fec_set_request(
 
     match config {
         FecConfig::Manual(mode) => {
-            // Set the single mode, disable auto
             if let Some(kernel_name) = mode.kernel_name() {
                 write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
             }
             write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 0);
         }
         FecConfig::Auto => {
-            // Clear manual modes, enable auto
             write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[]);
             write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 1);
         }

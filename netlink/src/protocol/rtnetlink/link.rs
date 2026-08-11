@@ -289,7 +289,6 @@ impl<'a> AttributeVisitor for LinkInfoAttrVisitor<'a> {
             IFLA_INFO_KIND => {
                 let kind = attr_str_arena(self.arena, data)?;
                 self.kind = Some(kind);
-                // If we had pending data, parse it now
                 if let Some(pending) = self.pending_data.take() {
                     self.parse_info_data(kind, pending)?;
                 }
@@ -298,7 +297,6 @@ impl<'a> AttributeVisitor for LinkInfoAttrVisitor<'a> {
                 if let Some(kind) = self.kind {
                     self.parse_info_data(kind, data)?;
                 } else {
-                    // Stash data; we'll parse when kind arrives.
                     // Copy into arena since `data` borrows the recv buf.
                     let buf = self.arena.alloc_slice_copy(data);
                     self.pending_data = Some(buf);
@@ -359,13 +357,11 @@ impl AttributeVisitor for VlanDataVisitor {
 
 /// Parse an IFLA_STATS64 payload. Fields are native-endian u64s laid out in
 /// the order of `struct rtnl_link_stats64`. The struct has grown over kernel
-/// versions, so we bounds-check before each read and return None if truncated.
+/// versions, so the 80 bytes we read are bounds-checked up front; None if
+/// truncated.
 fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
-    // We read the first 10 u64s. Every kernel since stats64 was introduced has
-    // at least this many fields, but the struct has grown over versions, so we
-    // bounds-check the 80 bytes up front and return None on a truncated attr
-    // rather than panicking. chunks_exact then yields exactly-8-byte slices,
-    // so the try_into can't fail and the unwrap is infallible by construction.
+    // chunks_exact yields exactly-8-byte slices, so the try_into can't
+    // fail and the unwrap is infallible by construction.
     let mut it = data
         .get(..80)?
         .chunks_exact(8)
@@ -470,9 +466,7 @@ pub struct Bridge {
 }
 
 /// Dummy link kind. Obtained via `.dummy()`. Carries no kind-specific
-/// data: a dummy is a software netdev that accepts the attribute and
-/// enslavement operations a physical port does, which is what makes it
-/// a switch-port stand-in for tests inside a network namespace.
+/// data (see [`NetlinkRouteSocket::create_dummy`](crate::NetlinkRouteSocket::create_dummy)).
 pub struct Dummy;
 
 /// VLAN link kind. Obtained via `.vlan(parent_index, vid)`.
@@ -646,13 +640,11 @@ impl<'a> NewLink<'a, Vlan> {
     /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
     ///
     /// No IFLA_VLAN_PROTOCOL is written: the kernel defaults to 802.1Q, which
-    /// is the only protocol a management VLAN uses here. Writing it explicitly
-    /// would mean carrying a field with exactly one possible value.
+    /// is the only protocol a management VLAN uses here.
     pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
         let (start, header_offset) = self.begin_msg(buf, seq);
 
-        // The lower device. A vlan link with no IFLA_LINK is rejected with
-        // EINVAL, which is why `vlan()` demands it.
+        // The lower device.
         write_attr_u32(buf, IFLA_LINK, self.kind.parent);
 
         let linkinfo = begin_nested(buf, IFLA_LINKINFO);
@@ -903,9 +895,7 @@ pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>,
         Ok(())
     })?;
 
-    // Sort by index so by_index can binary-search. The kernel usually dumps in
-    // ascending index order already, making this close to a no-op, but we don't
-    // rely on that. Memory is O(interfaces), independent of the index values.
+    // Sort by index so by_index can binary-search.
     interfaces.sort_unstable_by_key(|i| i.index);
 
     Ok(LinkDump { interfaces })

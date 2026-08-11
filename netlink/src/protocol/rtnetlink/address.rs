@@ -161,7 +161,6 @@ impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
                 self.builder.label = Some(attr_str_arena(self.arena, data)?);
             }
             IFA_FLAGS => {
-                // Extended flags (u32) supersede the u8 flags in IfAddrMsg
                 self.builder.flags_ext = Some(attr_u32(data)?);
             }
             _ => {}
@@ -196,9 +195,8 @@ pub fn build_addr_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
 /// Build an RTM_GETADDR dump request filtered to a single interface by index.
 ///
 /// Same as the full dump but sets IfAddrMsg.index to the target ifindex.
-/// The kernel only honors this filter under strict checking (which our
-/// sockets enable) — without it, the field is silently ignored and the
-/// dump returns every address on every interface. This is still a dump
+/// The kernel only honors this filter under strict checking
+/// (NETLINK_GET_STRICT_CHK, which our sockets enable). This is still a dump
 /// (NLM_F_DUMP) because an interface can have multiple addresses. If the
 /// interface has no addresses, the kernel returns just NLMSG_DONE; if it
 /// doesn't exist, NLMSG_ERROR(-ENODEV).

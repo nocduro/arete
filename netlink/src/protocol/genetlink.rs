@@ -72,6 +72,7 @@ pub fn parse_family_id(data: &[u8]) -> Result<u16, ParseError> {
         let mut visitor = FamilyIdVisitor { family_id: None };
         walk_attributes(attr_data, &mut visitor)?;
 
+        // Last non-empty wins across a multi-message reply.
         if visitor.family_id.is_some() {
             family_id = visitor.family_id;
         }

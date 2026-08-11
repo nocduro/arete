@@ -61,15 +61,11 @@ impl NetlinkSocket {
             )
         };
         if ret < 0 {
-            // fd is dropped here automatically by OwnedFd
             return Err(TransportError::SocketBind(last_os_error()));
         }
 
-        // Strict checking (kernel 4.20+) makes the kernel honor and
-        // validate the filter fields in dump request headers. Without
-        // it, by-index dumps (RTM_GETADDR with ifa_index, RTM_GETNEIGH
-        // with NDA_IFINDEX) silently return unfiltered results, which
-        // callers would misread as the interface's own data. Fail hard
+        // Strict checking (see NETLINK_GET_STRICT_CHK): without it
+        // by-index dumps silently return unfiltered results. Fail hard
         // rather than degrade to that. Route sockets only: genetlink
         // does its own validation.
         if protocol == NETLINK_ROUTE {
@@ -279,4 +275,3 @@ impl NetlinkSocket {
         self.receive()
     }
 }
-// No manual Drop needed — OwnedFd closes the fd automatically.

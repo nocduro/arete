@@ -237,7 +237,10 @@ impl NetlinkRouteSocket {
         self.exec_ack()
     }
 
-    /// Create a VLAN subinterface over `parent_index`.
+    /// Create a VLAN subinterface over `parent_index`. Created admin-down
+    /// on purpose: asking for IFF_UP in the create fails with ENETDOWN
+    /// while the parent is down. The caller ups it afterwards (the kernel
+    /// also ups every vlan when its lower device transitions to up).
     pub fn create_vlan(
         &mut self,
         name: &str,
@@ -628,10 +631,8 @@ impl SwitchManager {
         self.route.create_bridge(name, vlan_filtering)
     }
 
-    /// Create a VLAN subinterface over `parent_index`. Created admin-down on
-    /// purpose: asking for IFF_UP in the create fails with ENETDOWN while the
-    /// parent is down. The caller ups it afterwards (the kernel also ups every
-    /// vlan when its lower device transitions to up).
+    /// Create a VLAN subinterface over `parent_index`, admin-down.
+    /// See [`NetlinkRouteSocket::create_vlan`].
     pub fn create_vlan(
         &mut self,
         name: &str,

@@ -182,8 +182,7 @@ pub fn parse_bridge_vlan_dump<'a>(
         Ok(())
     })?;
 
-    // Sort by index so by_index can binary-search. Memory is O(entries),
-    // independent of how large the index values are.
+    // Sort by index so by_index can binary-search.
     entries.sort_unstable_by_key(|e| e.index);
 
     Ok(BridgeVlanDump { entries })
