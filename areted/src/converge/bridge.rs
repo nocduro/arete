@@ -58,10 +58,9 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelBridge>, Bri
         .collect())
 }
 
-/// Drive the kernel's bridge devices to `desired`, imperatively — four
-/// cases don't earn an op vocabulary, and each helper logs what it does.
-/// [`BRIDGE_NAME`] is never deleted: attribute drift is fixed in place
-/// so a config apply doesn't flap the dataplane.
+/// Drive the kernel's bridge devices to `desired`; each helper logs
+/// what it does. [`BRIDGE_NAME`] is never deleted: attribute drift is
+/// fixed in place so a config apply doesn't flap the dataplane.
 ///
 /// Every other bridge is deleted, unconditionally. This box is a
 /// switch: it runs exactly one bridge, areted owns bridge lifecycle,
