@@ -159,49 +159,56 @@ impl AttributeVisitor for NeighAttrVisitor {
 
 // --- Request building ---
 
-/// Build an RTM_GETNEIGH dump request for all neighbours on all interfaces.
-///
-/// Uses AF_UNSPEC to get both IPv4 (ARP) and IPv6 (NDP) entries. The kernel
-/// returns one RTM_NEWNEIGH message per neighbour, terminated by NLMSG_DONE.
-pub fn build_neigh_dump_request(buf: &mut Vec<u8>, seq: u32) {
-    message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        let msg = NdMsg {
-            family: AF_UNSPEC,
-            _pad1: 0,
-            _pad2: 0,
-            ifindex: 0,
-            state: 0,
-            flags: 0,
-            nd_type: 0,
-        };
-        msg.write_to(buf);
-    });
+/// RTM_GETNEIGH dump: every neighbour on every interface, IPv4 (ARP) and
+/// IPv6 (NDP). The kernel returns one RTM_NEWNEIGH per neighbour.
+pub struct DumpNeighbours;
+
+impl Request for DumpNeighbours {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            let msg = NdMsg {
+                family: AF_UNSPEC,
+                _pad1: 0,
+                _pad2: 0,
+                ifindex: 0,
+                state: 0,
+                flags: 0,
+                nd_type: 0,
+            };
+            msg.write_to(buf);
+        });
+    }
 }
 
-/// Build an RTM_GETNEIGH dump request filtered to a single interface by index.
+/// RTM_GETNEIGH dump filtered to one interface.
 ///
-/// The filter is the NDA_IFINDEX attribute, not NdMsg.ifindex — under
+/// The filter is the NDA_IFINDEX attribute, not `NdMsg.ifindex` — under
 /// strict checking (which our sockets enable) the kernel rejects dump
 /// requests with a non-zero header ifindex, and without strict checking
-/// it ignores the field entirely. This is still a dump (NLM_F_DUMP)
-/// because an interface can have many neighbours. If the interface has
-/// no neighbours the kernel returns just NLMSG_DONE; if it doesn't
-/// exist, NLMSG_ERROR(-ENODEV).
-pub fn build_neigh_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
-    message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        let msg = NdMsg {
-            family: AF_UNSPEC,
-            _pad1: 0,
-            _pad2: 0,
-            ifindex: 0,
-            state: 0,
-            flags: 0,
-            nd_type: 0,
-        };
-        msg.write_to(buf);
+/// it ignores the field entirely. Still a dump (NLM_F_DUMP) because an
+/// interface can have many neighbours: none is just NLMSG_DONE, no such
+/// interface is ENODEV.
+pub struct GetNeighbours {
+    pub index: u32,
+}
 
-        write_attr_u32(buf, NDA_IFINDEX, index);
-    });
+impl Request for GetNeighbours {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            let msg = NdMsg {
+                family: AF_UNSPEC,
+                _pad1: 0,
+                _pad2: 0,
+                ifindex: 0,
+                state: 0,
+                flags: 0,
+                nd_type: 0,
+            };
+            msg.write_to(buf);
+
+            write_attr_u32(buf, NDA_IFINDEX, self.index);
+        });
+    }
 }
 
 // --- Parsing ---

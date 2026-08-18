@@ -22,7 +22,7 @@ use bumpalo::Bump;
 use netlink_arena::error::ParseError;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::{
-    IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK, build_link_dump_request,
+    DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK,
 };
 use netlink_arena::transport::sync_socket::NetlinkSocket;
 use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
@@ -60,16 +60,14 @@ impl<'a> AttributeVisitor for SampleVisitor<'a> {
             IFLA_IFNAME => {
                 self.builder.name = Some(attr_str_arena(self.arena, data)?);
             }
-            IFLA_STATS64 => {
-                // Fields are native-endian u64s. We only need rx_bytes (offset
-                // 16) and tx_bytes (offset 24). Guard on length since the
-                // struct has grown over kernel versions.
-                if data.len() >= 32 {
-                    self.builder.stats = Some(Stats {
-                        rx_bytes: u64::from_ne_bytes(data[16..24].try_into().unwrap()),
-                        tx_bytes: u64::from_ne_bytes(data[24..32].try_into().unwrap()),
-                    });
-                }
+            // Fields are native-endian u64s. We only need rx_bytes (offset
+            // 16) and tx_bytes (offset 24). Guard on length since the
+            // struct has grown over kernel versions.
+            IFLA_STATS64 if data.len() >= 32 => {
+                self.builder.stats = Some(Stats {
+                    rx_bytes: u64::from_ne_bytes(data[16..24].try_into().unwrap()),
+                    tx_bytes: u64::from_ne_bytes(data[24..32].try_into().unwrap()),
+                });
             }
             _ => {}
         }
@@ -78,10 +76,7 @@ impl<'a> AttributeVisitor for SampleVisitor<'a> {
 }
 
 fn dump_and_parse<'a>(sock: &mut NetlinkSocket, arena: &'a Bump) -> Vec<Sample<'a>> {
-    let seq = sock.next_seq();
-    sock.send_buf.clear();
-    build_link_dump_request(&mut sock.send_buf, seq);
-    let raw = sock.execute().expect("link dump failed");
+    let raw = sock.request(&DumpLinks).expect("link dump failed");
 
     let mut out = Vec::new();
     for_each_message(raw, |header, payload| {

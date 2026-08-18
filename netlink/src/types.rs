@@ -185,3 +185,10 @@ impl std::fmt::Display for Mac {
 pub fn format_mac(mac: &[u8; 6]) -> Mac {
     Mac(*mac)
 }
+
+/// The interface a single-interface request addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    Index(u32),
+    Name(&'a str),
+}

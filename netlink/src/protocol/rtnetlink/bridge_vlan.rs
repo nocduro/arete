@@ -126,22 +126,26 @@ impl<'a> AttributeVisitor for BridgeVlanAttrVisitor<'a> {
 
 // --- Request building ---
 
-/// Build a bridge VLAN dump request (RTM_GETLINK with AF_BRIDGE + BRVLAN filter).
-pub fn build_bridge_vlan_dump_request(buf: &mut Vec<u8>, seq: u32) {
-    message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        let ifinfo = IfInfoMsg {
-            family: AF_BRIDGE,
-            _pad: 0,
-            r#type: 0,
-            index: 0,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
+/// RTM_GETLINK dump with AF_BRIDGE and the BRVLAN filter: every port's VLANs.
+pub struct DumpBridgeVlans;
 
-        // Request bridge VLAN info via ext mask
-        write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
-    });
+impl Request for DumpBridgeVlans {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            let ifinfo = IfInfoMsg {
+                family: AF_BRIDGE,
+                _pad: 0,
+                r#type: 0,
+                index: 0,
+                flags: 0,
+                change: 0,
+            };
+            ifinfo.write_to(buf);
+
+            // Request bridge VLAN info via ext mask
+            write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
+        });
+    }
 }
 
 // --- Parsing ---
@@ -194,72 +198,76 @@ fn write_vlan_info(buf: &mut Vec<u8>, vid: u16, flags: u16) {
     write_attr(buf, IFLA_BRIDGE_VLAN_INFO, &data);
 }
 
-/// Build an RTM_SETLINK request to add one or more VLANs to a bridge port.
+/// RTM_SETLINK adding one or more VLANs to a bridge port.
 ///
-/// Each entry's `flags` should be a combination of `BridgeVlanEntry::PVID`
+/// Each entry's `flags` is a combination of `BridgeVlanEntry::PVID`
 /// and/or `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN. With
 /// `on_self` false the operation applies to the given interface only
 /// (matching `bridge vlan add` semantics); OR in `BridgeVlanEntry::MASTER`
 /// to also apply it to the bridge device itself. With `on_self` true the
 /// addressed device's own entries are edited — required when `index` *is*
 /// the bridge (see [`BRIDGE_FLAGS_SELF`]).
-pub fn build_vlan_add_request(
-    buf: &mut Vec<u8>,
-    seq: u32,
-    index: u32,
-    vlans: &[BridgeVlanEntry],
-    on_self: bool,
-) {
-    message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
-        let ifinfo = IfInfoMsg {
-            family: AF_BRIDGE,
-            _pad: 0,
-            r#type: 0,
-            index: index as i32,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
-
-        nested(buf, IFLA_AF_SPEC, |buf| {
-            if on_self {
-                write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
-            }
-            for vlan in vlans {
-                write_vlan_info(buf, vlan.vid, vlan.flags);
-            }
-        });
-    });
+pub struct AddBridgeVlans<'a> {
+    pub index: u32,
+    pub vlans: &'a [BridgeVlanEntry],
+    pub on_self: bool,
 }
 
-/// Build an RTM_DELLINK request to remove one or more VLANs from a bridge
-/// port (`on_self` false) or from the addressed device's own entries
-/// (`on_self` true — the bridge-device case, see [`BRIDGE_FLAGS_SELF`]).
-pub fn build_vlan_del_request(
-    buf: &mut Vec<u8>,
-    seq: u32,
-    index: u32,
-    vids: &[u16],
-    on_self: bool,
-) {
-    message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
-        let ifinfo = IfInfoMsg {
-            family: AF_BRIDGE,
-            _pad: 0,
-            r#type: 0,
-            index: index as i32,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
+impl Request for AddBridgeVlans<'_> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+            let ifinfo = IfInfoMsg {
+                family: AF_BRIDGE,
+                _pad: 0,
+                r#type: 0,
+                index: self.index as i32,
+                flags: 0,
+                change: 0,
+            };
+            ifinfo.write_to(buf);
 
-        nested(buf, IFLA_AF_SPEC, |buf| {
-            if on_self {
-                write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
-            }
-            for &vid in vids {
-                write_vlan_info(buf, vid, 0);
-            }
+            nested(buf, IFLA_AF_SPEC, |buf| {
+                if self.on_self {
+                    write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
+                }
+                for vlan in self.vlans {
+                    write_vlan_info(buf, vlan.vid, vlan.flags);
+                }
+            });
         });
-    });
+    }
+}
+
+/// RTM_DELLINK removing one or more VLANs from a bridge port (`on_self`
+/// false) or from the addressed device's own entries (`on_self` true —
+/// the bridge-device case, see [`BRIDGE_FLAGS_SELF`]).
+pub struct DelBridgeVlans<'a> {
+    pub index: u32,
+    pub vids: &'a [u16],
+    pub on_self: bool,
+}
+
+impl Request for DelBridgeVlans<'_> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+            let ifinfo = IfInfoMsg {
+                family: AF_BRIDGE,
+                _pad: 0,
+                r#type: 0,
+                index: self.index as i32,
+                flags: 0,
+                change: 0,
+            };
+            ifinfo.write_to(buf);
+
+            nested(buf, IFLA_AF_SPEC, |buf| {
+                if self.on_self {
+                    write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
+                }
+                for &vid in self.vids {
+                    write_vlan_info(buf, vid, 0);
+                }
+            });
+        });
+    }
 }

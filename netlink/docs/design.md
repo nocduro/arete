@@ -22,10 +22,11 @@ allocations regardless of interface count.
 ## The three layers
 
 ```
-protocol/    Pure functions. Build request bytes into a Vec, parse
-             response bytes out of a slice into arena-backed structs.
-             No I/O, no socket, no async — trivially testable against
-             captured fixtures.
+protocol/    Sans-IO. Requests are plain structs (`GetLink { target }`,
+             `SplitPort { .. }`) that write themselves into a Vec via
+             the `Request` trait; parsers read response bytes out of a
+             slice into arena-backed structs. No socket, no async —
+             trivially testable against captured fixtures.
 
 transport/   One type: a blocking AF_NETLINK socket owning its fd and
              its send/receive buffers. All unsafe blocks live here; the
@@ -39,7 +40,9 @@ lib.rs       Typed wrappers that pair the two: NetlinkRouteSocket and
 ```
 
 The load-bearing property is that the protocol layer is sans-IO: every
-parser takes `(&'a Bump, &[u8])` and every builder takes `&mut Vec<u8>`.
+parser takes `(&'a Bump, &[u8])` and every request writes into a
+`&mut Vec<u8>` (`Request::write`, or `GenlCommand::attrs` for a
+generic-netlink command, which `GenlMessage` wraps with the family id).
 The test suite exercises the interesting logic — framing, nested
 attributes, malformed input — with byte fixtures captured from real
 machines, no netlink access or root required.

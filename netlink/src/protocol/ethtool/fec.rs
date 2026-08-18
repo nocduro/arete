@@ -19,9 +19,12 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
 use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_nomask};
-use crate::protocol::ethtool::link_mode::{ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME};
+use crate::protocol::ethtool::link_mode::{
+    ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME, write_ethtool_header,
+};
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
+use crate::types::Target;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Ethtool command constant ---
@@ -228,44 +231,30 @@ impl<'a> AttributeVisitor for FecHeaderVisitor<'a> {
     }
 }
 
-// --- Request building ---
+// --- Requests ---
 
-/// Build an ETHTOOL_MSG_FEC_GET dump request for all interfaces.
-///
-/// Uses the resolved ethtool family ID. The kernel returns one response per
-/// interface that supports FEC, terminated by NLMSG_DONE.
-pub fn build_fec_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
-    genl_message(
-        buf,
-        req,
-        ETHTOOL_MSG_FEC_GET,
-        NLM_F_REQUEST | NLM_F_DUMP,
-        |_| {},
-    );
+/// ETHTOOL_MSG_FEC_GET dump: FEC settings of every interface that
+/// supports FEC.
+pub struct DumpFec;
+
+impl GenlCommand for DumpFec {
+    const CMD: u8 = ETHTOOL_MSG_FEC_GET;
+    const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    fn attrs(&self, _buf: &mut Vec<u8>) {}
 }
 
-/// Build an ETHTOOL_MSG_FEC_GET request for a single interface by index.
-///
-/// Includes a nested ETHTOOL_A_FEC_HEADER with ETHTOOL_A_HEADER_DEV_INDEX.
-/// The kernel returns a single response, or NLMSG_ERROR(-ENODEV/-EOPNOTSUPP)
-/// if the interface doesn't exist or doesn't support FEC.
-pub fn build_fec_get_request(buf: &mut Vec<u8>, req: GenlRequest, index: u32) {
-    genl_message(buf, req, ETHTOOL_MSG_FEC_GET, NLM_F_REQUEST, |buf| {
-        nested(buf, ETHTOOL_A_FEC_HEADER, |buf| {
-            write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
-        });
-    });
+/// ETHTOOL_MSG_FEC_GET for one interface. The kernel returns one reply,
+/// or ENODEV / EOPNOTSUPP.
+pub struct GetFec<'a> {
+    pub target: Target<'a>,
 }
 
-/// Build an ETHTOOL_MSG_FEC_GET request for a single interface by name.
-///
-/// Includes a nested ETHTOOL_A_FEC_HEADER with ETHTOOL_A_HEADER_DEV_NAME.
-pub fn build_fec_get_by_name_request(buf: &mut Vec<u8>, req: GenlRequest, name: &str) {
-    genl_message(buf, req, ETHTOOL_MSG_FEC_GET, NLM_F_REQUEST, |buf| {
-        nested(buf, ETHTOOL_A_FEC_HEADER, |buf| {
-            write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
-        });
-    });
+impl GenlCommand for GetFec<'_> {
+    const CMD: u8 = ETHTOOL_MSG_FEC_GET;
+    const FLAGS: u16 = NLM_F_REQUEST;
+    fn attrs(&self, buf: &mut Vec<u8>) {
+        write_ethtool_header(buf, ETHTOOL_A_FEC_HEADER, Some(self.target), 0);
+    }
 }
 
 // --- FEC configuration for SET ---
@@ -281,54 +270,50 @@ pub enum FecConfig {
     Auto,
 }
 
-// --- SET request building ---
+// --- SET request ---
 
-/// Build an ETHTOOL_MSG_FEC_SET request for an interface by name.
+/// ETHTOOL_MSG_FEC_SET for one interface by name.
 ///
-/// `FecConfig::Manual(mode)` sets that mode and disables auto.
+/// `FecConfig::Manual(mode)` sets that mode and disables auto;
 /// `FecConfig::Auto` enables auto and clears manual modes.
-///
-/// `FecConfig::Manual(FecMode::Unknown(_))` returns
-/// [`ParseError::UnsupportedValue`] — Unknown has no kernel name, so
-/// encoding it would send only `AUTO=0`.
-pub fn build_fec_set_request(
-    buf: &mut Vec<u8>,
-    req: GenlRequest,
-    name: &str,
-    config: FecConfig,
-) -> Result<(), ParseError> {
-    // Reject before writing so a failed call leaves `buf` untouched.
-    let manual_name = match config {
-        FecConfig::Manual(mode) => Some(
-            mode.kernel_name()
-                .ok_or(ParseError::UnsupportedValue("unknown FEC mode"))?,
-        ),
-        FecConfig::Auto => None,
-    };
+pub struct SetFec<'a> {
+    name: &'a str,
+    /// Kernel bitset name of the manual mode; `None` means auto.
+    manual: Option<&'static str>,
+}
 
-    genl_message(
-        buf,
-        req,
-        ETHTOOL_MSG_FEC_SET,
-        NLM_F_REQUEST | NLM_F_ACK,
-        |buf| {
-            nested(buf, ETHTOOL_A_FEC_HEADER, |buf| {
-                write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
-            });
+impl<'a> SetFec<'a> {
+    /// `FecConfig::Manual(FecMode::Unknown(_))` is
+    /// [`ParseError::UnsupportedValue`]: Unknown has no kernel name, so
+    /// encoding it would send only `AUTO=0`.
+    pub fn new(name: &'a str, config: FecConfig) -> Result<Self, ParseError> {
+        let manual = match config {
+            FecConfig::Manual(mode) => Some(
+                mode.kernel_name()
+                    .ok_or(ParseError::UnsupportedValue("unknown FEC mode"))?,
+            ),
+            FecConfig::Auto => None,
+        };
+        Ok(Self { name, manual })
+    }
+}
 
-            match manual_name {
-                Some(kernel_name) => {
-                    write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
-                    write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 0);
-                }
-                None => {
-                    write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[]);
-                    write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 1);
-                }
+impl GenlCommand for SetFec<'_> {
+    const CMD: u8 = ETHTOOL_MSG_FEC_SET;
+    const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    fn attrs(&self, buf: &mut Vec<u8>) {
+        write_ethtool_header(buf, ETHTOOL_A_FEC_HEADER, Some(Target::Name(self.name)), 0);
+        match self.manual {
+            Some(kernel_name) => {
+                write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
+                write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 0);
             }
-        },
-    );
-    Ok(())
+            None => {
+                write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[]);
+                write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 1);
+            }
+        }
+    }
 }
 
 /// Parse a FEC SET response. The kernel responds with NLMSG_ERROR where

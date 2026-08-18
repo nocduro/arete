@@ -4,15 +4,18 @@ use netlink_arena::error::ParseError;
 use netlink_arena::protocol::ethtool::fec::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
+use netlink_arena::types::Target;
 
 /// Fake ethtool family ID for tests.
 const FAKE_FAMILY_ID: u16 = 0x15;
 
-fn req(seq: u32) -> GenlRequest {
-    GenlRequest {
+/// Write `cmd` addressed to the fake family with sequence number `seq`.
+fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl GenlCommand) {
+    GenlMessage {
         family_id: FAKE_FAMILY_ID,
-        seq,
+        cmd,
     }
+    .write(buf, seq);
 }
 
 // ---- Helpers ----
@@ -118,7 +121,7 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_fec_dump_request_valid() {
     let mut buf = Vec::new();
-    build_fec_dump_request(&mut buf, req(1));
+    write(&mut buf, 1, &DumpFec);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -130,7 +133,13 @@ fn build_fec_dump_request_valid() {
 #[test]
 fn build_fec_get_request_has_nested_index() {
     let mut buf = Vec::new();
-    build_fec_get_request(&mut buf, req(3), 42);
+    write(
+        &mut buf,
+        3,
+        &GetFec {
+            target: Target::Index(42),
+        },
+    );
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -149,7 +158,13 @@ fn build_fec_get_request_has_nested_index() {
 #[test]
 fn build_fec_get_by_name_request_has_nested_name() {
     let mut buf = Vec::new();
-    build_fec_get_by_name_request(&mut buf, req(4), "swp1");
+    write(
+        &mut buf,
+        4,
+        &GetFec {
+            target: Target::Name("swp1"),
+        },
+    );
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.flags, NLM_F_REQUEST);
@@ -425,7 +440,8 @@ fn fec_modes_unknown_name_ignored() {
 #[test]
 fn build_fec_set_manual_rs() {
     let mut buf = Vec::new();
-    build_fec_set_request(&mut buf, req(1), "swp1", FecConfig::Manual(FecMode::Rs)).unwrap();
+    let set = SetFec::new("swp1", FecConfig::Manual(FecMode::Rs)).unwrap();
+    write(&mut buf, 1, &set);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -438,7 +454,8 @@ fn build_fec_set_manual_rs() {
 #[test]
 fn build_fec_set_auto() {
     let mut buf = Vec::new();
-    build_fec_set_request(&mut buf, req(2), "swp1", FecConfig::Auto).unwrap();
+    let set = SetFec::new("swp1", FecConfig::Auto).unwrap();
+    write(&mut buf, 2, &set);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -447,22 +464,12 @@ fn build_fec_set_auto() {
 }
 
 #[test]
-fn build_fec_set_manual_unknown_is_an_error() {
-    let mut buf = Vec::new();
-    let result = build_fec_set_request(
-        &mut buf,
-        req(1),
-        "swp1",
-        FecConfig::Manual(FecMode::Unknown(99)),
-    );
+fn set_fec_manual_unknown_is_an_error() {
+    let result = SetFec::new("swp1", FecConfig::Manual(FecMode::Unknown(99)));
     assert!(matches!(
         result,
         Err(ParseError::UnsupportedValue("unknown FEC mode"))
     ));
-    assert!(
-        buf.is_empty(),
-        "failed SET must not write a partial request"
-    );
 }
 
 #[test]

@@ -12,7 +12,9 @@ use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use crate::error::TransportError;
-use crate::protocol::netlink::{NLM_F_MULTI, NLMSG_DONE, NLMSG_HEADER_SIZE, NlMsgHeader, nl_align};
+use crate::protocol::netlink::{
+    NLM_F_MULTI, NLMSG_DONE, NLMSG_HEADER_SIZE, NlMsgHeader, Request, nl_align,
+};
 use crate::sys::*;
 
 pub struct NetlinkSocket {
@@ -302,5 +304,13 @@ impl NetlinkSocket {
     pub fn execute(&mut self) -> Result<&[u8], TransportError> {
         self.send()?;
         self.receive()
+    }
+
+    /// Send `req` with a fresh sequence number and return the reply.
+    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], TransportError> {
+        let seq = self.next_seq();
+        self.send_buf.clear();
+        req.write(&mut self.send_buf, seq);
+        self.execute()
     }
 }

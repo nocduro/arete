@@ -58,7 +58,7 @@ pub struct DevlinkHandle<'a> {
 }
 
 /// Write the bus name + device name attributes that address a device.
-pub(crate) fn write_handle(buf: &mut Vec<u8>, handle: &DevlinkHandle<'_>) {
+pub fn write_handle(buf: &mut Vec<u8>, handle: &DevlinkHandle<'_>) {
     write_attr_str(buf, DEVLINK_ATTR_BUS_NAME, handle.bus_name);
     write_attr_str(buf, DEVLINK_ATTR_DEV_NAME, handle.dev_name);
 }

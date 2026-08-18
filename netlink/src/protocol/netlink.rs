@@ -271,6 +271,14 @@ pub fn parse_ack(data: &[u8]) -> Result<(), ParseError> {
     for_each_message(data, |_header, _payload| Ok(()))
 }
 
+// --- Requests ---
+
+/// A netlink request: writes itself into `buf` as one message carrying
+/// sequence number `seq`.
+pub trait Request {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32);
+}
+
 // --- Message building helpers ---
 
 /// Write a netlink message header into a buffer, returning the offset where

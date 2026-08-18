@@ -114,20 +114,16 @@ fn parse_if_entries<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, IfEntry
 // ---- Step 5: Use it ----
 
 fn main() {
-    use netlink_arena::protocol::rtnetlink::link::build_link_dump_request;
+    use netlink_arena::protocol::rtnetlink::link::DumpLinks;
     use netlink_arena::transport::sync_socket::NetlinkSocket;
 
     let mut sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
         .expect("failed to create socket (need root?)");
 
-    let seq = sock.next_seq();
-    sock.send_buf.clear();
-    build_link_dump_request(&mut sock.send_buf, seq);
-    let response = sock.execute().expect("link dump failed");
-
     // One arena for the entire parse
     let arena = Bump::new();
-    let entries = parse_if_entries(&arena, response).expect("parse failed");
+    let reply = sock.request(&DumpLinks).expect("link dump failed");
+    let entries = parse_if_entries(&arena, reply).expect("parse failed");
 
     for entry in entries.iter() {
         println!("{:>3}: {}", entry.index, entry.name);

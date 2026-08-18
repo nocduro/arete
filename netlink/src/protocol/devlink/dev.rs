@@ -6,21 +6,19 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
 use crate::protocol::devlink::*;
-use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlRequest, genl_message};
+use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlCommand};
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
-// --- Request building ---
+// --- Requests ---
 
-/// Build a DEVLINK_CMD_GET dump request for all devlink devices.
-pub fn build_dev_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
-    genl_message(
-        buf,
-        req,
-        DEVLINK_CMD_GET,
-        NLM_F_REQUEST | NLM_F_DUMP,
-        |_| {},
-    );
+/// DEVLINK_CMD_GET dump: every devlink device.
+pub struct DumpDevlinkDevices;
+
+impl GenlCommand for DumpDevlinkDevices {
+    const CMD: u8 = DEVLINK_CMD_GET;
+    const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    fn attrs(&self, _buf: &mut Vec<u8>) {}
 }
 
 // --- Parsing ---

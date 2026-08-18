@@ -4,16 +4,18 @@ use netlink_arena::error::ParseError;
 use netlink_arena::protocol::ethtool::link_mode::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
-use netlink_arena::types::Duplex;
+use netlink_arena::types::{Duplex, Target};
 
 /// Fake ethtool family ID for tests (real value is resolved at runtime).
 const FAKE_FAMILY_ID: u16 = 0x15;
 
-fn req(seq: u32) -> GenlRequest {
-    GenlRequest {
+/// Write `cmd` addressed to the fake family with sequence number `seq`.
+fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl GenlCommand) {
+    GenlMessage {
         family_id: FAKE_FAMILY_ID,
-        seq,
+        cmd,
     }
+    .write(buf, seq);
 }
 
 // ---- Helper to build a synthetic ethtool linkmodes response ----
@@ -123,7 +125,7 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_linkmodes_dump_request_valid() {
     let mut buf = Vec::new();
-    build_linkmodes_dump_request(&mut buf, req(1));
+    write(&mut buf, 1, &DumpLinkModes);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -136,7 +138,13 @@ fn build_linkmodes_dump_request_valid() {
 #[test]
 fn build_linkmodes_get_request_has_nested_index() {
     let mut buf = Vec::new();
-    build_linkmodes_get_request(&mut buf, req(3), 42);
+    write(
+        &mut buf,
+        3,
+        &GetLinkModes {
+            target: Target::Index(42),
+        },
+    );
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -157,7 +165,13 @@ fn build_linkmodes_get_request_has_nested_index() {
 #[test]
 fn build_linkmodes_get_by_name_request_has_nested_name() {
     let mut buf = Vec::new();
-    build_linkmodes_get_by_name_request(&mut buf, req(4), "eth0");
+    write(
+        &mut buf,
+        4,
+        &GetLinkModes {
+            target: Target::Name("eth0"),
+        },
+    );
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.flags, NLM_F_REQUEST); // no NLM_F_DUMP
@@ -189,11 +203,23 @@ fn header_nest_attrs(buf: &[u8]) -> Vec<(u16, Vec<u8>)> {
 #[test]
 fn linkmodes_requests_ask_for_compact_bitsets() {
     let mut dump = Vec::new();
-    build_linkmodes_dump_request(&mut dump, req(1));
+    write(&mut dump, 1, &DumpLinkModes);
     let mut get = Vec::new();
-    build_linkmodes_get_request(&mut get, req(2), 42);
+    write(
+        &mut get,
+        2,
+        &GetLinkModes {
+            target: Target::Index(42),
+        },
+    );
     let mut get_by_name = Vec::new();
-    build_linkmodes_get_by_name_request(&mut get_by_name, req(3), "eth0");
+    write(
+        &mut get_by_name,
+        3,
+        &GetLinkModes {
+            target: Target::Name("eth0"),
+        },
+    );
 
     for buf in [dump, get, get_by_name] {
         let flags = header_nest_attrs(&buf)

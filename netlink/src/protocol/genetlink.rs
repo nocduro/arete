@@ -38,14 +38,29 @@ pub const CTRL_CMD_GETFAMILY: u8 = 3;
 pub const CTRL_ATTR_FAMILY_ID: u16 = 1;
 pub const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 
-// --- Request building ---
+// --- Requests ---
 
-/// Envelope of one generic-netlink request: the family it targets and
-/// its sequence number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GenlRequest {
+/// One command of a generic-netlink family: its command number, its
+/// netlink flags, and the attributes it carries. Sent by wrapping it in
+/// [`GenlMessage`] with the family's resolved id.
+pub trait GenlCommand {
+    const CMD: u8;
+    const FLAGS: u16;
+    fn attrs(&self, buf: &mut Vec<u8>);
+}
+
+/// A [`GenlCommand`] addressed to a resolved family, as a [`Request`].
+pub struct GenlMessage<'c, C> {
     pub family_id: u16,
-    pub seq: u32,
+    pub cmd: &'c C,
+}
+
+impl<C: GenlCommand> Request for GenlMessage<'_, C> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        genl_message(buf, self.family_id, seq, C::CMD, C::FLAGS, |buf| {
+            self.cmd.attrs(buf)
+        });
+    }
 }
 
 /// Write one generic-netlink message: netlink header, genl header for
@@ -53,12 +68,13 @@ pub struct GenlRequest {
 /// 1 — what the control, ethtool, and devlink families speak.
 pub fn genl_message(
     buf: &mut Vec<u8>,
-    req: GenlRequest,
+    family_id: u16,
+    seq: u32,
     cmd: u8,
     flags: u16,
     body: impl FnOnce(&mut Vec<u8>),
 ) {
-    message(buf, req.family_id, flags, req.seq, |buf| {
+    message(buf, family_id, flags, seq, |buf| {
         GeNlMsgHeader {
             cmd,
             version: 1,
@@ -69,15 +85,24 @@ pub fn genl_message(
     });
 }
 
-/// Build a CTRL_CMD_GETFAMILY request for the given family name.
-pub fn build_resolve_family_request(buf: &mut Vec<u8>, seq: u32, family_name: &str) {
-    let req = GenlRequest {
-        family_id: GENL_ID_CTRL,
-        seq,
-    };
-    genl_message(buf, req, CTRL_CMD_GETFAMILY, NLM_F_REQUEST, |buf| {
-        write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, family_name);
-    });
+/// CTRL_CMD_GETFAMILY: resolve a family name to its numeric id.
+pub struct ResolveFamily<'a> {
+    pub name: &'a str,
+}
+
+impl Request for ResolveFamily<'_> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        genl_message(
+            buf,
+            GENL_ID_CTRL,
+            seq,
+            CTRL_CMD_GETFAMILY,
+            NLM_F_REQUEST,
+            |buf| {
+                write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, self.name);
+            },
+        );
+    }
 }
 
 /// Parse a CTRL_CMD_GETFAMILY response to extract the family ID.

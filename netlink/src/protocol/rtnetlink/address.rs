@@ -171,42 +171,48 @@ impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
 
 // --- Request building ---
 
-/// Build an RTM_GETADDR dump request for all addresses on all interfaces.
-///
-/// Uses AF_UNSPEC to get both IPv4 and IPv6 addresses. The kernel returns
-/// one RTM_NEWADDR message per address, terminated by NLMSG_DONE.
-pub fn build_addr_dump_request(buf: &mut Vec<u8>, seq: u32) {
-    message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        let msg = IfAddrMsg {
-            family: AF_UNSPEC,
-            prefix_len: 0,
-            flags: 0,
-            scope: 0,
-            index: 0,
-        };
-        msg.write_to(buf);
-    });
+/// RTM_GETADDR dump: every address on every interface, both families.
+/// The kernel returns one RTM_NEWADDR per address.
+pub struct DumpAddrs;
+
+impl Request for DumpAddrs {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            let msg = IfAddrMsg {
+                family: AF_UNSPEC,
+                prefix_len: 0,
+                flags: 0,
+                scope: 0,
+                index: 0,
+            };
+            msg.write_to(buf);
+        });
+    }
 }
 
-/// Build an RTM_GETADDR dump request filtered to a single interface by index.
+/// RTM_GETADDR dump filtered to one interface via `IfAddrMsg.index`.
 ///
-/// Same as the full dump but sets IfAddrMsg.index to the target ifindex.
 /// The kernel only honors this filter under strict checking
-/// (NETLINK_GET_STRICT_CHK, which our sockets enable). This is still a dump
-/// (NLM_F_DUMP) because an interface can have multiple addresses. If the
-/// interface has no addresses, the kernel returns just NLMSG_DONE; if it
-/// doesn't exist, NLMSG_ERROR(-ENODEV).
-pub fn build_addr_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
-    message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        let msg = IfAddrMsg {
-            family: AF_UNSPEC,
-            prefix_len: 0,
-            flags: 0,
-            scope: 0,
-            index,
-        };
-        msg.write_to(buf);
-    });
+/// (NETLINK_GET_STRICT_CHK, which our sockets enable). Still a dump
+/// (NLM_F_DUMP) because an interface can have multiple addresses: no
+/// addresses is just NLMSG_DONE, no such interface is ENODEV.
+pub struct GetAddrs {
+    pub index: u32,
+}
+
+impl Request for GetAddrs {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            let msg = IfAddrMsg {
+                family: AF_UNSPEC,
+                prefix_len: 0,
+                flags: 0,
+                scope: 0,
+                index: self.index,
+            };
+            msg.write_to(buf);
+        });
+    }
 }
 
 // --- Parsing ---

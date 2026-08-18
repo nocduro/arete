@@ -35,11 +35,12 @@ is request/reply, not streaming.
 
 ## Sending
 
-Requests are built directly into a reusable `send_buf: Vec<u8>` by the
-protocol modules (write header with a fresh sequence number, write payload,
-patch the length field), then handed to `send()`. Netlink datagrams are
-all-or-nothing, so there's no partial-write handling. The buffer is reused
-across requests to avoid churn.
+One round trip is `NetlinkSocket::request(&req)`: it clears the
+reusable `send_buf: Vec<u8>`, has the request write itself there under a
+fresh sequence number (`Request::write`), sends, and returns the reply
+bytes for the caller to parse. Netlink datagrams are all-or-nothing, so
+there's no partial-write handling. The buffer is reused across requests
+to avoid churn.
 
 A signal landing mid-syscall (`EINTR`) is retried transparently, on both
 send and receive — whether a signal aborts or restarts a blocking syscall

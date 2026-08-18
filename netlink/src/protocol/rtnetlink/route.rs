@@ -218,27 +218,27 @@ impl AttributeVisitor for RouteAttrVisitor {
 
 // --- Request building ---
 
-/// Build an RTM_GETROUTE dump request for all routes.
-///
-/// Uses AF_UNSPEC to get both IPv4 and IPv6 routes from all routing tables.
-/// The kernel returns one RTM_NEWROUTE message per route, terminated by
-/// NLMSG_DONE. Filter by `table`, `route_type`, or `family` on the parsed
-/// results to narrow down to specific tables or address families.
-pub fn build_route_dump_request(buf: &mut Vec<u8>, seq: u32) {
-    message(buf, RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        let msg = RtMsg {
-            family: AF_UNSPEC,
-            dst_len: 0,
-            src_len: 0,
-            tos: 0,
-            table: 0,
-            protocol: 0,
-            scope: 0,
-            route_type: 0,
-            flags: 0,
-        };
-        msg.write_to(buf);
-    });
+/// RTM_GETROUTE dump: every route in every table, both families. Filter
+/// by `table`, `route_type`, or `family` on the parsed results.
+pub struct DumpRoutes;
+
+impl Request for DumpRoutes {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            let msg = RtMsg {
+                family: AF_UNSPEC,
+                dst_len: 0,
+                src_len: 0,
+                tos: 0,
+                table: 0,
+                protocol: 0,
+                scope: 0,
+                route_type: 0,
+                flags: 0,
+            };
+            msg.write_to(buf);
+        });
+    }
 }
 
 // --- Parsing ---

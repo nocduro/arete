@@ -12,7 +12,7 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
 use crate::protocol::devlink::*;
-use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlRequest, genl_message};
+use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlCommand};
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -212,72 +212,64 @@ impl<'a> AttributeVisitor for PortVisitor<'a> {
     }
 }
 
-// --- Request building ---
+// --- Requests ---
 
-/// Build a DEVLINK_CMD_PORT_GET dump request for all ports of all devices.
-pub fn build_port_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
-    genl_message(
-        buf,
-        req,
-        DEVLINK_CMD_PORT_GET,
-        NLM_F_REQUEST | NLM_F_DUMP,
-        |_| {},
-    );
+/// DEVLINK_CMD_PORT_GET dump: every port of every device.
+pub struct DumpDevlinkPorts;
+
+impl GenlCommand for DumpDevlinkPorts {
+    const CMD: u8 = DEVLINK_CMD_PORT_GET;
+    const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    fn attrs(&self, _buf: &mut Vec<u8>) {}
 }
 
-/// Build a DEVLINK_CMD_PORT_GET request for one port.
-pub fn build_port_get_request(
-    buf: &mut Vec<u8>,
-    req: GenlRequest,
-    handle: &DevlinkHandle<'_>,
-    port_index: u32,
-) {
-    genl_message(buf, req, DEVLINK_CMD_PORT_GET, NLM_F_REQUEST, |buf| {
-        write_handle(buf, handle);
-        write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
-    });
+/// DEVLINK_CMD_PORT_GET for one port. The kernel returns one reply, or
+/// ENODEV for an unknown device or port index.
+pub struct GetDevlinkPort<'a> {
+    pub handle: DevlinkHandle<'a>,
+    pub port_index: u32,
 }
 
-/// Build a DEVLINK_CMD_PORT_SPLIT request: split one port into `count`
-/// subports.
-pub fn build_port_split_request(
-    buf: &mut Vec<u8>,
-    req: GenlRequest,
-    handle: &DevlinkHandle<'_>,
-    port_index: u32,
-    count: u32,
-) {
-    genl_message(
-        buf,
-        req,
-        DEVLINK_CMD_PORT_SPLIT,
-        NLM_F_REQUEST | NLM_F_ACK,
-        |buf| {
-            write_handle(buf, handle);
-            write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
-            write_attr_u32(buf, DEVLINK_ATTR_PORT_SPLIT_COUNT, count);
-        },
-    );
+impl GenlCommand for GetDevlinkPort<'_> {
+    const CMD: u8 = DEVLINK_CMD_PORT_GET;
+    const FLAGS: u16 = NLM_F_REQUEST;
+    fn attrs(&self, buf: &mut Vec<u8>) {
+        write_handle(buf, &self.handle);
+        write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
+    }
 }
 
-/// Build a DEVLINK_CMD_PORT_UNSPLIT request. `port_index` is any one
-/// subport of the split port.
-pub fn build_port_unsplit_request(
-    buf: &mut Vec<u8>,
-    req: GenlRequest,
-    handle: &DevlinkHandle<'_>,
-    port_index: u32,
-) {
-    genl_message(
-        buf,
-        req,
-        DEVLINK_CMD_PORT_UNSPLIT,
-        NLM_F_REQUEST | NLM_F_ACK,
-        |buf| {
-            write_handle(buf, handle);
-            write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
-        },
-    );
+/// DEVLINK_CMD_PORT_SPLIT: split one port into `count` subports.
+pub struct SplitPort<'a> {
+    pub handle: DevlinkHandle<'a>,
+    pub port_index: u32,
+    pub count: u32,
+}
+
+impl GenlCommand for SplitPort<'_> {
+    const CMD: u8 = DEVLINK_CMD_PORT_SPLIT;
+    const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    fn attrs(&self, buf: &mut Vec<u8>) {
+        write_handle(buf, &self.handle);
+        write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
+        write_attr_u32(buf, DEVLINK_ATTR_PORT_SPLIT_COUNT, self.count);
+    }
+}
+
+/// DEVLINK_CMD_PORT_UNSPLIT: rejoin the split port that `port_index`
+/// (any one of its subports) belongs to.
+pub struct UnsplitPort<'a> {
+    pub handle: DevlinkHandle<'a>,
+    pub port_index: u32,
+}
+
+impl GenlCommand for UnsplitPort<'_> {
+    const CMD: u8 = DEVLINK_CMD_PORT_UNSPLIT;
+    const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    fn attrs(&self, buf: &mut Vec<u8>) {
+        write_handle(buf, &self.handle);
+        write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
+    }
 }
 
 // --- Parsing ---

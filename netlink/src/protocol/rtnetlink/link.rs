@@ -380,71 +380,63 @@ fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
     })
 }
 
-// --- Request building ---
+// --- Requests ---
 
-/// Build an RTM_GETLINK dump request into `buf`.
-pub fn build_link_dump_request(buf: &mut Vec<u8>, seq: u32) {
-    message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
-        // IfInfoMsg — all zeros for a dump of everything
-        let ifinfo = IfInfoMsg {
-            family: AF_UNSPEC,
-            _pad: 0,
-            r#type: 0,
-            index: 0,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
-    });
+/// RTM_GETLINK dump: every link.
+pub struct DumpLinks;
+
+impl Request for DumpLinks {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+            IfInfoMsg {
+                family: AF_UNSPEC,
+                _pad: 0,
+                r#type: 0,
+                index: 0,
+                flags: 0,
+                change: 0,
+            }
+            .write_to(buf);
+        });
+    }
 }
 
-/// Build an RTM_GETLINK request for a single interface by index.
-///
-/// Unlike the dump request, this uses NLM_F_REQUEST without NLM_F_DUMP,
-/// and sets IfInfoMsg.index to the target ifindex. The kernel returns
-/// a single RTM_NEWLINK message, or NLMSG_ERROR(-ENODEV) if not found.
-pub fn build_link_get_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
-    message(buf, RTM_GETLINK, NLM_F_REQUEST, seq, |buf| {
-        let ifinfo = IfInfoMsg {
-            family: AF_UNSPEC,
-            _pad: 0,
-            r#type: 0,
-            index: index as i32,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
-    });
+/// RTM_GETLINK for one link, by index (`ifinfomsg.ifi_index`) or by name
+/// (`IFLA_IFNAME`). The kernel returns one RTM_NEWLINK, or ENODEV.
+pub struct GetLink<'a> {
+    pub target: Target<'a>,
 }
 
-/// Build an RTM_GETLINK request for a single interface by name.
-///
-/// Uses NLM_F_REQUEST (no NLM_F_DUMP) with IfInfoMsg.index left at 0.
-/// The IFLA_IFNAME attribute tells the kernel which interface to look up.
-/// Returns a single RTM_NEWLINK, or NLMSG_ERROR(-ENODEV) if not found.
-pub fn build_link_get_by_name_request(buf: &mut Vec<u8>, seq: u32, name: &str) {
-    message(buf, RTM_GETLINK, NLM_F_REQUEST, seq, |buf| {
-        let ifinfo = IfInfoMsg {
-            family: AF_UNSPEC,
-            _pad: 0,
-            r#type: 0,
-            index: 0,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
-
-        write_attr_str(buf, IFLA_IFNAME, name);
-    });
+impl Request for GetLink<'_> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_GETLINK, NLM_F_REQUEST, seq, |buf| {
+            let index = match self.target {
+                Target::Index(i) => i as i32,
+                Target::Name(_) => 0,
+            };
+            IfInfoMsg {
+                family: AF_UNSPEC,
+                _pad: 0,
+                r#type: 0,
+                index,
+                flags: 0,
+                change: 0,
+            }
+            .write_to(buf);
+            if let Target::Name(name) = self.target {
+                write_attr_str(buf, IFLA_IFNAME, name);
+            }
+        });
+    }
 }
 
 // --- Write support: create, delete, modify links ---
 
 // --- NewLink typestate kinds ---
 
-/// No specific link kind. `NewLink::new()` starts here. There is no `build`
-/// in this state: the kernel rejects an RTM_NEWLINK without IFLA_INFO_KIND,
-/// so a kind transition (e.g. `.bridge()`) is required first.
+/// No specific link kind. `NewLink::new()` starts here. It is not a
+/// [`Request`] in this state: the kernel rejects an RTM_NEWLINK without
+/// IFLA_INFO_KIND, so a kind transition (e.g. `.bridge()`) is required first.
 pub struct Generic;
 
 /// Bridge link kind. Obtained via `.bridge()`, exposes `vlan_filtering()`.
@@ -474,9 +466,9 @@ pub struct Vlan {
 ///
 /// ```ignore
 /// // Bridge with VLAN filtering
-/// NewLink::new("br0").bridge().vlan_filtering(true).up().build(&mut buf, seq);
+/// NewLink::new("br0").bridge().vlan_filtering(true).up()
 /// // VLAN subinterface: br0.100 on the bridge, or eth0.100 on a mgmt port
-/// NewLink::new("br0.100").vlan(br0_index, 100).up().build(&mut buf, seq);
+/// NewLink::new("br0.100").vlan(br0_index, 100).up()
 /// ```
 pub struct NewLink<'a, K = Generic> {
     name: &'a str,
@@ -588,9 +580,10 @@ impl<'a> NewLink<'a, Bridge> {
         self.kind.vlan_filtering = Some(enabled);
         self
     }
+}
 
-    /// Serialize the RTM_NEWLINK message into `buf`.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+impl Request for NewLink<'_, Bridge> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
         self.message(buf, seq, |buf| {
             nested(buf, IFLA_LINKINFO, |buf| {
                 write_attr_str(buf, IFLA_INFO_KIND, "bridge");
@@ -604,9 +597,8 @@ impl<'a> NewLink<'a, Bridge> {
     }
 }
 
-impl<'a> NewLink<'a, Dummy> {
-    /// Serialize the RTM_NEWLINK message into `buf`.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+impl Request for NewLink<'_, Dummy> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
         self.message(buf, seq, |buf| {
             nested(buf, IFLA_LINKINFO, |buf| {
                 write_attr_str(buf, IFLA_INFO_KIND, "dummy");
@@ -615,12 +607,10 @@ impl<'a> NewLink<'a, Dummy> {
     }
 }
 
-impl<'a> NewLink<'a, Vlan> {
-    /// Serialize the RTM_NEWLINK message into `buf`.
-    ///
-    /// No IFLA_VLAN_PROTOCOL is written: the kernel defaults to 802.1Q, which
-    /// is the only protocol a management VLAN uses here.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+/// No IFLA_VLAN_PROTOCOL is written: the kernel defaults to 802.1Q, which
+/// is the only protocol a management VLAN uses here.
+impl Request for NewLink<'_, Vlan> {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
         self.message(buf, seq, |buf| {
             // The lower device.
             write_attr_u32(buf, IFLA_LINK, self.kind.parent);
@@ -681,9 +671,10 @@ impl SetLink {
     pub fn nomaster(self) -> Self {
         self.controller(0)
     }
+}
 
-    /// Serialize the RTM_SETLINK message into `buf`.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+impl Request for SetLink {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
         message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             let (flags, change) = match self.up {
                 Some(true) => (IFF_UP, IFF_UP),
@@ -739,9 +730,10 @@ impl SetBridge {
         self.vlan_filtering = Some(enabled);
         self
     }
+}
 
-    /// Serialize the RTM_NEWLINK message into `buf`.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+impl Request for SetBridge {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
         message(buf, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             let ifinfo = IfInfoMsg {
                 family: AF_UNSPEC,
@@ -766,20 +758,25 @@ impl SetBridge {
     }
 }
 
-/// Build an RTM_DELLINK request to delete an interface by index.
-/// Returns the message length.
-pub fn build_link_delete_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
-    message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
-        let ifinfo = IfInfoMsg {
-            family: AF_UNSPEC,
-            _pad: 0,
-            r#type: 0,
-            index: index as i32,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
-    });
+/// RTM_DELLINK: delete the link with this index.
+pub struct DeleteLink {
+    pub index: u32,
+}
+
+impl Request for DeleteLink {
+    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+            IfInfoMsg {
+                family: AF_UNSPEC,
+                _pad: 0,
+                r#type: 0,
+                index: self.index as i32,
+                flags: 0,
+                change: 0,
+            }
+            .write_to(buf);
+        });
+    }
 }
 
 /// Parse an RTM_NEWLINK/SETLINK/DELLINK response (ACK or error).

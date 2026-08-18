@@ -12,12 +12,25 @@
 //   ethtool_linkmodes_single_<arg>.fixture
 
 use netlink_arena::Bump;
+use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
 use netlink_arena::protocol::ethtool::link_mode::*;
-use netlink_arena::protocol::genetlink::{
-    GenlRequest, build_resolve_family_request, parse_family_id,
-};
+use netlink_arena::protocol::genetlink::{GenlMessage, ResolveFamily, parse_family_id};
+use netlink_arena::protocol::netlink::Request;
 use netlink_arena::protocol::rtnetlink::link::*;
 use netlink_arena::transport::sync_socket::NetlinkSocket;
+use netlink_arena::types::Target;
+
+/// Send `req` and save the raw reply as `testdata/<name>.fixture`.
+fn capture(sock: &mut NetlinkSocket, name: &str, req: &impl Request) -> Vec<u8> {
+    let bytes = sock
+        .request(req)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .to_vec();
+    let path = format!("testdata/{name}.fixture");
+    std::fs::write(&path, &bytes).unwrap();
+    eprintln!("{path}: {} bytes", bytes.len());
+    bytes
+}
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| {
@@ -28,25 +41,21 @@ fn main() {
 
     std::fs::create_dir_all("testdata").unwrap();
 
-    let by_index = arg.parse::<u32>().ok();
+    let target = match arg.parse::<u32>() {
+        Ok(index) => Target::Index(index),
+        Err(_) => Target::Name(&arg),
+    };
 
     // --- Route socket (link + bridge VLAN) ---
     let mut route_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
         .expect("failed to create route socket (need root?)");
 
     // --- Link get ---
-    let seq = route_sock.next_seq();
-    route_sock.send_buf.clear();
-    if let Some(index) = by_index {
-        build_link_get_request(&mut route_sock.send_buf, seq, index);
-    } else {
-        build_link_get_by_name_request(&mut route_sock.send_buf, seq, &arg);
-    }
-    let response = route_sock.execute().expect("link get failed");
-    let link_bytes = response.to_vec();
-    let path = format!("testdata/link_single_{arg}.fixture");
-    std::fs::write(&path, &link_bytes).unwrap();
-    eprintln!("{path}: {} bytes", link_bytes.len());
+    let link_bytes = capture(
+        &mut route_sock,
+        &format!("link_single_{arg}"),
+        &GetLink { target },
+    );
 
     let arena = Bump::new();
     let link = parse_link_get(&arena, &link_bytes).expect("link parse failed");
@@ -79,35 +88,23 @@ fn main() {
     let mut genl_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_GENERIC)
         .expect("failed to create generic netlink socket");
 
-    // Resolve ethtool family ID
-    let seq = genl_sock.next_seq();
-    genl_sock.send_buf.clear();
-    build_resolve_family_request(&mut genl_sock.send_buf, seq, "ethtool");
-    let response = genl_sock.execute().expect("family resolution failed");
-    let family_id = parse_family_id(response).expect("failed to parse family id");
+    let reply = genl_sock
+        .request(&ResolveFamily {
+            name: ETHTOOL_GENL_NAME,
+        })
+        .expect("family resolution failed");
+    let family_id = parse_family_id(reply).expect("failed to parse family id");
     eprintln!("ethtool family_id: {family_id}");
 
     // --- Ethtool linkmodes get ---
-    let seq = genl_sock.next_seq();
-    genl_sock.send_buf.clear();
-    if let Some(index) = by_index {
-        build_linkmodes_get_request(
-            &mut genl_sock.send_buf,
-            GenlRequest { family_id, seq },
-            index,
-        );
-    } else {
-        build_linkmodes_get_by_name_request(
-            &mut genl_sock.send_buf,
-            GenlRequest { family_id, seq },
-            &arg,
-        );
-    }
-    let response = genl_sock.execute().expect("ethtool linkmodes get failed");
-    let eth_bytes = response.to_vec();
-    let path = format!("testdata/ethtool_linkmodes_single_{arg}.fixture");
-    std::fs::write(&path, &eth_bytes).unwrap();
-    eprintln!("{path}: {} bytes", eth_bytes.len());
+    let eth_bytes = capture(
+        &mut genl_sock,
+        &format!("ethtool_linkmodes_single_{arg}"),
+        &GenlMessage {
+            family_id,
+            cmd: &GetLinkModes { target },
+        },
+    );
 
     let arena2 = Bump::new();
     let ethtool = parse_linkmodes_get(&arena2, &eth_bytes).expect("ethtool parse failed");
