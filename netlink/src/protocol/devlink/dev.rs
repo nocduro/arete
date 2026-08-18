@@ -6,24 +6,21 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
 use crate::protocol::devlink::*;
-use crate::protocol::genetlink::GENLMSG_HEADER_SIZE;
+use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlRequest, genl_message};
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Request building ---
 
 /// Build a DEVLINK_CMD_GET dump request for all devlink devices.
-pub fn build_dev_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16) -> usize {
-    let start = buf.len();
-    let header_offset = write_devlink_header(
+pub fn build_dev_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
+    genl_message(
         buf,
-        family_id,
-        NLM_F_REQUEST | NLM_F_DUMP,
-        seq,
+        req,
         DEVLINK_CMD_GET,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        |_| {},
     );
-    patch_length(buf, header_offset);
-    buf.len() - start
 }
 
 // --- Parsing ---

@@ -8,6 +8,13 @@ use netlink_arena::protocol::netlink::*;
 /// Fake ethtool family ID for tests.
 const FAKE_FAMILY_ID: u16 = 0x15;
 
+fn req(seq: u32) -> GenlRequest {
+    GenlRequest {
+        family_id: FAKE_FAMILY_ID,
+        seq,
+    }
+}
+
 // ---- Helpers ----
 
 /// Build a verbose-form bitset with the given (index, name, value) triples.
@@ -37,14 +44,11 @@ fn write_verbose_bitset(buf: &mut Vec<u8>, nla_type: u16, bits: &[(u32, &str, bo
             // Flag type: 4-byte header with len=4, no payload
             write_attr(buf, A_BIT_VALUE, &[]);
         }
-        let len = buf.len();
-        finish_nested(buf, bit_start, len);
+        finish_nested(buf, bit_start);
     }
-    let len = buf.len();
-    finish_nested(buf, bits_start, len);
+    finish_nested(buf, bits_start);
 
-    let len = buf.len();
-    finish_nested(buf, bitset_start, len);
+    finish_nested(buf, bitset_start);
 }
 
 /// Build a synthetic ETHTOOL_MSG_FEC_GET response.
@@ -74,8 +78,7 @@ fn build_fec_response(
     let hdr_start = begin_nested(&mut buf, ETHTOOL_A_FEC_HEADER);
     write_attr_str(&mut buf, A_HEADER_DEV_NAME, dev_name);
     write_attr_u32(&mut buf, A_HEADER_DEV_INDEX, dev_index);
-    let len = buf.len();
-    finish_nested(&mut buf, hdr_start, len);
+    finish_nested(&mut buf, hdr_start);
 
     // Modes bitset (verbose form)
     if !modes.is_empty() {
@@ -115,9 +118,7 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_fec_dump_request_valid() {
     let mut buf = Vec::new();
-    let len = build_fec_dump_request(&mut buf, 1, FAKE_FAMILY_ID);
-
-    assert_eq!(buf.len(), len);
+    build_fec_dump_request(&mut buf, req(1));
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -129,9 +130,7 @@ fn build_fec_dump_request_valid() {
 #[test]
 fn build_fec_get_request_has_nested_index() {
     let mut buf = Vec::new();
-    let len = build_fec_get_request(&mut buf, 3, FAKE_FAMILY_ID, 42);
-
-    assert_eq!(buf.len(), len);
+    build_fec_get_request(&mut buf, req(3), 42);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -150,9 +149,7 @@ fn build_fec_get_request_has_nested_index() {
 #[test]
 fn build_fec_get_by_name_request_has_nested_name() {
     let mut buf = Vec::new();
-    let len = build_fec_get_by_name_request(&mut buf, 4, FAKE_FAMILY_ID, "swp1");
-
-    assert_eq!(buf.len(), len);
+    build_fec_get_by_name_request(&mut buf, req(4), "swp1");
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.flags, NLM_F_REQUEST);
@@ -428,16 +425,7 @@ fn fec_modes_unknown_name_ignored() {
 #[test]
 fn build_fec_set_manual_rs() {
     let mut buf = Vec::new();
-    let len = build_fec_set_request(
-        &mut buf,
-        1,
-        FAKE_FAMILY_ID,
-        "swp1",
-        FecConfig::Manual(FecMode::Rs),
-    )
-    .unwrap();
-
-    assert_eq!(buf.len(), len);
+    build_fec_set_request(&mut buf, req(1), "swp1", FecConfig::Manual(FecMode::Rs)).unwrap();
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -450,9 +438,7 @@ fn build_fec_set_manual_rs() {
 #[test]
 fn build_fec_set_auto() {
     let mut buf = Vec::new();
-    let len = build_fec_set_request(&mut buf, 2, FAKE_FAMILY_ID, "swp1", FecConfig::Auto).unwrap();
-
-    assert_eq!(buf.len(), len);
+    build_fec_set_request(&mut buf, req(2), "swp1", FecConfig::Auto).unwrap();
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -465,8 +451,7 @@ fn build_fec_set_manual_unknown_is_an_error() {
     let mut buf = Vec::new();
     let result = build_fec_set_request(
         &mut buf,
-        1,
-        FAKE_FAMILY_ID,
+        req(1),
         "swp1",
         FecConfig::Manual(FecMode::Unknown(99)),
     );

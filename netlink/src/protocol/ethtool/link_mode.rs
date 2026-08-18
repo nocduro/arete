@@ -313,26 +313,19 @@ impl<'a> AttributeVisitor for EthtoolHeaderVisitor<'a> {
 
 /// Build an ETHTOOL_MSG_LINKMODES_GET dump request.
 /// `family_id` is the ethtool generic netlink family ID resolved at startup.
-/// Returns the total message length.
-pub fn build_linkmodes_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_DUMP, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_LINKMODES_GET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    // Header carries no device selector (dump all), only the compact flag
-    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
-    write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_linkmodes_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
+    genl_message(
+        buf,
+        req,
+        ETHTOOL_MSG_LINKMODES_GET,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        |buf| {
+            // Header carries no device selector (dump all), only the compact flag
+            nested(buf, ETHTOOL_A_LINKMODES_HEADER, |buf| {
+                write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
+            });
+        },
+    );
 }
 
 /// Build an ETHTOOL_MSG_LINKMODES_GET request for a single interface by index.
@@ -341,30 +334,13 @@ pub fn build_linkmodes_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16)
 /// and includes a nested ETHTOOL_A_LINKMODES_HEADER with the target
 /// ETHTOOL_A_HEADER_DEV_INDEX. The kernel returns a single response,
 /// or NLMSG_ERROR(-ENODEV) if the interface doesn't exist.
-pub fn build_linkmodes_get_request(
-    buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
-    index: u32,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_LINKMODES_GET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
-    write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
-    write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_linkmodes_get_request(buf: &mut Vec<u8>, req: GenlRequest, index: u32) {
+    genl_message(buf, req, ETHTOOL_MSG_LINKMODES_GET, NLM_F_REQUEST, |buf| {
+        nested(buf, ETHTOOL_A_LINKMODES_HEADER, |buf| {
+            write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
+            write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
+        });
+    });
 }
 
 /// Build an ETHTOOL_MSG_LINKMODES_GET request for a single interface by name.
@@ -372,30 +348,13 @@ pub fn build_linkmodes_get_request(
 /// Uses NLM_F_REQUEST (no NLM_F_DUMP) with a nested ETHTOOL_A_LINKMODES_HEADER
 /// containing ETHTOOL_A_HEADER_DEV_NAME. The kernel returns a single response,
 /// or NLMSG_ERROR(-ENODEV) if the interface doesn't exist.
-pub fn build_linkmodes_get_by_name_request(
-    buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
-    name: &str,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_LINKMODES_GET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
-    write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
-    write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_linkmodes_get_by_name_request(buf: &mut Vec<u8>, req: GenlRequest, name: &str) {
+    genl_message(buf, req, ETHTOOL_MSG_LINKMODES_GET, NLM_F_REQUEST, |buf| {
+        nested(buf, ETHTOOL_A_LINKMODES_HEADER, |buf| {
+            write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
+            write_attr_u32(buf, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
+        });
+    });
 }
 
 // --- Link mode configuration for SET ---
@@ -429,39 +388,32 @@ pub enum LinkModesConfig<'a> {
 /// NLM_F_ACK is required (see its doc).
 pub fn build_linkmodes_set_request(
     buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
+    req: GenlRequest,
     index: u32,
     config: &LinkModesConfig<'_>,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_ACK, seq);
+) {
+    genl_message(
+        buf,
+        req,
+        ETHTOOL_MSG_LINKMODES_SET,
+        NLM_F_REQUEST | NLM_F_ACK,
+        |buf| {
+            nested(buf, ETHTOOL_A_LINKMODES_HEADER, |buf| {
+                write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
+            });
 
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_LINKMODES_SET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    let nested = begin_nested(buf, ETHTOOL_A_LINKMODES_HEADER);
-    write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    match config {
-        LinkModesConfig::Forced { speed_mbps } => {
-            write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 0);
-            write_attr_u32(buf, ETHTOOL_A_LINKMODES_SPEED, *speed_mbps);
-        }
-        LinkModesConfig::Auto { advertise } => {
-            write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 1);
-            write_bitset_verbose_set_indices(buf, ETHTOOL_A_LINKMODES_OURS, advertise);
-        }
-    }
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+            match config {
+                LinkModesConfig::Forced { speed_mbps } => {
+                    write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 0);
+                    write_attr_u32(buf, ETHTOOL_A_LINKMODES_SPEED, *speed_mbps);
+                }
+                LinkModesConfig::Auto { advertise } => {
+                    write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 1);
+                    write_bitset_verbose_set_indices(buf, ETHTOOL_A_LINKMODES_OURS, advertise);
+                }
+            }
+        },
+    );
 }
 
 /// Parse a LINKMODES_SET response: an NLMSG_ERROR where code=0 is the

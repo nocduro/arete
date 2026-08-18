@@ -12,6 +12,13 @@ use netlink_arena::protocol::netlink::*;
 /// Fake devlink family ID for tests.
 const FAKE_FAMILY_ID: u16 = 0x14;
 
+fn req(seq: u32) -> GenlRequest {
+    GenlRequest {
+        family_id: FAKE_FAMILY_ID,
+        seq,
+    }
+}
+
 const SN2410: DevlinkHandle<'static> = DevlinkHandle {
     bus_name: "pci",
     dev_name: "0000:03:00.0",
@@ -137,8 +144,7 @@ fn collect_attrs(data: &[u8]) -> Vec<(u16, Vec<u8>)> {
 #[test]
 fn port_dump_request_is_bare_dump() {
     let mut buf = Vec::new();
-    let len = build_port_dump_request(&mut buf, 7, FAKE_FAMILY_ID);
-    assert_eq!(len, buf.len());
+    build_port_dump_request(&mut buf, req(7));
     let (hdr, cmd, attrs) = split_request(&buf);
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_DUMP);
@@ -151,7 +157,7 @@ fn port_dump_request_is_bare_dump() {
 #[test]
 fn dev_dump_request_is_bare_dump() {
     let mut buf = Vec::new();
-    build_dev_dump_request(&mut buf, 3, FAKE_FAMILY_ID);
+    build_dev_dump_request(&mut buf, req(3));
     let (hdr, cmd, attrs) = split_request(&buf);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_DUMP);
     assert_eq!(cmd, DEVLINK_CMD_GET);
@@ -161,7 +167,7 @@ fn dev_dump_request_is_bare_dump() {
 #[test]
 fn port_get_request_addresses_handle_and_index() {
     let mut buf = Vec::new();
-    build_port_get_request(&mut buf, 1, FAKE_FAMILY_ID, &SN2410, 61);
+    build_port_get_request(&mut buf, req(1), &SN2410, 61);
     let (hdr, cmd, attrs) = split_request(&buf);
     assert_eq!(hdr.flags, NLM_F_REQUEST);
     assert_eq!(cmd, DEVLINK_CMD_PORT_GET);
@@ -178,7 +184,7 @@ fn port_get_request_addresses_handle_and_index() {
 #[test]
 fn port_split_request_carries_count_and_asks_for_ack() {
     let mut buf = Vec::new();
-    build_port_split_request(&mut buf, 9, FAKE_FAMILY_ID, &SN2410, 1, 4);
+    build_port_split_request(&mut buf, req(9), &SN2410, 1, 4);
     let (hdr, cmd, attrs) = split_request(&buf);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_ACK);
     assert_eq!(cmd, DEVLINK_CMD_PORT_SPLIT);
@@ -196,7 +202,7 @@ fn port_split_request_carries_count_and_asks_for_ack() {
 #[test]
 fn port_unsplit_request_asks_for_ack() {
     let mut buf = Vec::new();
-    build_port_unsplit_request(&mut buf, 9, FAKE_FAMILY_ID, &SN2410, 62);
+    build_port_unsplit_request(&mut buf, req(9), &SN2410, 62);
     let (hdr, cmd, attrs) = split_request(&buf);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_ACK);
     assert_eq!(cmd, DEVLINK_CMD_PORT_UNSPLIT);

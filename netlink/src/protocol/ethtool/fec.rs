@@ -234,19 +234,14 @@ impl<'a> AttributeVisitor for FecHeaderVisitor<'a> {
 ///
 /// Uses the resolved ethtool family ID. The kernel returns one response per
 /// interface that supports FEC, terminated by NLMSG_DONE.
-pub fn build_fec_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_DUMP, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_FEC_GET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_fec_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
+    genl_message(
+        buf,
+        req,
+        ETHTOOL_MSG_FEC_GET,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        |_| {},
+    );
 }
 
 /// Build an ETHTOOL_MSG_FEC_GET request for a single interface by index.
@@ -254,52 +249,23 @@ pub fn build_fec_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16) -> us
 /// Includes a nested ETHTOOL_A_FEC_HEADER with ETHTOOL_A_HEADER_DEV_INDEX.
 /// The kernel returns a single response, or NLMSG_ERROR(-ENODEV/-EOPNOTSUPP)
 /// if the interface doesn't exist or doesn't support FEC.
-pub fn build_fec_get_request(buf: &mut Vec<u8>, seq: u32, family_id: u16, index: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_FEC_GET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    let nested = begin_nested(buf, ETHTOOL_A_FEC_HEADER);
-    write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_fec_get_request(buf: &mut Vec<u8>, req: GenlRequest, index: u32) {
+    genl_message(buf, req, ETHTOOL_MSG_FEC_GET, NLM_F_REQUEST, |buf| {
+        nested(buf, ETHTOOL_A_FEC_HEADER, |buf| {
+            write_attr_u32(buf, ETHTOOL_A_HEADER_DEV_INDEX, index);
+        });
+    });
 }
 
 /// Build an ETHTOOL_MSG_FEC_GET request for a single interface by name.
 ///
 /// Includes a nested ETHTOOL_A_FEC_HEADER with ETHTOOL_A_HEADER_DEV_NAME.
-pub fn build_fec_get_by_name_request(
-    buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
-    name: &str,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_FEC_GET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    let nested = begin_nested(buf, ETHTOOL_A_FEC_HEADER);
-    write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_fec_get_by_name_request(buf: &mut Vec<u8>, req: GenlRequest, name: &str) {
+    genl_message(buf, req, ETHTOOL_MSG_FEC_GET, NLM_F_REQUEST, |buf| {
+        nested(buf, ETHTOOL_A_FEC_HEADER, |buf| {
+            write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
+        });
+    });
 }
 
 // --- FEC configuration for SET ---
@@ -327,11 +293,10 @@ pub enum FecConfig {
 /// encoding it would send only `AUTO=0`.
 pub fn build_fec_set_request(
     buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
+    req: GenlRequest,
     name: &str,
     config: FecConfig,
-) -> Result<usize, ParseError> {
+) -> Result<(), ParseError> {
     // Reject before writing so a failed call leaves `buf` untouched.
     let manual_name = match config {
         FecConfig::Manual(mode) => Some(
@@ -341,34 +306,29 @@ pub fn build_fec_set_request(
         FecConfig::Auto => None,
     };
 
-    let start = buf.len();
-    let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_ACK, seq);
+    genl_message(
+        buf,
+        req,
+        ETHTOOL_MSG_FEC_SET,
+        NLM_F_REQUEST | NLM_F_ACK,
+        |buf| {
+            nested(buf, ETHTOOL_A_FEC_HEADER, |buf| {
+                write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
+            });
 
-    let genlhdr = GeNlMsgHeader {
-        cmd: ETHTOOL_MSG_FEC_SET,
-        version: 1,
-        reserved: 0,
-    };
-    genlhdr.write_to(buf);
-
-    let nested = begin_nested(buf, ETHTOOL_A_FEC_HEADER);
-    write_attr_str(buf, ETHTOOL_A_HEADER_DEV_NAME, name);
-    let len = buf.len();
-    finish_nested(buf, nested, len);
-
-    match manual_name {
-        Some(kernel_name) => {
-            write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
-            write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 0);
-        }
-        None => {
-            write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[]);
-            write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 1);
-        }
-    }
-
-    patch_length(buf, header_offset);
-    Ok(buf.len() - start)
+            match manual_name {
+                Some(kernel_name) => {
+                    write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
+                    write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 0);
+                }
+                None => {
+                    write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[]);
+                    write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 1);
+                }
+            }
+        },
+    );
+    Ok(())
 }
 
 /// Parse a FEC SET response. The kernel responds with NLMSG_ERROR where

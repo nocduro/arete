@@ -13,7 +13,9 @@
 
 use netlink_arena::Bump;
 use netlink_arena::protocol::ethtool::link_mode::*;
-use netlink_arena::protocol::genetlink::{build_resolve_family_request, parse_family_id};
+use netlink_arena::protocol::genetlink::{
+    GenlRequest, build_resolve_family_request, parse_family_id,
+};
 use netlink_arena::protocol::rtnetlink::link::*;
 use netlink_arena::transport::sync_socket::NetlinkSocket;
 
@@ -89,9 +91,17 @@ fn main() {
     let seq = genl_sock.next_seq();
     genl_sock.send_buf.clear();
     if let Some(index) = by_index {
-        build_linkmodes_get_request(&mut genl_sock.send_buf, seq, family_id, index);
+        build_linkmodes_get_request(
+            &mut genl_sock.send_buf,
+            GenlRequest { family_id, seq },
+            index,
+        );
     } else {
-        build_linkmodes_get_by_name_request(&mut genl_sock.send_buf, seq, family_id, &arg);
+        build_linkmodes_get_by_name_request(
+            &mut genl_sock.send_buf,
+            GenlRequest { family_id, seq },
+            &arg,
+        );
     }
     let response = genl_sock.execute().expect("ethtool linkmodes get failed");
     let eth_bytes = response.to_vec();

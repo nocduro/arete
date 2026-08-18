@@ -6,7 +6,9 @@
 use netlink_arena::protocol::devlink::DEVLINK_GENL_NAME;
 use netlink_arena::protocol::devlink::port::build_port_dump_request;
 use netlink_arena::protocol::ethtool::link_mode::build_linkmodes_dump_request;
-use netlink_arena::protocol::genetlink::{build_resolve_family_request, parse_family_id};
+use netlink_arena::protocol::genetlink::{
+    GenlRequest, build_resolve_family_request, parse_family_id,
+};
 use netlink_arena::protocol::rtnetlink::bridge_vlan::build_bridge_vlan_dump_request;
 use netlink_arena::protocol::rtnetlink::link::build_link_dump_request;
 use netlink_arena::transport::sync_socket::NetlinkSocket;
@@ -62,7 +64,7 @@ fn main() {
     // --- Ethtool linkmodes dump ---
     let seq = genl_sock.next_seq();
     genl_sock.send_buf.clear();
-    build_linkmodes_dump_request(&mut genl_sock.send_buf, seq, family_id);
+    build_linkmodes_dump_request(&mut genl_sock.send_buf, GenlRequest { family_id, seq });
     let response = genl_sock.execute().expect("ethtool linkmodes dump failed");
     let eth_bytes = response.to_vec();
     let path = format!("testdata/{prefix}_ethtool_linkmodes.fixture");
@@ -81,7 +83,13 @@ fn main() {
 
     let seq = genl_sock.next_seq();
     genl_sock.send_buf.clear();
-    build_port_dump_request(&mut genl_sock.send_buf, seq, devlink_family_id);
+    build_port_dump_request(
+        &mut genl_sock.send_buf,
+        GenlRequest {
+            family_id: devlink_family_id,
+            seq,
+        },
+    );
     let response = genl_sock.execute().expect("devlink port dump failed");
     let port_bytes = response.to_vec();
     let path = format!("testdata/{prefix}_devlink_port_dump.fixture");

@@ -383,24 +383,19 @@ fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
 // --- Request building ---
 
 /// Build an RTM_GETLINK dump request into `buf`.
-/// Returns the total message length.
-pub fn build_link_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq);
-
-    // IfInfoMsg — all zeros for a dump of everything
-    let ifinfo = IfInfoMsg {
-        family: AF_UNSPEC,
-        _pad: 0,
-        r#type: 0,
-        index: 0,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_link_dump_request(buf: &mut Vec<u8>, seq: u32) {
+    message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+        // IfInfoMsg — all zeros for a dump of everything
+        let ifinfo = IfInfoMsg {
+            family: AF_UNSPEC,
+            _pad: 0,
+            r#type: 0,
+            index: 0,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
+    });
 }
 
 /// Build an RTM_GETLINK request for a single interface by index.
@@ -408,22 +403,18 @@ pub fn build_link_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
 /// Unlike the dump request, this uses NLM_F_REQUEST without NLM_F_DUMP,
 /// and sets IfInfoMsg.index to the target ifindex. The kernel returns
 /// a single RTM_NEWLINK message, or NLMSG_ERROR(-ENODEV) if not found.
-pub fn build_link_get_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST, seq);
-
-    let ifinfo = IfInfoMsg {
-        family: AF_UNSPEC,
-        _pad: 0,
-        r#type: 0,
-        index: index as i32,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_link_get_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
+    message(buf, RTM_GETLINK, NLM_F_REQUEST, seq, |buf| {
+        let ifinfo = IfInfoMsg {
+            family: AF_UNSPEC,
+            _pad: 0,
+            r#type: 0,
+            index: index as i32,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
+    });
 }
 
 /// Build an RTM_GETLINK request for a single interface by name.
@@ -431,24 +422,20 @@ pub fn build_link_get_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize 
 /// Uses NLM_F_REQUEST (no NLM_F_DUMP) with IfInfoMsg.index left at 0.
 /// The IFLA_IFNAME attribute tells the kernel which interface to look up.
 /// Returns a single RTM_NEWLINK, or NLMSG_ERROR(-ENODEV) if not found.
-pub fn build_link_get_by_name_request(buf: &mut Vec<u8>, seq: u32, name: &str) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST, seq);
+pub fn build_link_get_by_name_request(buf: &mut Vec<u8>, seq: u32, name: &str) {
+    message(buf, RTM_GETLINK, NLM_F_REQUEST, seq, |buf| {
+        let ifinfo = IfInfoMsg {
+            family: AF_UNSPEC,
+            _pad: 0,
+            r#type: 0,
+            index: 0,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
 
-    let ifinfo = IfInfoMsg {
-        family: AF_UNSPEC,
-        _pad: 0,
-        r#type: 0,
-        index: 0,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    write_attr_str(buf, IFLA_IFNAME, name);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+        write_attr_str(buf, IFLA_IFNAME, name);
+    });
 }
 
 // --- Write support: create, delete, modify links ---
@@ -528,17 +515,20 @@ impl<'a, K> NewLink<'a, K> {
         }
     }
 
-    fn begin_msg(&self, buf: &mut Vec<u8>, seq: u32) -> (usize, usize) {
-        let start = buf.len();
-        let header_offset = write_header(
+    /// Write the RTM_NEWLINK message: ifinfomsg, common attributes, then
+    /// whatever `body` writes.
+    fn message(&self, buf: &mut Vec<u8>, seq: u32, body: impl FnOnce(&mut Vec<u8>)) {
+        message(
             buf,
             RTM_NEWLINK,
             NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL,
             seq,
+            |buf| {
+                self.ifinfo().write_to(buf);
+                self.write_common(buf);
+                body(buf);
+            },
         );
-        self.ifinfo().write_to(buf);
-        self.write_common(buf);
-        (start, header_offset)
     }
 }
 
@@ -599,67 +589,48 @@ impl<'a> NewLink<'a, Bridge> {
         self
     }
 
-    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
-        let (start, header_offset) = self.begin_msg(buf, seq);
-
-        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
-        write_attr_str(buf, IFLA_INFO_KIND, "bridge");
-
-        if let Some(vf) = self.kind.vlan_filtering {
-            let info_data = begin_nested(buf, IFLA_INFO_DATA);
-            write_attr_u8(buf, IFLA_BR_VLAN_FILTERING, vf as u8);
-            let len = buf.len();
-            finish_nested(buf, info_data, len);
-        }
-
-        let len = buf.len();
-        finish_nested(buf, linkinfo, len);
-
-        patch_length(buf, header_offset);
-        buf.len() - start
+    /// Serialize the RTM_NEWLINK message into `buf`.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+        self.message(buf, seq, |buf| {
+            nested(buf, IFLA_LINKINFO, |buf| {
+                write_attr_str(buf, IFLA_INFO_KIND, "bridge");
+                if let Some(vf) = self.kind.vlan_filtering {
+                    nested(buf, IFLA_INFO_DATA, |buf| {
+                        write_attr_u8(buf, IFLA_BR_VLAN_FILTERING, vf as u8);
+                    });
+                }
+            });
+        });
     }
 }
 
 impl<'a> NewLink<'a, Dummy> {
-    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
-        let (start, header_offset) = self.begin_msg(buf, seq);
-
-        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
-        write_attr_str(buf, IFLA_INFO_KIND, "dummy");
-        let len = buf.len();
-        finish_nested(buf, linkinfo, len);
-
-        patch_length(buf, header_offset);
-        buf.len() - start
+    /// Serialize the RTM_NEWLINK message into `buf`.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+        self.message(buf, seq, |buf| {
+            nested(buf, IFLA_LINKINFO, |buf| {
+                write_attr_str(buf, IFLA_INFO_KIND, "dummy");
+            });
+        });
     }
 }
 
 impl<'a> NewLink<'a, Vlan> {
-    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
+    /// Serialize the RTM_NEWLINK message into `buf`.
     ///
     /// No IFLA_VLAN_PROTOCOL is written: the kernel defaults to 802.1Q, which
     /// is the only protocol a management VLAN uses here.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
-        let (start, header_offset) = self.begin_msg(buf, seq);
-
-        // The lower device.
-        write_attr_u32(buf, IFLA_LINK, self.kind.parent);
-
-        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
-        write_attr_str(buf, IFLA_INFO_KIND, "vlan");
-
-        let info_data = begin_nested(buf, IFLA_INFO_DATA);
-        write_attr_u16(buf, IFLA_VLAN_ID, self.kind.vid);
-        let len = buf.len();
-        finish_nested(buf, info_data, len);
-
-        let len = buf.len();
-        finish_nested(buf, linkinfo, len);
-
-        patch_length(buf, header_offset);
-        buf.len() - start
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+        self.message(buf, seq, |buf| {
+            // The lower device.
+            write_attr_u32(buf, IFLA_LINK, self.kind.parent);
+            nested(buf, IFLA_LINKINFO, |buf| {
+                write_attr_str(buf, IFLA_INFO_KIND, "vlan");
+                nested(buf, IFLA_INFO_DATA, |buf| {
+                    write_attr_u16(buf, IFLA_VLAN_ID, self.kind.vid);
+                });
+            });
+        });
     }
 }
 
@@ -711,37 +682,33 @@ impl SetLink {
         self.controller(0)
     }
 
-    /// Serialize the RTM_SETLINK message into `buf`. Returns the message length.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
-        let start = buf.len();
-        let header_offset = write_header(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+    /// Serialize the RTM_SETLINK message into `buf`.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+            let (flags, change) = match self.up {
+                Some(true) => (IFF_UP, IFF_UP),
+                Some(false) => (0, IFF_UP),
+                None => (0, 0),
+            };
 
-        let (flags, change) = match self.up {
-            Some(true) => (IFF_UP, IFF_UP),
-            Some(false) => (0, IFF_UP),
-            None => (0, 0),
-        };
+            let ifinfo = IfInfoMsg {
+                family: AF_UNSPEC,
+                _pad: 0,
+                r#type: 0,
+                index: self.index as i32,
+                flags,
+                change,
+            };
+            ifinfo.write_to(buf);
 
-        let ifinfo = IfInfoMsg {
-            family: AF_UNSPEC,
-            _pad: 0,
-            r#type: 0,
-            index: self.index as i32,
-            flags,
-            change,
-        };
-        ifinfo.write_to(buf);
+            if let Some(mtu) = self.mtu {
+                write_attr_u32(buf, IFLA_MTU, mtu);
+            }
 
-        if let Some(mtu) = self.mtu {
-            write_attr_u32(buf, IFLA_MTU, mtu);
-        }
-
-        if let Some(master) = self.controller {
-            write_attr_u32(buf, IFLA_MASTER, master);
-        }
-
-        patch_length(buf, header_offset);
-        buf.len() - start
+            if let Some(master) = self.controller {
+                write_attr_u32(buf, IFLA_MASTER, master);
+            }
+        });
     }
 }
 
@@ -773,57 +740,46 @@ impl SetBridge {
         self
     }
 
-    /// Serialize the RTM_NEWLINK message into `buf`. Returns the message length.
-    pub fn build(self, buf: &mut Vec<u8>, seq: u32) -> usize {
-        let start = buf.len();
-        let header_offset = write_header(buf, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+    /// Serialize the RTM_NEWLINK message into `buf`.
+    pub fn build(self, buf: &mut Vec<u8>, seq: u32) {
+        message(buf, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+            let ifinfo = IfInfoMsg {
+                family: AF_UNSPEC,
+                _pad: 0,
+                r#type: 0,
+                index: self.index as i32,
+                flags: 0,
+                change: 0,
+            };
+            ifinfo.write_to(buf);
 
-        let ifinfo = IfInfoMsg {
-            family: AF_UNSPEC,
-            _pad: 0,
-            r#type: 0,
-            index: self.index as i32,
-            flags: 0,
-            change: 0,
-        };
-        ifinfo.write_to(buf);
+            nested(buf, IFLA_LINKINFO, |buf| {
+                write_attr_str(buf, IFLA_INFO_KIND, "bridge");
 
-        let linkinfo = begin_nested(buf, IFLA_LINKINFO);
-        write_attr_str(buf, IFLA_INFO_KIND, "bridge");
-
-        let info_data = begin_nested(buf, IFLA_INFO_DATA);
-        if let Some(vf) = self.vlan_filtering {
-            write_attr_u8(buf, IFLA_BR_VLAN_FILTERING, vf as u8);
-        }
-        let len = buf.len();
-        finish_nested(buf, info_data, len);
-
-        let len = buf.len();
-        finish_nested(buf, linkinfo, len);
-
-        patch_length(buf, header_offset);
-        buf.len() - start
+                nested(buf, IFLA_INFO_DATA, |buf| {
+                    if let Some(vf) = self.vlan_filtering {
+                        write_attr_u8(buf, IFLA_BR_VLAN_FILTERING, vf as u8);
+                    }
+                });
+            });
+        });
     }
 }
 
 /// Build an RTM_DELLINK request to delete an interface by index.
 /// Returns the message length.
-pub fn build_link_delete_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
-
-    let ifinfo = IfInfoMsg {
-        family: AF_UNSPEC,
-        _pad: 0,
-        r#type: 0,
-        index: index as i32,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_link_delete_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
+    message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+        let ifinfo = IfInfoMsg {
+            family: AF_UNSPEC,
+            _pad: 0,
+            r#type: 0,
+            index: index as i32,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
+    });
 }
 
 /// Parse an RTM_NEWLINK/SETLINK/DELLINK response (ACK or error).

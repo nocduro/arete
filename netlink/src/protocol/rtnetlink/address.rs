@@ -175,21 +175,17 @@ impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
 ///
 /// Uses AF_UNSPEC to get both IPv4 and IPv6 addresses. The kernel returns
 /// one RTM_NEWADDR message per address, terminated by NLMSG_DONE.
-pub fn build_addr_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq);
-
-    let msg = IfAddrMsg {
-        family: AF_UNSPEC,
-        prefix_len: 0,
-        flags: 0,
-        scope: 0,
-        index: 0,
-    };
-    msg.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_addr_dump_request(buf: &mut Vec<u8>, seq: u32) {
+    message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+        let msg = IfAddrMsg {
+            family: AF_UNSPEC,
+            prefix_len: 0,
+            flags: 0,
+            scope: 0,
+            index: 0,
+        };
+        msg.write_to(buf);
+    });
 }
 
 /// Build an RTM_GETADDR dump request filtered to a single interface by index.
@@ -200,21 +196,17 @@ pub fn build_addr_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
 /// (NLM_F_DUMP) because an interface can have multiple addresses. If the
 /// interface has no addresses, the kernel returns just NLMSG_DONE; if it
 /// doesn't exist, NLMSG_ERROR(-ENODEV).
-pub fn build_addr_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq);
-
-    let msg = IfAddrMsg {
-        family: AF_UNSPEC,
-        prefix_len: 0,
-        flags: 0,
-        scope: 0,
-        index,
-    };
-    msg.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_addr_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
+    message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+        let msg = IfAddrMsg {
+            family: AF_UNSPEC,
+            prefix_len: 0,
+            flags: 0,
+            scope: 0,
+            index,
+        };
+        msg.write_to(buf);
+    });
 }
 
 // --- Parsing ---

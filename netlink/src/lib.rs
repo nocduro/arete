@@ -41,7 +41,7 @@ use crate::protocol::ethtool::link_mode::{
     build_linkmodes_get_by_name_request, build_linkmodes_get_request, build_linkmodes_set_request,
     parse_linkmodes_dump, parse_linkmodes_get, parse_linkmodes_set_response,
 };
-use crate::protocol::genetlink::{build_resolve_family_request, parse_family_id};
+use crate::protocol::genetlink::{GenlRequest, build_resolve_family_request, parse_family_id};
 use crate::protocol::rtnetlink::address::{
     AddrInfo, build_addr_dump_by_index_request, build_addr_dump_request, parse_addr_dump,
 };
@@ -462,7 +462,7 @@ impl NetlinkGenericSocket {
     ) -> Result<EthtoolLinkModeDump<'a>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_linkmodes_dump_request(&mut self.0.send_buf, seq, family_id);
+        build_linkmodes_dump_request(&mut self.0.send_buf, GenlRequest { family_id, seq });
         let response = self.0.execute()?;
         Ok(parse_linkmodes_dump(arena, response)?)
     }
@@ -477,7 +477,7 @@ impl NetlinkGenericSocket {
     ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_linkmodes_get_request(&mut self.0.send_buf, seq, family_id, index);
+        build_linkmodes_get_request(&mut self.0.send_buf, GenlRequest { family_id, seq }, index);
         let response = self.0.execute()?;
         Ok(parse_linkmodes_get(arena, response)?)
     }
@@ -492,7 +492,11 @@ impl NetlinkGenericSocket {
     ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_linkmodes_get_by_name_request(&mut self.0.send_buf, seq, family_id, name);
+        build_linkmodes_get_by_name_request(
+            &mut self.0.send_buf,
+            GenlRequest { family_id, seq },
+            name,
+        );
         let response = self.0.execute()?;
         Ok(parse_linkmodes_get(arena, response)?)
     }
@@ -505,7 +509,7 @@ impl NetlinkGenericSocket {
     ) -> Result<BVec<'a, EthtoolFec<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_fec_dump_request(&mut self.0.send_buf, seq, family_id);
+        build_fec_dump_request(&mut self.0.send_buf, GenlRequest { family_id, seq });
         let response = self.0.execute()?;
         Ok(parse_fec_dump(arena, response)?)
     }
@@ -520,7 +524,7 @@ impl NetlinkGenericSocket {
     ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_fec_get_request(&mut self.0.send_buf, seq, family_id, index);
+        build_fec_get_request(&mut self.0.send_buf, GenlRequest { family_id, seq }, index);
         let response = self.0.execute()?;
         Ok(parse_fec_get(arena, response)?)
     }
@@ -535,7 +539,7 @@ impl NetlinkGenericSocket {
     ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_fec_get_by_name_request(&mut self.0.send_buf, seq, family_id, name);
+        build_fec_get_by_name_request(&mut self.0.send_buf, GenlRequest { family_id, seq }, name);
         let response = self.0.execute()?;
         Ok(parse_fec_get(arena, response)?)
     }
@@ -557,7 +561,12 @@ impl NetlinkGenericSocket {
     ) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_linkmodes_set_request(&mut self.0.send_buf, seq, family_id, index, config);
+        build_linkmodes_set_request(
+            &mut self.0.send_buf,
+            GenlRequest { family_id, seq },
+            index,
+            config,
+        );
         let response = self.0.execute()?;
         Ok(parse_linkmodes_set_response(response)?)
     }
@@ -574,7 +583,12 @@ impl NetlinkGenericSocket {
     ) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_fec_set_request(&mut self.0.send_buf, seq, family_id, name, config)?;
+        build_fec_set_request(
+            &mut self.0.send_buf,
+            GenlRequest { family_id, seq },
+            name,
+            config,
+        )?;
         let response = self.0.execute()?;
         Ok(parse_fec_set_response(response)?)
     }
@@ -587,7 +601,7 @@ impl NetlinkGenericSocket {
     ) -> Result<BVec<'a, DevlinkHandle<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_dev_dump_request(&mut self.0.send_buf, seq, family_id);
+        build_dev_dump_request(&mut self.0.send_buf, GenlRequest { family_id, seq });
         let response = self.0.execute()?;
         Ok(parse_dev_dump(arena, response)?)
     }
@@ -600,7 +614,7 @@ impl NetlinkGenericSocket {
     ) -> Result<BVec<'a, DevlinkPort<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_port_dump_request(&mut self.0.send_buf, seq, family_id);
+        build_port_dump_request(&mut self.0.send_buf, GenlRequest { family_id, seq });
         let response = self.0.execute()?;
         Ok(parse_port_dump(arena, response)?)
     }
@@ -616,7 +630,12 @@ impl NetlinkGenericSocket {
     ) -> Result<Option<DevlinkPort<'a>>, TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_port_get_request(&mut self.0.send_buf, seq, family_id, handle, port_index);
+        build_port_get_request(
+            &mut self.0.send_buf,
+            GenlRequest { family_id, seq },
+            handle,
+            port_index,
+        );
         let response = self.0.execute()?;
         Ok(parse_port_get(arena, response)?)
     }
@@ -635,8 +654,7 @@ impl NetlinkGenericSocket {
         self.0.send_buf.clear();
         build_port_split_request(
             &mut self.0.send_buf,
-            seq,
-            family_id,
+            GenlRequest { family_id, seq },
             handle,
             port_index,
             count,
@@ -655,7 +673,12 @@ impl NetlinkGenericSocket {
     ) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_port_unsplit_request(&mut self.0.send_buf, seq, family_id, handle, port_index);
+        build_port_unsplit_request(
+            &mut self.0.send_buf,
+            GenlRequest { family_id, seq },
+            handle,
+            port_index,
+        );
         let response = self.0.execute()?;
         Ok(parse_port_ack(response)?)
     }

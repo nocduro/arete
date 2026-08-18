@@ -27,7 +27,6 @@
 pub mod dev;
 pub mod port;
 
-use crate::protocol::genetlink::GeNlMsgHeader;
 use crate::protocol::netlink::*;
 
 /// Generic netlink family name to resolve for devlink requests.
@@ -56,25 +55,6 @@ pub const DEVLINK_ATTR_DEV_NAME: u16 = 2;
 pub struct DevlinkHandle<'a> {
     pub bus_name: &'a str,
     pub dev_name: &'a str,
-}
-
-/// Write a devlink request header: netlink header + genl header, returning
-/// the netlink header offset for `patch_length`.
-pub(crate) fn write_devlink_header(
-    buf: &mut Vec<u8>,
-    family_id: u16,
-    flags: u16,
-    seq: u32,
-    cmd: u8,
-) -> usize {
-    let header_offset = write_header(buf, family_id, flags, seq);
-    GeNlMsgHeader {
-        cmd,
-        version: DEVLINK_GENL_VERSION,
-        reserved: 0,
-    }
-    .write_to(buf);
-    header_offset
 }
 
 /// Write the bus name + device name attributes that address a device.

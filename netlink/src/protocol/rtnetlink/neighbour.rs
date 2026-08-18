@@ -163,23 +163,19 @@ impl AttributeVisitor for NeighAttrVisitor {
 ///
 /// Uses AF_UNSPEC to get both IPv4 (ARP) and IPv6 (NDP) entries. The kernel
 /// returns one RTM_NEWNEIGH message per neighbour, terminated by NLMSG_DONE.
-pub fn build_neigh_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq);
-
-    let msg = NdMsg {
-        family: AF_UNSPEC,
-        _pad1: 0,
-        _pad2: 0,
-        ifindex: 0,
-        state: 0,
-        flags: 0,
-        nd_type: 0,
-    };
-    msg.write_to(buf);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+pub fn build_neigh_dump_request(buf: &mut Vec<u8>, seq: u32) {
+    message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+        let msg = NdMsg {
+            family: AF_UNSPEC,
+            _pad1: 0,
+            _pad2: 0,
+            ifindex: 0,
+            state: 0,
+            flags: 0,
+            nd_type: 0,
+        };
+        msg.write_to(buf);
+    });
 }
 
 /// Build an RTM_GETNEIGH dump request filtered to a single interface by index.
@@ -191,25 +187,21 @@ pub fn build_neigh_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
 /// because an interface can have many neighbours. If the interface has
 /// no neighbours the kernel returns just NLMSG_DONE; if it doesn't
 /// exist, NLMSG_ERROR(-ENODEV).
-pub fn build_neigh_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq);
+pub fn build_neigh_dump_by_index_request(buf: &mut Vec<u8>, seq: u32, index: u32) {
+    message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+        let msg = NdMsg {
+            family: AF_UNSPEC,
+            _pad1: 0,
+            _pad2: 0,
+            ifindex: 0,
+            state: 0,
+            flags: 0,
+            nd_type: 0,
+        };
+        msg.write_to(buf);
 
-    let msg = NdMsg {
-        family: AF_UNSPEC,
-        _pad1: 0,
-        _pad2: 0,
-        ifindex: 0,
-        state: 0,
-        flags: 0,
-        nd_type: 0,
-    };
-    msg.write_to(buf);
-
-    write_attr_u32(buf, NDA_IFINDEX, index);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+        write_attr_u32(buf, NDA_IFINDEX, index);
+    });
 }
 
 // --- Parsing ---

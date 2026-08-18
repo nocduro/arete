@@ -12,7 +12,7 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::ParseError;
 use crate::protocol::devlink::*;
-use crate::protocol::genetlink::GENLMSG_HEADER_SIZE;
+use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlRequest, genl_message};
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -215,82 +215,69 @@ impl<'a> AttributeVisitor for PortVisitor<'a> {
 // --- Request building ---
 
 /// Build a DEVLINK_CMD_PORT_GET dump request for all ports of all devices.
-pub fn build_port_dump_request(buf: &mut Vec<u8>, seq: u32, family_id: u16) -> usize {
-    let start = buf.len();
-    let header_offset = write_devlink_header(
+pub fn build_port_dump_request(buf: &mut Vec<u8>, req: GenlRequest) {
+    genl_message(
         buf,
-        family_id,
-        NLM_F_REQUEST | NLM_F_DUMP,
-        seq,
+        req,
         DEVLINK_CMD_PORT_GET,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        |_| {},
     );
-    patch_length(buf, header_offset);
-    buf.len() - start
 }
 
 /// Build a DEVLINK_CMD_PORT_GET request for one port.
 pub fn build_port_get_request(
     buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
+    req: GenlRequest,
     handle: &DevlinkHandle<'_>,
     port_index: u32,
-) -> usize {
-    let start = buf.len();
-    let header_offset =
-        write_devlink_header(buf, family_id, NLM_F_REQUEST, seq, DEVLINK_CMD_PORT_GET);
-    write_handle(buf, handle);
-    write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
-    patch_length(buf, header_offset);
-    buf.len() - start
+) {
+    genl_message(buf, req, DEVLINK_CMD_PORT_GET, NLM_F_REQUEST, |buf| {
+        write_handle(buf, handle);
+        write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
+    });
 }
 
 /// Build a DEVLINK_CMD_PORT_SPLIT request: split one port into `count`
 /// subports.
 pub fn build_port_split_request(
     buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
+    req: GenlRequest,
     handle: &DevlinkHandle<'_>,
     port_index: u32,
     count: u32,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_devlink_header(
+) {
+    genl_message(
         buf,
-        family_id,
-        NLM_F_REQUEST | NLM_F_ACK,
-        seq,
+        req,
         DEVLINK_CMD_PORT_SPLIT,
+        NLM_F_REQUEST | NLM_F_ACK,
+        |buf| {
+            write_handle(buf, handle);
+            write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
+            write_attr_u32(buf, DEVLINK_ATTR_PORT_SPLIT_COUNT, count);
+        },
     );
-    write_handle(buf, handle);
-    write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
-    write_attr_u32(buf, DEVLINK_ATTR_PORT_SPLIT_COUNT, count);
-    patch_length(buf, header_offset);
-    buf.len() - start
 }
 
 /// Build a DEVLINK_CMD_PORT_UNSPLIT request. `port_index` is any one
 /// subport of the split port.
 pub fn build_port_unsplit_request(
     buf: &mut Vec<u8>,
-    seq: u32,
-    family_id: u16,
+    req: GenlRequest,
     handle: &DevlinkHandle<'_>,
     port_index: u32,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_devlink_header(
+) {
+    genl_message(
         buf,
-        family_id,
-        NLM_F_REQUEST | NLM_F_ACK,
-        seq,
+        req,
         DEVLINK_CMD_PORT_UNSPLIT,
+        NLM_F_REQUEST | NLM_F_ACK,
+        |buf| {
+            write_handle(buf, handle);
+            write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
+        },
     );
-    write_handle(buf, handle);
-    write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port_index);
-    patch_length(buf, header_offset);
-    buf.len() - start
 }
 
 // --- Parsing ---

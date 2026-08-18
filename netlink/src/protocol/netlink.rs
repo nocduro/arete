@@ -295,6 +295,20 @@ pub fn patch_length(buf: &mut [u8], header_offset: usize) {
     buf[header_offset..header_offset + 4].copy_from_slice(&len.to_ne_bytes());
 }
 
+/// Write one netlink message: the header, whatever `body` writes, then
+/// the patched length.
+pub fn message(
+    buf: &mut Vec<u8>,
+    msg_type: u16,
+    flags: u16,
+    seq: u32,
+    body: impl FnOnce(&mut Vec<u8>),
+) {
+    let header_offset = write_header(buf, msg_type, flags, seq);
+    body(buf);
+    patch_length(buf, header_offset);
+}
+
 /// Write a netlink attribute header + raw data.
 ///
 /// # Panics
@@ -356,7 +370,7 @@ pub fn write_attr_str(buf: &mut Vec<u8>, nla_type: u16, s: &str) {
 }
 
 /// Begin a nested attribute. Returns the offset of the nested attr header
-/// so you can patch its length later with `finish_nested`.
+/// for `finish_nested`.
 pub fn begin_nested(buf: &mut Vec<u8>, nla_type: u16) -> usize {
     let start = buf.len();
     let hdr = NlAttrHeader {
@@ -372,14 +386,22 @@ pub fn begin_nested(buf: &mut Vec<u8>, nla_type: u16) -> usize {
 /// # Panics
 /// Panics if the nested attribute spans more than 65535 bytes, the maximum a
 /// `u16` `nla_len` can encode. See [`write_attr`].
-pub fn finish_nested(buf: &mut [u8], nested_offset: usize, current_len: usize) {
-    let span = current_len - nested_offset;
+pub fn finish_nested(buf: &mut [u8], nested_offset: usize) {
+    let span = buf.len() - nested_offset;
     assert!(
         span <= u16::MAX as usize,
         "nested netlink attribute length {span} exceeds u16::MAX"
     );
     let len = span as u16;
     buf[nested_offset..nested_offset + 2].copy_from_slice(&len.to_ne_bytes());
+}
+
+/// Write one nested attribute: the header, whatever `body` writes, then
+/// the patched length.
+pub fn nested(buf: &mut Vec<u8>, nla_type: u16, body: impl FnOnce(&mut Vec<u8>)) {
+    let start = begin_nested(buf, nla_type);
+    body(buf);
+    finish_nested(buf, start);
 }
 
 /// Pad a buffer to 4-byte alignment.

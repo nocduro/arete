@@ -40,23 +40,44 @@ pub const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 
 // --- Request building ---
 
+/// Envelope of one generic-netlink request: the family it targets and
+/// its sequence number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenlRequest {
+    pub family_id: u16,
+    pub seq: u32,
+}
+
+/// Write one generic-netlink message: netlink header, genl header for
+/// `cmd`, whatever `body` writes, then the patched length. Genl version
+/// 1 — what the control, ethtool, and devlink families speak.
+pub fn genl_message(
+    buf: &mut Vec<u8>,
+    req: GenlRequest,
+    cmd: u8,
+    flags: u16,
+    body: impl FnOnce(&mut Vec<u8>),
+) {
+    message(buf, req.family_id, flags, req.seq, |buf| {
+        GeNlMsgHeader {
+            cmd,
+            version: 1,
+            reserved: 0,
+        }
+        .write_to(buf);
+        body(buf);
+    });
+}
+
 /// Build a CTRL_CMD_GETFAMILY request for the given family name.
-/// Returns the total message length.
-pub fn build_resolve_family_request(buf: &mut Vec<u8>, seq: u32, family_name: &str) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, GENL_ID_CTRL, NLM_F_REQUEST, seq);
-
-    let genlhdr = GeNlMsgHeader {
-        cmd: CTRL_CMD_GETFAMILY,
-        version: 1,
-        reserved: 0,
+pub fn build_resolve_family_request(buf: &mut Vec<u8>, seq: u32, family_name: &str) {
+    let req = GenlRequest {
+        family_id: GENL_ID_CTRL,
+        seq,
     };
-    genlhdr.write_to(buf);
-
-    write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, family_name);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+    genl_message(buf, req, CTRL_CMD_GETFAMILY, NLM_F_REQUEST, |buf| {
+        write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, family_name);
+    });
 }
 
 /// Parse a CTRL_CMD_GETFAMILY response to extract the family ID.

@@ -9,6 +9,13 @@ use netlink_arena::types::Duplex;
 /// Fake ethtool family ID for tests (real value is resolved at runtime).
 const FAKE_FAMILY_ID: u16 = 0x15;
 
+fn req(seq: u32) -> GenlRequest {
+    GenlRequest {
+        family_id: FAKE_FAMILY_ID,
+        seq,
+    }
+}
+
 // ---- Helper to build a synthetic ethtool linkmodes response ----
 
 /// Build a single ethtool linkmodes response message.
@@ -34,8 +41,7 @@ fn build_linkmodes_response(
     let hdr_start = begin_nested(&mut buf, ETHTOOL_A_LINKMODES_HEADER);
     write_attr_str(&mut buf, ETHTOOL_A_HEADER_DEV_NAME, dev_name);
     write_attr_u32(&mut buf, ETHTOOL_A_HEADER_DEV_INDEX, dev_index);
-    let len = buf.len();
-    finish_nested(&mut buf, hdr_start, len);
+    finish_nested(&mut buf, hdr_start);
 
     // Linkmodes attributes
     write_attr_u32(&mut buf, ETHTOOL_A_LINKMODES_SPEED, speed);
@@ -78,8 +84,7 @@ fn build_linkmodes_compact_response(size: u32, value: &[u8], mask: Option<&[u8]>
     let hdr_start = begin_nested(&mut buf, ETHTOOL_A_LINKMODES_HEADER);
     write_attr_str(&mut buf, ETHTOOL_A_HEADER_DEV_NAME, "swp1");
     write_attr_u32(&mut buf, ETHTOOL_A_HEADER_DEV_INDEX, 5);
-    let len = buf.len();
-    finish_nested(&mut buf, hdr_start, len);
+    finish_nested(&mut buf, hdr_start);
 
     let ours_start = begin_nested(&mut buf, ETHTOOL_A_LINKMODES_OURS);
     write_attr_u32(&mut buf, ETHTOOL_A_BITSET_SIZE, size);
@@ -87,8 +92,7 @@ fn build_linkmodes_compact_response(size: u32, value: &[u8], mask: Option<&[u8]>
     if let Some(mask) = mask {
         write_attr(&mut buf, ETHTOOL_A_BITSET_MASK, mask);
     }
-    let len = buf.len();
-    finish_nested(&mut buf, ours_start, len);
+    finish_nested(&mut buf, ours_start);
 
     write_attr_u32(&mut buf, ETHTOOL_A_LINKMODES_SPEED, 25000);
     write_attr_u8(&mut buf, ETHTOOL_A_LINKMODES_DUPLEX, 1);
@@ -119,9 +123,7 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_linkmodes_dump_request_valid() {
     let mut buf = Vec::new();
-    let len = build_linkmodes_dump_request(&mut buf, 1, FAKE_FAMILY_ID);
-
-    assert_eq!(buf.len(), len);
+    build_linkmodes_dump_request(&mut buf, req(1));
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -134,9 +136,7 @@ fn build_linkmodes_dump_request_valid() {
 #[test]
 fn build_linkmodes_get_request_has_nested_index() {
     let mut buf = Vec::new();
-    let len = build_linkmodes_get_request(&mut buf, 3, FAKE_FAMILY_ID, 42);
-
-    assert_eq!(buf.len(), len);
+    build_linkmodes_get_request(&mut buf, req(3), 42);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
@@ -157,9 +157,7 @@ fn build_linkmodes_get_request_has_nested_index() {
 #[test]
 fn build_linkmodes_get_by_name_request_has_nested_name() {
     let mut buf = Vec::new();
-    let len = build_linkmodes_get_by_name_request(&mut buf, 4, FAKE_FAMILY_ID, "eth0");
-
-    assert_eq!(buf.len(), len);
+    build_linkmodes_get_by_name_request(&mut buf, req(4), "eth0");
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.flags, NLM_F_REQUEST); // no NLM_F_DUMP
@@ -191,11 +189,11 @@ fn header_nest_attrs(buf: &[u8]) -> Vec<(u16, Vec<u8>)> {
 #[test]
 fn linkmodes_requests_ask_for_compact_bitsets() {
     let mut dump = Vec::new();
-    build_linkmodes_dump_request(&mut dump, 1, FAKE_FAMILY_ID);
+    build_linkmodes_dump_request(&mut dump, req(1));
     let mut get = Vec::new();
-    build_linkmodes_get_request(&mut get, 2, FAKE_FAMILY_ID, 42);
+    build_linkmodes_get_request(&mut get, req(2), 42);
     let mut get_by_name = Vec::new();
-    build_linkmodes_get_by_name_request(&mut get_by_name, 3, FAKE_FAMILY_ID, "eth0");
+    build_linkmodes_get_by_name_request(&mut get_by_name, req(3), "eth0");
 
     for buf in [dump, get, get_by_name] {
         let flags = header_nest_attrs(&buf)

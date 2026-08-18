@@ -127,25 +127,21 @@ impl<'a> AttributeVisitor for BridgeVlanAttrVisitor<'a> {
 // --- Request building ---
 
 /// Build a bridge VLAN dump request (RTM_GETLINK with AF_BRIDGE + BRVLAN filter).
-pub fn build_bridge_vlan_dump_request(buf: &mut Vec<u8>, seq: u32) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq);
+pub fn build_bridge_vlan_dump_request(buf: &mut Vec<u8>, seq: u32) {
+    message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
+        let ifinfo = IfInfoMsg {
+            family: AF_BRIDGE,
+            _pad: 0,
+            r#type: 0,
+            index: 0,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
 
-    let ifinfo = IfInfoMsg {
-        family: AF_BRIDGE,
-        _pad: 0,
-        r#type: 0,
-        index: 0,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    // Request bridge VLAN info via ext mask
-    write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+        // Request bridge VLAN info via ext mask
+        write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
+    });
 }
 
 // --- Parsing ---
@@ -213,32 +209,27 @@ pub fn build_vlan_add_request(
     index: u32,
     vlans: &[BridgeVlanEntry],
     on_self: bool,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+) {
+    message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+        let ifinfo = IfInfoMsg {
+            family: AF_BRIDGE,
+            _pad: 0,
+            r#type: 0,
+            index: index as i32,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
 
-    let ifinfo = IfInfoMsg {
-        family: AF_BRIDGE,
-        _pad: 0,
-        r#type: 0,
-        index: index as i32,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    let af_spec = begin_nested(buf, IFLA_AF_SPEC);
-    if on_self {
-        write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
-    }
-    for vlan in vlans {
-        write_vlan_info(buf, vlan.vid, vlan.flags);
-    }
-    let len = buf.len();
-    finish_nested(buf, af_spec, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+        nested(buf, IFLA_AF_SPEC, |buf| {
+            if on_self {
+                write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
+            }
+            for vlan in vlans {
+                write_vlan_info(buf, vlan.vid, vlan.flags);
+            }
+        });
+    });
 }
 
 /// Build an RTM_DELLINK request to remove one or more VLANs from a bridge
@@ -250,30 +241,25 @@ pub fn build_vlan_del_request(
     index: u32,
     vids: &[u16],
     on_self: bool,
-) -> usize {
-    let start = buf.len();
-    let header_offset = write_header(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq);
+) {
+    message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
+        let ifinfo = IfInfoMsg {
+            family: AF_BRIDGE,
+            _pad: 0,
+            r#type: 0,
+            index: index as i32,
+            flags: 0,
+            change: 0,
+        };
+        ifinfo.write_to(buf);
 
-    let ifinfo = IfInfoMsg {
-        family: AF_BRIDGE,
-        _pad: 0,
-        r#type: 0,
-        index: index as i32,
-        flags: 0,
-        change: 0,
-    };
-    ifinfo.write_to(buf);
-
-    let af_spec = begin_nested(buf, IFLA_AF_SPEC);
-    if on_self {
-        write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
-    }
-    for &vid in vids {
-        write_vlan_info(buf, vid, 0);
-    }
-    let len = buf.len();
-    finish_nested(buf, af_spec, len);
-
-    patch_length(buf, header_offset);
-    buf.len() - start
+        nested(buf, IFLA_AF_SPEC, |buf| {
+            if on_self {
+                write_attr(buf, IFLA_BRIDGE_FLAGS, &BRIDGE_FLAGS_SELF.to_ne_bytes());
+            }
+            for &vid in vids {
+                write_vlan_info(buf, vid, 0);
+            }
+        });
+    });
 }

@@ -230,8 +230,7 @@ fn nested_attr_roundtrip() {
     let mut buf = Vec::new();
     let nested_start = begin_nested(&mut buf, 18); // IFLA_LINKINFO
     write_attr_str(&mut buf, 1, "bridge"); // IFLA_INFO_KIND
-    let len = buf.len();
-    finish_nested(&mut buf, nested_start, len);
+    finish_nested(&mut buf, nested_start);
 
     // Outer: 4-byte header, inner: 4-byte header + "bridge\0" = 11, padded to 12
     // Total: 4 + 12 = 16
@@ -282,8 +281,7 @@ fn walk_attributes_strips_nested_flag() {
     let mut buf = Vec::new();
     let nested_start = begin_nested(&mut buf, 18);
     write_attr_str(&mut buf, 1, "bridge");
-    let len = buf.len();
-    finish_nested(&mut buf, nested_start, len);
+    finish_nested(&mut buf, nested_start);
 
     let mut visitor = CollectingVisitor { attrs: vec![] };
     walk_attributes(&buf, &mut visitor).unwrap();

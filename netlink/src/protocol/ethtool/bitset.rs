@@ -254,24 +254,19 @@ impl<'a> AttributeVisitor for SingleBitVisitor<'a> {
 pub(crate) fn write_bitset_verbose_nomask(buf: &mut Vec<u8>, nla_type: u16, names: &[&str]) {
     use crate::protocol::netlink::*;
 
-    let bitset_start = begin_nested(buf, nla_type);
+    nested(buf, nla_type, |buf| {
+        // ETHTOOL_A_BITSET_NOMASK — flag attribute, presence means nomask mode
+        write_attr(buf, ETHTOOL_A_BITSET_NOMASK, &[]);
 
-    // ETHTOOL_A_BITSET_NOMASK — flag attribute, presence means nomask mode
-    write_attr(buf, ETHTOOL_A_BITSET_NOMASK, &[]);
-
-    let bits_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS);
-    for name in names {
-        let bit_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS_BIT);
-        write_attr_str(buf, ETHTOOL_A_BITSET_BIT_NAME, name);
-        write_attr(buf, ETHTOOL_A_BITSET_BIT_VALUE, &[]);
-        let len = buf.len();
-        finish_nested(buf, bit_start, len);
-    }
-    let len = buf.len();
-    finish_nested(buf, bits_start, len);
-
-    let len = buf.len();
-    finish_nested(buf, bitset_start, len);
+        nested(buf, ETHTOOL_A_BITSET_BITS, |buf| {
+            for name in names {
+                nested(buf, ETHTOOL_A_BITSET_BITS_BIT, |buf| {
+                    write_attr_str(buf, ETHTOOL_A_BITSET_BIT_NAME, name);
+                    write_attr(buf, ETHTOOL_A_BITSET_BIT_VALUE, &[]);
+                });
+            }
+        });
+    });
 }
 
 /// Write a verbose-form bitset addressing bits by index, WITHOUT the
@@ -282,19 +277,14 @@ pub(crate) fn write_bitset_verbose_nomask(buf: &mut Vec<u8>, nla_type: u16, name
 pub(crate) fn write_bitset_verbose_set_indices(buf: &mut Vec<u8>, nla_type: u16, bits: &[u32]) {
     use crate::protocol::netlink::*;
 
-    let bitset_start = begin_nested(buf, nla_type);
-
-    let bits_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS);
-    for &bit in bits {
-        let bit_start = begin_nested(buf, ETHTOOL_A_BITSET_BITS_BIT);
-        write_attr_u32(buf, ETHTOOL_A_BITSET_BIT_INDEX, bit);
-        write_attr(buf, ETHTOOL_A_BITSET_BIT_VALUE, &[]);
-        let len = buf.len();
-        finish_nested(buf, bit_start, len);
-    }
-    let len = buf.len();
-    finish_nested(buf, bits_start, len);
-
-    let len = buf.len();
-    finish_nested(buf, bitset_start, len);
+    nested(buf, nla_type, |buf| {
+        nested(buf, ETHTOOL_A_BITSET_BITS, |buf| {
+            for &bit in bits {
+                nested(buf, ETHTOOL_A_BITSET_BITS_BIT, |buf| {
+                    write_attr_u32(buf, ETHTOOL_A_BITSET_BIT_INDEX, bit);
+                    write_attr(buf, ETHTOOL_A_BITSET_BIT_VALUE, &[]);
+                });
+            }
+        });
+    });
 }

@@ -61,13 +61,12 @@ fn build_error_response(code: i32) -> Vec<u8> {
 #[test]
 fn build_link_dump_request_valid() {
     let mut buf = Vec::new();
-    let len = build_link_dump_request(&mut buf, 1);
+    build_link_dump_request(&mut buf, 1);
 
-    assert_eq!(len, NLMSG_HEADER_SIZE + IFINFOMSG_SIZE);
-    assert_eq!(buf.len(), len);
+    assert_eq!(buf.len(), NLMSG_HEADER_SIZE + IFINFOMSG_SIZE);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
-    assert_eq!(hdr.len as usize, len);
+    assert_eq!(hdr.len as usize, buf.len());
     assert_eq!(hdr.r#type, RTM_GETLINK);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_DUMP);
     assert_eq!(hdr.seq, 1);
@@ -80,9 +79,7 @@ fn build_link_dump_request_valid() {
 #[test]
 fn build_link_get_request_sets_index() {
     let mut buf = Vec::new();
-    let len = build_link_get_request(&mut buf, 5, 42);
-
-    assert_eq!(buf.len(), len);
+    build_link_get_request(&mut buf, 5, 42);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_GETLINK);
@@ -96,9 +93,7 @@ fn build_link_get_request_sets_index() {
 #[test]
 fn build_link_get_by_name_request_has_ifname_attr() {
     let mut buf = Vec::new();
-    let len = build_link_get_by_name_request(&mut buf, 7, "swp1");
-
-    assert_eq!(buf.len(), len);
+    build_link_get_by_name_request(&mut buf, 7, "swp1");
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_GETLINK);
@@ -249,11 +244,9 @@ fn parse_synthetic_bridge_linkinfo() {
     let infodata_start = begin_nested(&mut buf, IFLA_INFO_DATA);
     write_attr_u8(&mut buf, IFLA_BR_VLAN_FILTERING, 1);
     write_attr(&mut buf, IFLA_BR_VLAN_PROTOCOL, &0x8100u16.to_be_bytes());
-    let len = buf.len();
-    finish_nested(&mut buf, infodata_start, len);
+    finish_nested(&mut buf, infodata_start);
 
-    let len = buf.len();
-    finish_nested(&mut buf, linkinfo_start, len);
+    finish_nested(&mut buf, linkinfo_start);
     patch_length(&mut buf, msg_offset);
 
     let buf = with_done(buf);
@@ -307,10 +300,8 @@ fn parse_synthetic_vlan_linkinfo_and_parent() {
     write_attr_str(&mut buf, IFLA_INFO_KIND, "vlan");
     let infodata_start = begin_nested(&mut buf, IFLA_INFO_DATA);
     write_attr(&mut buf, IFLA_VLAN_ID, &100u16.to_ne_bytes());
-    let len = buf.len();
-    finish_nested(&mut buf, infodata_start, len);
-    let len = buf.len();
-    finish_nested(&mut buf, linkinfo_start, len);
+    finish_nested(&mut buf, infodata_start);
+    finish_nested(&mut buf, linkinfo_start);
     patch_length(&mut buf, msg_offset);
 
     let buf = with_done(buf);
@@ -418,12 +409,10 @@ fn parse_link_get_empty_buffer_returns_none() {
 #[test]
 fn new_link_bridge_with_vlan_filtering() {
     let mut buf = Vec::new();
-    let len = NewLink::new("br0")
+    NewLink::new("br0")
         .bridge()
         .vlan_filtering(true)
         .build(&mut buf, 10);
-
-    assert_eq!(buf.len(), len);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_NEWLINK);
@@ -482,9 +471,7 @@ fn find_attr(attrs: &[(u16, Vec<u8>)], want: u16) -> &[u8] {
 #[test]
 fn new_link_vlan_wire_format() {
     let mut buf = Vec::new();
-    let len = NewLink::new("br0.100").vlan(7, 100).build(&mut buf, 12);
-
-    assert_eq!(buf.len(), len);
+    NewLink::new("br0.100").vlan(7, 100).build(&mut buf, 12);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_NEWLINK);
@@ -554,9 +541,7 @@ fn new_link_vlan_max_vid() {
 #[test]
 fn set_bridge_vlan_filtering_modifies_by_index() {
     let mut buf = Vec::new();
-    let len = SetBridge::new(4).vlan_filtering(true).build(&mut buf, 11);
-
-    assert_eq!(buf.len(), len);
+    SetBridge::new(4).vlan_filtering(true).build(&mut buf, 11);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_NEWLINK);
@@ -578,9 +563,7 @@ fn set_bridge_vlan_filtering_modifies_by_index() {
 #[test]
 fn set_link_admin_up() {
     let mut buf = Vec::new();
-    let len = SetLink::new(5).up().build(&mut buf, 2);
-
-    assert_eq!(buf.len(), len);
+    SetLink::new(5).up().build(&mut buf, 2);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, 19); // RTM_SETLINK
@@ -632,9 +615,7 @@ fn set_link_mtu() {
 #[test]
 fn build_link_delete_request_valid() {
     let mut buf = Vec::new();
-    let len = build_link_delete_request(&mut buf, 6, 10);
-
-    assert_eq!(buf.len(), len);
+    build_link_delete_request(&mut buf, 6, 10);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_DELLINK);
@@ -677,12 +658,10 @@ fn build_resolve_family_request_valid() {
     use netlink_arena::protocol::genetlink::*;
 
     let mut buf = Vec::new();
-    let len = build_resolve_family_request(&mut buf, 5, "ethtool");
-
-    assert_eq!(buf.len(), len);
+    build_resolve_family_request(&mut buf, 5, "ethtool");
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
-    assert_eq!(hdr.len as usize, len);
+    assert_eq!(hdr.len as usize, buf.len());
     assert_eq!(hdr.r#type, GENL_ID_CTRL);
     assert_eq!(hdr.flags, NLM_F_REQUEST);
     assert_eq!(hdr.seq, 5);

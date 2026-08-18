@@ -75,12 +75,10 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_addr_dump_request_valid() {
     let mut buf = Vec::new();
-    let len = build_addr_dump_request(&mut buf, 1);
-
-    assert_eq!(buf.len(), len);
+    build_addr_dump_request(&mut buf, 1);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
-    assert_eq!(hdr.len as usize, len);
+    assert_eq!(hdr.len as usize, buf.len());
     assert_eq!(hdr.r#type, RTM_GETADDR);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_DUMP);
     assert_eq!(hdr.seq, 1);
@@ -93,9 +91,7 @@ fn build_addr_dump_request_valid() {
 #[test]
 fn build_addr_dump_by_index_request_sets_index() {
     let mut buf = Vec::new();
-    let len = build_addr_dump_by_index_request(&mut buf, 5, 42);
-
-    assert_eq!(buf.len(), len);
+    build_addr_dump_by_index_request(&mut buf, 5, 42);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_GETADDR);
