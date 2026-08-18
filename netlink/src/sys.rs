@@ -14,6 +14,10 @@ pub const NETLINK_GENERIC: i32 = 16;
 
 pub const SOL_NETLINK: i32 = 270;
 
+/// Socket option asking the kernel to attach its reason (extended ACK
+/// TLVs) to NLMSG_ERROR and NLMSG_DONE replies (kernel 4.12+).
+pub const NETLINK_EXT_ACK: i32 = 11;
+
 /// Socket option enabling strict input checking on dump requests
 /// (kernel 4.20+). Without it the kernel silently ignores the
 /// filter fields in dump request headers — e.g. `ifa_index` in an
@@ -33,7 +37,15 @@ pub const MAX_RECV_BUF_SIZE: usize = 16 * 1024 * 1024;
 pub const MSG_PEEK: i32 = 0x2;
 pub const MSG_TRUNC: i32 = 0x20;
 
+// errno values, as `ParseError::NetlinkError { errno }` reports them.
+pub const EPERM: i32 = 1;
+pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
+pub const EEXIST: i32 = 17;
+pub const ENODEV: i32 = 19;
+pub const EINVAL: i32 = 22;
+pub const EOPNOTSUPP: i32 = 95;
+pub const ENETDOWN: i32 = 100;
 
 #[repr(C)]
 pub struct SockaddrNl {

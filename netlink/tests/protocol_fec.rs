@@ -4,6 +4,7 @@ use netlink_arena::error::ParseError;
 use netlink_arena::protocol::ethtool::fec::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
+use netlink_arena::sys::{EINVAL, EOPNOTSUPP};
 use netlink_arena::types::Target;
 
 /// Fake ethtool family ID for tests.
@@ -327,7 +328,10 @@ fn parse_fec_other_error_propagates() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_fec_get(&arena, &buf);
-    assert!(matches!(result, Err(ParseError::NetlinkError(-22))));
+    assert!(matches!(
+        result,
+        Err(ParseError::NetlinkError { errno: EINVAL, .. })
+    ));
 }
 
 #[test]
@@ -482,14 +486,23 @@ fn parse_fec_set_ack_success() {
 fn parse_fec_set_einval() {
     let buf = build_error_response(-22);
     let result = parse_fec_set_response(&buf);
-    assert!(matches!(result, Err(ParseError::NetlinkError(-22))));
+    assert!(matches!(
+        result,
+        Err(ParseError::NetlinkError { errno: EINVAL, .. })
+    ));
 }
 
 #[test]
 fn parse_fec_set_eopnotsupp() {
     let buf = build_error_response(-95);
     let result = parse_fec_set_response(&buf);
-    assert!(matches!(result, Err(ParseError::NetlinkError(-95))));
+    assert!(matches!(
+        result,
+        Err(ParseError::NetlinkError {
+            errno: EOPNOTSUPP,
+            ..
+        })
+    ));
 }
 
 #[test]

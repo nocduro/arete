@@ -8,6 +8,7 @@ use netlink_arena::protocol::devlink::port::*;
 use netlink_arena::protocol::devlink::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
+use netlink_arena::sys::{EINVAL, EPERM};
 
 /// Fake devlink family ID for tests.
 const FAKE_FAMILY_ID: u16 = 0x14;
@@ -359,7 +360,7 @@ fn port_get_other_error_propagates() {
     let arena = Bump::new();
     assert!(matches!(
         parse_port_get(&arena, &buf),
-        Err(ParseError::NetlinkError(-1))
+        Err(ParseError::NetlinkError { errno: EPERM, .. })
     ));
 }
 
@@ -394,7 +395,7 @@ fn split_ack_ok_and_einval() {
     write_error(&mut einval, 1, -22);
     assert!(matches!(
         parse_port_ack(&einval),
-        Err(ParseError::NetlinkError(-22))
+        Err(ParseError::NetlinkError { errno: EINVAL, .. })
     ));
 
     assert!(matches!(

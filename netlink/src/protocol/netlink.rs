@@ -92,6 +92,16 @@ pub const NLM_F_CREATE: u16 = 0x400;
 pub const NLM_F_EXCL: u16 = 0x200;
 pub const NLM_F_APPEND: u16 = 0x800;
 
+/// Reply-direction reuse of the 0x100 bit: an NLMSG_ERROR that carries
+/// only the header of the request it answers, not the whole request.
+pub const NLM_F_CAPPED: u16 = 0x100;
+/// Reply-direction reuse of the 0x200 bit: an NLMSG_ERROR / NLMSG_DONE
+/// followed by extended-ACK attributes.
+pub const NLM_F_ACK_TLVS: u16 = 0x200;
+
+/// Extended-ACK attribute: the kernel's human-readable reason.
+pub const NLMSGERR_ATTR_MSG: u16 = 1;
+
 /// Netlink nested attribute flag — set in nla_type to indicate nesting.
 pub const NLA_F_NESTED: u16 = 1 << 15;
 
@@ -224,38 +234,82 @@ where
             return Err(ParseError::TruncatedMessage);
         }
 
+        // Slice to the message boundary so a short nlmsg_len can't read
+        // the next message's bytes.
+        let payload = &data[offset + NLMSG_HEADER_SIZE..offset + msg_len];
+
         if header.r#type == NLMSG_DONE {
             // The kernel reports errors that occur mid-dump (e.g.
             // ENODEV for a by-index filter on a missing interface) in
             // the DONE message's payload, not in an NLMSG_ERROR.
             // Older kernels may send a payload-less DONE; that's fine.
-            if msg_len >= NLMSG_HEADER_SIZE + 4 {
-                let code = attr_i32(&data[offset + NLMSG_HEADER_SIZE..offset + msg_len])?;
-                if code != 0 {
-                    return Err(ParseError::NetlinkError(code));
-                }
+            if payload.len() >= 4 {
+                check_ack(header, payload)?;
             }
             return Ok(());
         }
 
         if header.r#type == NLMSG_ERROR {
-            // Slice to the message boundary so a short nlmsg_len can't read
-            // the error code out of the next message's bytes.
-            let code = attr_i32(&data[offset + NLMSG_HEADER_SIZE..offset + msg_len])?;
-            if code != 0 {
-                return Err(ParseError::NetlinkError(code));
-            }
+            check_ack(header, payload)?;
             offset += nl_align(msg_len);
             continue;
         }
 
-        let payload = &data[offset + NLMSG_HEADER_SIZE..offset + msg_len];
         f(header, payload)?;
 
         offset += nl_align(msg_len);
     }
 
     Ok(())
+}
+
+/// Read the error code at the head of an NLMSG_ERROR / NLMSG_DONE
+/// payload (0 or a negative errno); a non-zero code is
+/// [`ParseError::NetlinkError`], carrying the kernel's extended-ACK
+/// message when the reply has one.
+fn check_ack(header: NlMsgHeader, payload: &[u8]) -> Result<(), ParseError> {
+    let code = attr_i32(payload)?;
+    if code == 0 {
+        return Ok(());
+    }
+    let message = if header.flags & NLM_F_ACK_TLVS != 0 {
+        extack_message(header, payload)
+    } else {
+        None
+    };
+    Err(ParseError::NetlinkError {
+        errno: -code,
+        message,
+    })
+}
+
+/// Find the NLMSGERR_ATTR_MSG string in the extended-ACK attributes of an
+/// NLMSG_ERROR / NLMSG_DONE payload. A malformed tail yields `None`: the
+/// error code is the fact, the message only decorates it.
+fn extack_message(header: NlMsgHeader, payload: &[u8]) -> Option<Box<str>> {
+    // Layout after the i32 code: NLMSG_DONE has the attributes directly;
+    // NLMSG_ERROR first echoes the request — its header only when
+    // NLM_F_CAPPED, otherwise the whole message.
+    let tlv_start = if header.r#type == NLMSG_DONE {
+        nl_align(4)
+    } else if header.flags & NLM_F_CAPPED != 0 {
+        nl_align(4 + NLMSG_HEADER_SIZE)
+    } else {
+        let echoed = NlMsgHeader::read_from(payload.get(4..)?).ok()?;
+        nl_align(4 + echoed.len as usize)
+    };
+    struct MsgVisitor(Option<Box<str>>);
+    impl crate::visitor::AttributeVisitor for MsgVisitor {
+        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+            if attr_type == NLMSGERR_ATTR_MSG {
+                self.0 = Some(attr_str(data)?.into());
+            }
+            Ok(())
+        }
+    }
+    let mut visitor = MsgVisitor(None);
+    crate::visitor::walk_attributes(payload.get(tlv_start..)?, &mut visitor).ok()?;
+    visitor.0
 }
 
 /// Parse a write-operation ACK (`NLMSG_ERROR` with code 0, handled

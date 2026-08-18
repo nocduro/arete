@@ -114,8 +114,9 @@ Tests pass (fixture-based), clippy clean. Core design is sound; findings below.
 1. Event monitoring (multicast groups: RTNLGRP_LINK etc.) — most-requested
    netlink capability; `groups` is hardcoded 0. Decide if the socket design
    accommodates it, even if it doesn't ship in 0.1.
-2. Extended ACK (`NETLINK_EXT_ACK` + `NLMSGERR_ATTR_MSG`) — turns
-   "netlink error -22" into the kernel's actual reason. Cheap; do for 0.1.
+2. ~~Extended ACK (`NETLINK_EXT_ACK` + `NLMSGERR_ATTR_MSG`)~~ ✓ done
+   2026-08-17. `ParseError::NetlinkError { code, message }`; both sockets
+   set the option; capped/uncapped NLMSG_ERROR and NLMSG_DONE handled.
 3. Expose `AsRawFd` (+ optional nonblocking) so async users can wrap in
    `AsyncFd` themselves.
 4. `RTA_MULTIPATH` (ECMP) not parsed — multipath routes lose gateway/oif.

@@ -3,6 +3,7 @@
 use netlink_arena::error::ParseError;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::sys::{EEXIST, EINVAL};
 use netlink_arena::types::{Mac, Target};
 use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
@@ -400,7 +401,10 @@ fn parse_link_get_other_error_propagates() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_link_get(&arena, &buf);
-    assert!(matches!(result, Err(ParseError::NetlinkError(-22))));
+    assert!(matches!(
+        result,
+        Err(ParseError::NetlinkError { errno: EINVAL, .. })
+    ));
 }
 
 #[test]
@@ -642,7 +646,10 @@ fn parse_link_ack_success() {
 fn parse_link_ack_error_propagates() {
     let buf = build_error_response(-17); // EEXIST
     let result = parse_link_ack(&buf);
-    assert!(matches!(result, Err(ParseError::NetlinkError(-17))));
+    assert!(matches!(
+        result,
+        Err(ParseError::NetlinkError { errno: EEXIST, .. })
+    ));
 }
 
 #[test]

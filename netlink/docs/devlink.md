@@ -39,9 +39,9 @@ Before asking the driver, the kernel rejects with `EINVAL`:
 - a `count` that is not a power of two in `2..=lanes`.
 
 The driver may reject more (mlxsw: the neighbouring port whose lanes a
-split would borrow is still in use). The kernel's reason arrives as an
-extended-ACK message, which this crate does not yet surface — the caller
-sees `NetlinkError(-22)` only.
+split would borrow is still in use). The reason arrives as an
+extended-ACK message and lands in `NetlinkError { message, .. }` —
+"Port cannot be split", "Invalid split count", and so on.
 
 ## Kernel version notes
 

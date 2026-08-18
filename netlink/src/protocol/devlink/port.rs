@@ -14,6 +14,7 @@ use crate::error::ParseError;
 use crate::protocol::devlink::*;
 use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlCommand};
 use crate::protocol::netlink::*;
+use crate::sys::ENODEV;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Port attributes ---
@@ -308,7 +309,7 @@ pub fn parse_port_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
+        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
         Err(e) => Err(e),
     }
 }

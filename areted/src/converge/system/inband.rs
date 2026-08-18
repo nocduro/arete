@@ -22,6 +22,7 @@
 
 use netlink_arena::error::{ParseError, TransportError};
 use netlink_arena::protocol::rtnetlink::link::{IFF_UP, SetLink};
+use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{Bump, SwitchManager};
 use snafu::prelude::*;
@@ -247,10 +248,6 @@ pub(super) fn resolve_vlan_link(
         .map(|link| link.index))
 }
 
-/// ENETDOWN, the errno the kernel returns for upping a vlan whose
-/// parent is down.
-const ENETDOWN: i32 = 100;
-
 /// Bring a vlan link admin-up, tolerating a down parent: ENETDOWN
 /// means the bridge isn't up yet, and the kernel ups every vlan on it
 /// the moment it comes up (pinned by the netns tests) — so "deferred
@@ -265,7 +262,9 @@ pub(super) fn vlan_link_up(
     })?;
     match manager.set_link(SetLink::new(index).up()) {
         Ok(()) => Ok(()),
-        Err(TransportError::Parse(ParseError::NetlinkError(code))) if code == -ENETDOWN => {
+        Err(TransportError::Parse(ParseError::NetlinkError {
+            errno: ENETDOWN, ..
+        })) => {
             tracing::info!("{name}: parent is down; the kernel brings the vlan up with it");
             Ok(())
         }

@@ -9,6 +9,7 @@ use crate::error::ParseError;
 use crate::protocol::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
+use crate::sys::{ENODEV, EOPNOTSUPP};
 use crate::types::{Duplex, Target};
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -433,7 +434,7 @@ pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), ParseError> {
 
 /// Parse a single-interface ethtool linkmodes response.
 ///
-/// Returns `Ok(None)` if the kernel responded with ENODEV (-19),
+/// Returns `Ok(None)` if the kernel responded with ENODEV,
 /// meaning the interface doesn't exist or doesn't support ethtool.
 pub fn parse_linkmodes_get<'a>(
     arena: &'a Bump,
@@ -453,8 +454,10 @@ pub fn parse_linkmodes_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
-        Err(ParseError::NetlinkError(-95)) => Ok(None), // EOPNOTSUPP (e.g. loopback)
+        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
+        Err(ParseError::NetlinkError {
+            errno: EOPNOTSUPP, ..
+        }) => Ok(None),
         Err(e) => Err(e),
     }
 }

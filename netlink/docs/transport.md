@@ -101,11 +101,17 @@ datagrams and self-heal as above. Recovery from overflow itself is
   dump) exceeded `max_recv_buf`. The datagram that tipped it over is
   consumed so the socket is not poisoned. Raise the cap with
   `set_max_recv_buf` for genuinely huge dumps.
-- Kernel-reported failures arrive as `NLMSG_ERROR` messages with a negative
-  errno; parsing surfaces them as `ParseError::NetlinkError(code)`. A code
-  of 0 is an ACK (success on write operations — which is why every write
-  request sets `NLM_F_ACK`; without it a successful write gets *no* reply
-  at all and a blocking read would hang forever).
+- Kernel-reported failures arrive as `NLMSG_ERROR` messages (or, for a
+  dump that fails part-way, in the `NLMSG_DONE` payload) with a negative
+  errno; parsing surfaces them as `ParseError::NetlinkError { errno, message }`
+  with `errno` positive, matching the constants in `sys` (`ENODEV`, ...).
+  Every socket enables `NETLINK_EXT_ACK`, so when the kernel has a reason
+  ("Port cannot be split", "Unknown attribute type") it rides along as an
+  `NLMSGERR_ATTR_MSG` attribute and lands in `message`; a reply without
+  one leaves it `None`. A code of 0 is an ACK (success on write
+  operations — which is why every write request sets `NLM_F_ACK`; without
+  it a successful write gets *no* reply at all and a blocking read would
+  hang forever).
 
 ## Why the unsafe code exists
 

@@ -15,6 +15,7 @@ use std::process::Command;
 use bumpalo::Bump;
 use netlink_arena::error::{ParseError, TransportError};
 use netlink_arena::protocol::rtnetlink::link::SetLink;
+use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{NetlinkRouteSocket, SwitchManager};
 
@@ -172,15 +173,15 @@ netns_test! {
             .unwrap();
         assert_eq!(vlan.flags & IFF_UP, 0, "vlan is down while its parent is");
 
-        // Upping the vlan while the parent is down is ENETDOWN (-100) — the
+        // Upping the vlan while the parent is down is ENETDOWN — the
         // exact code the system apply tolerates, counting on the auto-up
         // below to finish the job.
         let err = sock
             .set_link(SetLink::new(vlan.index).up())
             .expect_err("upping a vlan under a down parent must fail");
         match err {
-            TransportError::Parse(ParseError::NetlinkError(code)) => {
-                assert_eq!(code, -100, "expected ENETDOWN");
+            TransportError::Parse(ParseError::NetlinkError { errno, .. }) => {
+                assert_eq!(errno, ENETDOWN);
             }
             other => panic!("expected a netlink errno, got {other:?}"),
         }

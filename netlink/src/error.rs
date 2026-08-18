@@ -6,7 +6,14 @@ pub enum ParseError {
     InvalidUtf8,
     UnexpectedMessageType(u16),
     TruncatedMessage,
-    NetlinkError(i32),
+    /// The kernel refused the request. `errno` is positive, as in
+    /// [`crate::sys`] (`ENODEV`, `EINVAL`, ...); `message` is the
+    /// kernel's extended-ACK reason when it gave one (e.g. "Port cannot
+    /// be split").
+    NetlinkError {
+        errno: i32,
+        message: Option<Box<str>>,
+    },
     /// An address attribute used a family other than AF_INET/AF_INET6.
     UnsupportedFamily(u8),
     /// A required attribute was missing from a netlink response.
@@ -23,7 +30,14 @@ impl fmt::Display for ParseError {
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 in attribute"),
             Self::UnexpectedMessageType(t) => write!(f, "unexpected message type {t}"),
             Self::TruncatedMessage => write!(f, "truncated netlink message"),
-            Self::NetlinkError(code) => write!(f, "netlink error {code}"),
+            Self::NetlinkError {
+                errno,
+                message: Some(message),
+            } => write!(f, "netlink error {errno}: {message}"),
+            Self::NetlinkError {
+                errno,
+                message: None,
+            } => write!(f, "netlink error {errno}"),
             Self::UnsupportedFamily(family) => {
                 write!(f, "unsupported address family {family}")
             }

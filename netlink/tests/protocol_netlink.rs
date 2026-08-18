@@ -3,6 +3,7 @@
 use netlink_arena::error::ParseError;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::sys::{EINVAL, ENODEV, ENOENT};
 
 // ---- Header roundtrip tests ----
 
@@ -356,7 +357,7 @@ fn parse_nlmsg_error_nonzero() {
     let arena = bumpalo::Bump::new();
     assert!(matches!(
         parse_link_dump(&arena, &buf),
-        Err(ParseError::NetlinkError(-2))
+        Err(ParseError::NetlinkError { errno: ENOENT, .. })
     ));
 }
 
@@ -419,4 +420,118 @@ fn parse_truncated_message_length() {
         parse_link_dump(&arena, &buf),
         Err(ParseError::TruncatedMessage)
     ));
+}
+
+// ---- Extended ACK ----
+
+/// A request the kernel might have echoed back inside an NLMSG_ERROR:
+/// a 16-byte header plus `payload_len` bytes of body.
+fn echoed_request(payload_len: usize) -> Vec<u8> {
+    let mut req = Vec::new();
+    let off = write_header(&mut req, 0x10, NLM_F_REQUEST, 7);
+    req.extend(std::iter::repeat_n(0xAAu8, payload_len));
+    patch_length(&mut req, off);
+    req
+}
+
+/// NLMSG_ERROR with `code`, the echoed request (whole, or header only
+/// when `capped`), and an NLMSGERR_ATTR_MSG.
+fn error_with_extack(code: i32, capped: bool, echoed: &[u8], msg: &str) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let flags = NLM_F_ACK_TLVS | if capped { NLM_F_CAPPED } else { 0 };
+    let off = write_header(&mut buf, NLMSG_ERROR, flags, 7);
+    buf.extend_from_slice(&code.to_ne_bytes());
+    if capped {
+        buf.extend_from_slice(&echoed[..NLMSG_HEADER_SIZE]);
+    } else {
+        buf.extend_from_slice(echoed);
+    }
+    pad_to_align(&mut buf);
+    write_attr_str(&mut buf, NLMSGERR_ATTR_MSG, msg);
+    patch_length(&mut buf, off);
+    buf
+}
+
+#[test]
+fn extack_message_capped_error() {
+    let buf = error_with_extack(-22, true, &echoed_request(20), "Port cannot be split");
+    match parse_ack(&buf) {
+        Err(ParseError::NetlinkError { errno, message }) => {
+            assert_eq!(errno, EINVAL);
+            assert_eq!(message.as_deref(), Some("Port cannot be split"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn extack_message_uncapped_error_skips_the_echoed_request() {
+    // Body length 18 is deliberately unaligned: the attributes start at
+    // the 4-byte boundary after the echoed message.
+    let buf = error_with_extack(-22, false, &echoed_request(18), "Invalid split count");
+    match parse_ack(&buf) {
+        Err(ParseError::NetlinkError { errno, message }) => {
+            assert_eq!(errno, EINVAL);
+            assert_eq!(message.as_deref(), Some("Invalid split count"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn extack_message_on_dump_done() {
+    let mut buf = Vec::new();
+    let off = write_header(&mut buf, NLMSG_DONE, NLM_F_MULTI | NLM_F_ACK_TLVS, 7);
+    buf.extend_from_slice(&(-19i32).to_ne_bytes());
+    write_attr_str(&mut buf, NLMSGERR_ATTR_MSG, "no such device");
+    patch_length(&mut buf, off);
+
+    let arena = bumpalo::Bump::new();
+    match parse_link_dump(&arena, &buf) {
+        Err(ParseError::NetlinkError { errno, message }) => {
+            assert_eq!(errno, ENODEV);
+            assert_eq!(message.as_deref(), Some("no such device"));
+        }
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("dump error not surfaced"),
+    }
+}
+
+#[test]
+fn error_without_ack_tlvs_flag_has_no_message() {
+    // Same bytes as a capped extack error, but the flag is not set: the
+    // tail is not to be read as attributes.
+    let mut buf = error_with_extack(-22, true, &echoed_request(0), "ignored");
+    buf[6..8].copy_from_slice(&0u16.to_ne_bytes());
+    match parse_ack(&buf) {
+        Err(ParseError::NetlinkError {
+            errno: EINVAL,
+            message,
+        }) => assert!(message.is_none()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn malformed_extack_tail_keeps_the_error_code() {
+    // ACK_TLVS set, but the payload ends inside the echoed header: the
+    // code still comes through, the message is simply absent.
+    let mut buf = Vec::new();
+    let off = write_header(&mut buf, NLMSG_ERROR, NLM_F_ACK_TLVS, 7);
+    buf.extend_from_slice(&(-22i32).to_ne_bytes());
+    buf.extend_from_slice(&[0u8; 8]);
+    patch_length(&mut buf, off);
+    match parse_ack(&buf) {
+        Err(ParseError::NetlinkError {
+            errno: EINVAL,
+            message,
+        }) => assert!(message.is_none()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn success_ack_with_extack_is_still_success() {
+    let buf = error_with_extack(0, true, &echoed_request(0), "cookie only");
+    assert!(parse_ack(&buf).is_ok());
 }

@@ -67,14 +67,30 @@ impl NetlinkSocket {
             return Err(TransportError::SocketBind(last_os_error()));
         }
 
+        let one: i32 = 1;
+        // Extended ACKs: the kernel's reason for a refusal rides along in
+        // the error reply instead of leaving only an errno.
+        // SAFETY: setsockopt() on a valid netlink fd with a
+        // correctly-sized i32 option value.
+        let ret = unsafe {
+            setsockopt(
+                fd.as_raw_fd(),
+                SOL_NETLINK,
+                NETLINK_EXT_ACK,
+                &raw const one,
+                size_of::<i32>() as u32,
+            )
+        };
+        if ret < 0 {
+            return Err(TransportError::SocketOption(last_os_error()));
+        }
+
         // Strict checking (see NETLINK_GET_STRICT_CHK): without it
         // by-index dumps silently return unfiltered results. Fail hard
         // rather than degrade to that. Route sockets only: genetlink
         // does its own validation.
         if protocol == NETLINK_ROUTE {
-            let one: i32 = 1;
-            // SAFETY: setsockopt() on a valid netlink fd with a
-            // correctly-sized i32 option value.
+            // SAFETY: as above.
             let ret = unsafe {
                 setsockopt(
                     fd.as_raw_fd(),

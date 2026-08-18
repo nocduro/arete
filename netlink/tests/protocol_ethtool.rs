@@ -4,6 +4,7 @@ use netlink_arena::error::ParseError;
 use netlink_arena::protocol::ethtool::link_mode::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
+use netlink_arena::sys::EINVAL;
 use netlink_arena::types::{Duplex, Target};
 
 /// Fake ethtool family ID for tests (real value is resolved at runtime).
@@ -394,7 +395,10 @@ fn parse_linkmodes_get_other_error_propagates() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_linkmodes_get(&arena, &buf);
-    assert!(matches!(result, Err(ParseError::NetlinkError(-22))));
+    assert!(matches!(
+        result,
+        Err(ParseError::NetlinkError { errno: EINVAL, .. })
+    ));
 }
 
 #[test]

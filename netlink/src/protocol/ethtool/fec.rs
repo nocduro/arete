@@ -24,6 +24,7 @@ use crate::protocol::ethtool::link_mode::{
 };
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
+use crate::sys::{ENODEV, EOPNOTSUPP};
 use crate::types::Target;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -327,8 +328,8 @@ pub fn parse_fec_set_response(data: &[u8]) -> Result<(), ParseError> {
 
 /// Parse a single-interface FEC response.
 ///
-/// Returns `Ok(None)` if the kernel responded with ENODEV (-19) or
-/// EOPNOTSUPP (-95), meaning the interface doesn't exist or doesn't
+/// Returns `Ok(None)` if the kernel responded with ENODEV or
+/// EOPNOTSUPP, meaning the interface doesn't exist or doesn't
 /// support FEC (e.g. loopback).
 pub fn parse_fec_get<'a>(
     arena: &'a Bump,
@@ -348,8 +349,10 @@ pub fn parse_fec_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
-        Err(ParseError::NetlinkError(-95)) => Ok(None), // EOPNOTSUPP
+        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
+        Err(ParseError::NetlinkError {
+            errno: EOPNOTSUPP, ..
+        }) => Ok(None),
         Err(e) => Err(e),
     }
 }

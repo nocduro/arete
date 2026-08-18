@@ -9,6 +9,7 @@ use bumpalo::collections::Vec as BVec;
 use crate::error::ParseError;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
+use crate::sys::ENODEV;
 use crate::types::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -786,7 +787,7 @@ pub fn parse_link_ack(data: &[u8]) -> Result<(), ParseError> {
 
 /// Parse a single-interface RTM_GETLINK response.
 ///
-/// Returns `Ok(None)` if the kernel responded with ENODEV (-19),
+/// Returns `Ok(None)` if the kernel responded with ENODEV,
 /// meaning the interface doesn't exist.
 pub fn parse_link_get<'a>(
     arena: &'a Bump,
@@ -816,7 +817,7 @@ pub fn parse_link_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError(-19)) => Ok(None), // ENODEV
+        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
         Err(e) => Err(e),
     }
 }
