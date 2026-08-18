@@ -4,13 +4,16 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+[profile.release-lto]
+inherits = "release"
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"
+
 [dependencies]
 bumpalo = { version = "3", features = ["collections"] }
 serde = { version = "1", features = ["derive"], optional = true }
-
-[dev-dependencies]
-serde_json = "1"
-
 
 [features]
 default = []

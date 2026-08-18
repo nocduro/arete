@@ -1,11 +1,12 @@
 // Synchronous netlink socket: owns fd, send_buf, recv_buf.
 // Sends requests and receives multipart responses via raw syscalls.
 //
-// The socket syscalls are the only remaining unsafe code in this crate.
-// There is no safe Rust API for AF_NETLINK sockets — std::net and
-// std::os::unix::net only cover AF_INET and AF_UNIX. The unsafe blocks
-// here are thin wrappers around well-defined POSIX syscalls with stable
-// kernel ABI guarantees.
+// All unsafe in this crate is the AF_NETLINK syscall layer: the unsafe
+// blocks in this file plus the `unsafe extern "C"` declarations in
+// sys.rs. There is no safe Rust API for AF_NETLINK — std::net and
+// std::os::unix::net only cover AF_INET and AF_UNIX. Each block is a
+// thin wrapper around a well-defined POSIX/Linux syscall with a stable
+// kernel ABI.
 
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -82,7 +83,7 @@ impl NetlinkSocket {
                 )
             };
             if ret < 0 {
-                return Err(TransportError::SocketCreate(last_os_error()));
+                return Err(TransportError::SocketOption(last_os_error()));
             }
         }
 
@@ -156,15 +157,30 @@ impl NetlinkSocket {
 
         loop {
             // Peek to learn the size of the next datagram without consuming it.
-            let peeked = self.recvmsg_into(total, MSG_PEEK | MSG_TRUNC)?;
+            let (peeked, peek_pid) = self.recvmsg_into(total, MSG_PEEK | MSG_TRUNC)?;
             if peeked == 0 {
                 break;
+            }
+
+            // Trust boundary: unicast replies come from the kernel
+            // (`nl_pid == 0`). A userspace sender needs CAP_NET_ADMIN on
+            // NETLINK_ROUTE / GENERIC, so this is defense-in-depth — drop
+            // before we grow the buffer for a foreign skb.
+            if peek_pid != 0 {
+                let _ = self.recvmsg_into(total, 0);
+                continue;
             }
 
             // Grow if the datagram wouldn't fit in remaining capacity.
             let needed = total + peeked;
             if needed > self.recv_buf.len() {
                 if needed > self.max_recv_buf {
+                    // Consume the datagram that tipped the response over
+                    // the cap so the next receive() is not stuck peeking
+                    // it. The kernel discards the rest of a truncated
+                    // datagram recv. Later parts of the same dump, if
+                    // any, self-heal via seq/pid below.
+                    let _ = self.recvmsg_into(total, 0);
                     return Err(TransportError::RecvOverflow);
                 }
                 let mut new_size = self.recv_buf.len();
@@ -174,8 +190,10 @@ impl NetlinkSocket {
                 self.recv_buf.resize(new_size, 0);
             }
 
-            // Real recv — buffer is now big enough to hold the whole datagram.
-            let n = self.recvmsg_into(total, 0)?;
+            // Real recv — buffer is now big enough to hold the whole
+            // datagram, and the peek already vetted the sender: the queue
+            // head cannot change between peek and recv (single consumer).
+            let (n, _) = self.recvmsg_into(total, 0)?;
             if n == 0 {
                 break;
             }
@@ -199,10 +217,13 @@ impl NetlinkSocket {
     }
 
     /// Call `recvmsg()` into `recv_buf` starting at `offset`, filling the
-    /// rest of the buffer. With `MSG_PEEK | MSG_TRUNC` flags, the return
-    /// value is the full datagram size (even if larger than the buffer)
-    /// and the data is left on the socket queue.
-    fn recvmsg_into(&mut self, offset: usize, flags: i32) -> Result<usize, TransportError> {
+    /// rest of the buffer. With `MSG_PEEK | MSG_TRUNC` flags, the first
+    /// return value is the full datagram size (even if larger than the
+    /// buffer) and the data is left on the socket queue.
+    ///
+    /// The second value is the sender `nl_pid` from `msg_name`. Kernel
+    /// unicast replies have `nl_pid == 0`.
+    fn recvmsg_into(&mut self, offset: usize, flags: i32) -> Result<(usize, u32), TransportError> {
         let mut iov = Iovec {
             // SAFETY: offset <= recv_buf.len() is maintained by the caller
             // (callers only advance offset by the prior return value, which
@@ -211,9 +232,16 @@ impl NetlinkSocket {
             iov_base: unsafe { self.recv_buf.as_mut_ptr().add(offset) },
             iov_len: self.recv_buf.len() - offset,
         };
+        // Sender address, filled by the kernel. `nl_pid == 0` is the kernel.
+        let mut src = SockaddrNl {
+            family: 0,
+            pad: 0,
+            pid: 0,
+            groups: 0,
+        };
         let mut msg = Msghdr {
-            msg_name: core::ptr::null_mut(),
-            msg_namelen: 0,
+            msg_name: &raw mut src,
+            msg_namelen: size_of::<SockaddrNl>() as u32,
             msg_iov: &raw mut iov,
             msg_iovlen: 1,
             msg_control: core::ptr::null_mut(),
@@ -222,7 +250,8 @@ impl NetlinkSocket {
         };
         loop {
             // SAFETY: valid netlink fd, msg points at a correctly-initialized
-            // Msghdr with a single Iovec covering writable space in recv_buf.
+            // Msghdr with a single Iovec covering writable space in recv_buf
+            // and a live SockaddrNl for the sender address.
             let n = unsafe { recvmsg(self.fd.as_raw_fd(), &raw mut msg, flags) };
             if n < 0 {
                 let err = last_os_error();
@@ -231,7 +260,7 @@ impl NetlinkSocket {
                 }
                 return Err(TransportError::Io(err));
             }
-            return Ok(n as usize);
+            return Ok((n as usize, src.pid));
         }
     }
 

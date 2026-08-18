@@ -258,6 +258,19 @@ where
     Ok(())
 }
 
+/// Parse a write-operation ACK (`NLMSG_ERROR` with code 0, handled
+/// inside [`for_each_message`]).
+///
+/// Unlike a dump parser, an empty or header-less buffer is
+/// [`ParseError::TruncatedMessage`]: a zero-length recv (or a future
+/// timeout that returns empty) must not look like a successful ACK.
+pub fn parse_ack(data: &[u8]) -> Result<(), ParseError> {
+    if data.len() < NLMSG_HEADER_SIZE {
+        return Err(ParseError::TruncatedMessage);
+    }
+    for_each_message(data, |_header, _payload| Ok(()))
+}
+
 // --- Message building helpers ---
 
 /// Write a netlink message header into a buffer, returning the offset where

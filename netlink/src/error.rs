@@ -11,6 +11,9 @@ pub enum ParseError {
     UnsupportedFamily(u8),
     /// A required attribute was missing from a netlink response.
     MissingAttribute(&'static str),
+    /// A SET requested a value this crate cannot encode on the wire
+    /// (e.g. `FecMode::Unknown`, which has no kernel bitset name).
+    UnsupportedValue(&'static str),
 }
 
 impl fmt::Display for ParseError {
@@ -25,6 +28,7 @@ impl fmt::Display for ParseError {
                 write!(f, "unsupported address family {family}")
             }
             Self::MissingAttribute(name) => write!(f, "missing required attribute: {name}"),
+            Self::UnsupportedValue(name) => write!(f, "unsupported value: {name}"),
         }
     }
 }
@@ -43,6 +47,7 @@ pub enum TransportError {
     Parse(ParseError),
     SocketCreate(std::io::Error),
     SocketBind(std::io::Error),
+    SocketOption(std::io::Error),
     RecvOverflow,
 }
 
@@ -53,6 +58,7 @@ impl fmt::Display for TransportError {
             Self::Parse(e) => write!(f, "parse error: {e}"),
             Self::SocketCreate(e) => write!(f, "socket creation failed: {e}"),
             Self::SocketBind(e) => write!(f, "socket bind failed: {e}"),
+            Self::SocketOption(e) => write!(f, "setsockopt failed: {e}"),
             Self::RecvOverflow => write!(f, "receive buffer overflow"),
         }
     }

@@ -76,19 +76,30 @@ one currently in flight. Each received datagram's header must carry that
 sequence number *and* our kernel-assigned port id; anything else is
 discarded, not parsed.
 
-Why this matters: if a dump aborts partway (say `RecvOverflow` on a huge
-route table), the rest of that dump is still queued on the socket. Without
-validation, the *next* request would read those leftovers and parse them as
-its own response — the parsers skip unknown message types, so you'd get
-silently wrong results (e.g. an empty link dump) rather than an error.
-With validation, stale leftovers are dropped automatically and the socket
-self-heals on the next request.
+Why this matters: if a dump aborts partway after some datagrams have
+already been consumed, the rest of that dump is still queued on the
+socket. Without validation, the *next* request would read those leftovers
+and parse them as its own response — the parsers skip unknown message
+types, so you'd get silently wrong results (e.g. an empty link dump)
+rather than an error. With validation, stale leftovers are dropped
+automatically and the socket self-heals on the next request.
+
+`RecvOverflow` is the other abort: the accumulated response plus the
+next datagram would exceed `max_recv_buf`. That datagram is consumed
+(truncated `recvmsg` without `MSG_PEEK` — the kernel discards the rest)
+before the error is returned, so the next `receive()` is not stuck
+peeking the same skb. Any later parts of the same dump are leftover
+datagrams and self-heal as above. Recovery from overflow itself is
+`set_max_recv_buf` + retry.
 
 ## Errors and their meaning
 
-- `SocketCreate` / `SocketBind` / `Io` — syscall failures, carrying errno.
-- `RecvOverflow` — a single multipart response exceeded `max_recv_buf`.
-  Raise the cap with `set_max_recv_buf` for genuinely huge dumps.
+- `SocketCreate` / `SocketBind` / `SocketOption` / `Io` — syscall
+  failures, carrying errno.
+- `RecvOverflow` — a response (one datagram or an accumulated multipart
+  dump) exceeded `max_recv_buf`. The datagram that tipped it over is
+  consumed so the socket is not poisoned. Raise the cap with
+  `set_max_recv_buf` for genuinely huge dumps.
 - Kernel-reported failures arrive as `NLMSG_ERROR` messages with a negative
   errno; parsing surfaces them as `ParseError::NetlinkError(code)`. A code
   of 0 is an ACK (success on write operations — which is why every write
@@ -99,12 +110,13 @@ self-heals on the next request.
 
 Rust's standard library has no API for `AF_NETLINK` sockets — `std::net`
 covers TCP/UDP and `std::os::unix::net` covers Unix sockets, nothing else.
-So the crate declares the handful of syscalls it needs (`socket`, `bind`,
-`getsockname`, `send`, `recvmsg`) as `extern "C"` and calls them directly;
-these are the only unsafe blocks in the crate. Each is a thin wrapper
-around a stable POSIX/Linux ABI with the invariants stated at the call
-site: fds are valid because `OwnedFd` owns them, buffers are valid because
-the pointer/length pairs come straight from live Rust slices.
+So the crate declares the syscalls it needs (`socket`, `bind`,
+`setsockopt`, `getsockname`, `send`, `recvmsg`) as `extern "C"` in
+`sys.rs` and calls them from `sync_socket.rs`; those call sites are the
+only unsafe in the crate. Each is a thin wrapper around a stable
+POSIX/Linux ABI with the invariants stated at the call site: fds are
+valid because `OwnedFd` owns them, buffers are valid because the
+pointer/length pairs come straight from live Rust slices.
 
 The crate is little-endian-Linux-only by design (enforced with a
 `compile_error!`): netlink is a native-endian kernel ABI, and the `msghdr`

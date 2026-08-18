@@ -321,13 +321,26 @@ pub enum FecConfig {
 ///
 /// `FecConfig::Manual(mode)` sets that mode and disables auto.
 /// `FecConfig::Auto` enables auto and clears manual modes.
+///
+/// `FecConfig::Manual(FecMode::Unknown(_))` returns
+/// [`ParseError::UnsupportedValue`] — Unknown has no kernel name, so
+/// encoding it would send only `AUTO=0`.
 pub fn build_fec_set_request(
     buf: &mut Vec<u8>,
     seq: u32,
     family_id: u16,
     name: &str,
     config: FecConfig,
-) -> usize {
+) -> Result<usize, ParseError> {
+    // Reject before writing so a failed call leaves `buf` untouched.
+    let manual_name = match config {
+        FecConfig::Manual(mode) => Some(
+            mode.kernel_name()
+                .ok_or(ParseError::UnsupportedValue("unknown FEC mode"))?,
+        ),
+        FecConfig::Auto => None,
+    };
+
     let start = buf.len();
     let header_offset = write_header(buf, family_id, NLM_F_REQUEST | NLM_F_ACK, seq);
 
@@ -343,28 +356,26 @@ pub fn build_fec_set_request(
     let len = buf.len();
     finish_nested(buf, nested, len);
 
-    match config {
-        FecConfig::Manual(mode) => {
-            if let Some(kernel_name) = mode.kernel_name() {
-                write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
-            }
+    match manual_name {
+        Some(kernel_name) => {
+            write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[kernel_name]);
             write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 0);
         }
-        FecConfig::Auto => {
+        None => {
             write_bitset_verbose_nomask(buf, ETHTOOL_A_FEC_MODES, &[]);
             write_attr_u8(buf, ETHTOOL_A_FEC_AUTO, 1);
         }
     }
 
     patch_length(buf, header_offset);
-    buf.len() - start
+    Ok(buf.len() - start)
 }
 
 /// Parse a FEC SET response. The kernel responds with NLMSG_ERROR where
 /// code=0 means success (ACK). Returns `Ok(())` on success, or the
 /// appropriate error.
 pub fn parse_fec_set_response(data: &[u8]) -> Result<(), ParseError> {
-    for_each_message(data, |_header, _payload| Ok(()))
+    parse_ack(data)
 }
 
 // --- Parsing ---

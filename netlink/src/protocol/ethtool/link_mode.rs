@@ -242,7 +242,7 @@ impl<'a> AttributeVisitor for LinkModeVisitor<'a> {
                 // variants) down to unique speeds.
                 match parse_bitset(self.arena, data)? {
                     Bitset::Compact(bits) => {
-                        for bit in 0..bits.size {
+                        for bit in 0..bits.nbits() {
                             let Some(speed) = speed_for_mode_bit(bit) else {
                                 continue;
                             };
@@ -467,7 +467,7 @@ pub fn build_linkmodes_set_request(
 /// Parse a LINKMODES_SET response: an NLMSG_ERROR where code=0 is the
 /// success ACK. Returns `Ok(())` on success.
 pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), ParseError> {
-    for_each_message(data, |_header, _payload| Ok(()))
+    parse_ack(data)
 }
 
 /// Parse a single-interface ethtool linkmodes response.

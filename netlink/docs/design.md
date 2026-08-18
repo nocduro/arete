@@ -28,7 +28,8 @@ protocol/    Pure functions. Build request bytes into a Vec, parse
              captured fixtures.
 
 transport/   One type: a blocking AF_NETLINK socket owning its fd and
-             its send/receive buffers. All unsafe code lives here.
+             its send/receive buffers. All unsafe blocks live here; the
+             extern "C" syscall declarations are in sys.rs.
              (See transport.md.)
 
 lib.rs       Typed wrappers that pair the two: NetlinkRouteSocket and
@@ -98,8 +99,9 @@ The parse path contains **no unsafe code**. Wire structs are declared
 `repr(C)` purely as documentation of the kernel layout; actual reading is
 field-by-field `from_ne_bytes` with explicit bounds checks, and malformed
 lengths surface as errors rather than UB. The only unsafe in the crate is
-the five syscall wrappers in the transport (no std API exists for
-AF_NETLINK). Errors are plain enums — no `format!` on the hot path.
+the AF_NETLINK syscall layer: the `unsafe` blocks in the transport, plus
+`extern "C"` in `sys.rs` — no std API exists for AF_NETLINK. Errors are
+plain enums — no `format!` on the hot path.
 
 The crate is little-endian-Linux-only, enforced by a `compile_error!`:
 netlink is a native-endian ABI and this crate speaks it directly.

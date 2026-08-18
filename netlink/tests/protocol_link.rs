@@ -658,6 +658,18 @@ fn parse_link_ack_error_propagates() {
     assert!(matches!(result, Err(ParseError::NetlinkError(-17))));
 }
 
+#[test]
+fn parse_link_ack_empty_is_truncated() {
+    assert!(matches!(
+        parse_link_ack(&[]),
+        Err(ParseError::TruncatedMessage)
+    ));
+    assert!(matches!(
+        parse_link_ack(&[0, 1, 2]),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
 // ---- Build request tests for genetlink family resolution ----
 
 #[test]

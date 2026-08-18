@@ -75,6 +75,15 @@ impl CompactBitset<'_> {
     pub fn value_bit(&self, i: u32) -> bool {
         Self::bit(self.value, i)
     }
+
+    /// Bits to walk: declared SIZE, capped to the VALUE bitmap. A
+    /// corrupt SIZE of `u32::MAX` must not become a 4-billion-iteration
+    /// loop — `speed_for_mode_bit` returns `None` quickly past bit 124,
+    /// but the iteration itself would still run to completion.
+    pub fn nbits(&self) -> u32 {
+        let bitmap_bits = (self.value.len() as u32).saturating_mul(8);
+        self.size.min(bitmap_bits)
+    }
 }
 
 /// An ethtool bitset in whichever form the kernel sent.
@@ -147,8 +156,10 @@ impl<'a> AttributeVisitor for BitsetTopVisitor<'a> {
             ETHTOOL_A_BITSET_SIZE => {
                 self.size = Some(attr_u32(data)?);
             }
-            // The bitmaps must outlive this call, so copy them (≤32 bytes
-            // for link modes) into the arena.
+            // The bitmaps must outlive this call, so copy them into the
+            // arena. Size is not bounded here: a huge attr is copied in
+            // full. Link-mode bitmaps are typically ≤32 bytes, but that
+            // is not enforced.
             ETHTOOL_A_BITSET_VALUE => {
                 self.value = Some(self.arena.alloc_slice_copy(data));
             }

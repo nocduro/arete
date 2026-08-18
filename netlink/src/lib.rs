@@ -568,7 +568,7 @@ impl NetlinkGenericSocket {
     ) -> Result<(), TransportError> {
         let seq = self.0.next_seq();
         self.0.send_buf.clear();
-        build_fec_set_request(&mut self.0.send_buf, seq, family_id, name, config);
+        build_fec_set_request(&mut self.0.send_buf, seq, family_id, name, config)?;
         let response = self.0.execute()?;
         Ok(parse_fec_set_response(response)?)
     }
@@ -840,19 +840,20 @@ impl SwitchManager {
         };
         let eth = self.get_ethtool_linkmodes_by_name(arena, name)?;
 
-        let master = link
-            .master_index
-            .and_then(|master_idx| self.get_link(arena, master_idx).ok())
-            .flatten();
+        let master = match link.master_index {
+            Some(master_idx) => self.get_link(arena, master_idx)?,
+            None => None,
+        };
 
         let master_kind = master.as_ref().and_then(|m| m.link_kind);
         let master_name = master.map(|m| m.name);
 
         // Bridge VLAN membership is only returned by the dump path — the
         // single-get RTM_GETLINK comes back as AF_UNSPEC with no bridge
-        // VLAN attributes, even when AF_BRIDGE is requested. So for bridge
-        // ports we dump and look up by index.
-        let vlans = if master_kind == Some("bridge") {
+        // VLAN attributes, even when AF_BRIDGE is requested. So for
+        // bridge ports *and* the bridge device itself we dump and look
+        // up by index.
+        let vlans = if master_kind == Some("bridge") || link.link_kind == Some("bridge") {
             let dump = self.dump_bridge_vlans(arena)?;
             dump.by_index(link.index)
                 .map(|entry| {

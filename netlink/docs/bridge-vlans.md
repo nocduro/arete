@@ -72,14 +72,15 @@ mgr.add_bridge_vlans(swp1, &[
 ])?;
 mgr.del_bridge_vlans(swp1, &[20])?;     // removes from swp1 only
 
-// 4. SVI: give the bridge itself membership by targeting br0's ifindex
-mgr.add_bridge_vlans(br0, &[BridgeVlanEntry::trunk_tagged(10)])?;
+// 4. SVI: give the bridge itself membership
+mgr.add_bridge_vlans_self(br0, &[BridgeVlanEntry::trunk_tagged(10)])?;
 ```
 
-Step 4 works because the kernel dispatches on the target: a request aimed
-at a bridge (rather than a port) operates on the bridge's own entry list.
-Prefer that over the MASTER flag — it keeps every call's effect local to
-the interface it names.
+Step 4 uses `add_bridge_vlans_self` because a flagless add on a bridge
+looks for a master (the port path) and the bridge has none — the kernel
+returns `EOPNOTSUPP`. The `self` flag tells the kernel to operate on the
+addressed device's own entries. Prefer that over the MASTER flag — it
+keeps every call's effect local to the interface it names.
 
 ## Reading VLAN state back
 

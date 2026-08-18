@@ -828,7 +828,7 @@ pub fn build_link_delete_request(buf: &mut Vec<u8>, seq: u32, index: u32) -> usi
 
 /// Parse an RTM_NEWLINK/SETLINK/DELLINK response (ACK or error).
 pub fn parse_link_ack(data: &[u8]) -> Result<(), ParseError> {
-    for_each_message(data, |_header, _payload| Ok(()))
+    parse_ack(data)
 }
 
 /// Parse a single-interface RTM_GETLINK response.

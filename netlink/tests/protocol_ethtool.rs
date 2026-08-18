@@ -334,6 +334,28 @@ fn parse_linkmodes_compact_bit_beyond_bitmap_ignored() {
 }
 
 #[test]
+fn parse_linkmodes_compact_huge_size_is_capped() {
+    // SIZE is a raw u32. Walking 0..u32::MAX is a CPU bomb even though
+    // speed_for_mode_bit returns None past bit 124. Cap at value.len()*8.
+    let buf = build_linkmodes_compact_response(u32::MAX, &bitmap(8, &[0]), Some(&bitmap(8, &[0])));
+
+    let arena = bumpalo::Bump::new();
+    let mode = parse_linkmodes_get(&arena, &buf)
+        .unwrap()
+        .expect("expected Some(EthtoolLinkMode)");
+    assert_eq!(mode.supported_speed_bits.as_slice(), &[0]);
+    assert_eq!(mode.supported_speeds.as_slice(), &[10]);
+}
+
+#[test]
+fn parse_linkmodes_set_empty_is_truncated() {
+    assert!(matches!(
+        parse_linkmodes_set_response(&[]),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+#[test]
 fn parse_linkmodes_get_enodev_returns_none() {
     let buf = build_error_response(-19);
 

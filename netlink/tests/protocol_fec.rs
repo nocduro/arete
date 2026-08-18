@@ -434,7 +434,8 @@ fn build_fec_set_manual_rs() {
         FAKE_FAMILY_ID,
         "swp1",
         FecConfig::Manual(FecMode::Rs),
-    );
+    )
+    .unwrap();
 
     assert_eq!(buf.len(), len);
 
@@ -449,7 +450,7 @@ fn build_fec_set_manual_rs() {
 #[test]
 fn build_fec_set_auto() {
     let mut buf = Vec::new();
-    let len = build_fec_set_request(&mut buf, 2, FAKE_FAMILY_ID, "swp1", FecConfig::Auto);
+    let len = build_fec_set_request(&mut buf, 2, FAKE_FAMILY_ID, "swp1", FecConfig::Auto).unwrap();
 
     assert_eq!(buf.len(), len);
 
@@ -457,6 +458,26 @@ fn build_fec_set_auto() {
     assert_eq!(hdr.r#type, FAKE_FAMILY_ID);
     assert_eq!(hdr.flags, NLM_F_REQUEST | NLM_F_ACK);
     assert_eq!(buf[NLMSG_HEADER_SIZE], ETHTOOL_MSG_FEC_SET);
+}
+
+#[test]
+fn build_fec_set_manual_unknown_is_an_error() {
+    let mut buf = Vec::new();
+    let result = build_fec_set_request(
+        &mut buf,
+        1,
+        FAKE_FAMILY_ID,
+        "swp1",
+        FecConfig::Manual(FecMode::Unknown(99)),
+    );
+    assert!(matches!(
+        result,
+        Err(ParseError::UnsupportedValue("unknown FEC mode"))
+    ));
+    assert!(
+        buf.is_empty(),
+        "failed SET must not write a partial request"
+    );
 }
 
 #[test]
@@ -477,4 +498,12 @@ fn parse_fec_set_eopnotsupp() {
     let buf = build_error_response(-95);
     let result = parse_fec_set_response(&buf);
     assert!(matches!(result, Err(ParseError::NetlinkError(-95))));
+}
+
+#[test]
+fn parse_fec_set_empty_is_truncated() {
+    assert!(matches!(
+        parse_fec_set_response(&[]),
+        Err(ParseError::TruncatedMessage)
+    ));
 }

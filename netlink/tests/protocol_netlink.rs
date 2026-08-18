@@ -320,6 +320,24 @@ fn parse_empty_buffer() {
 }
 
 #[test]
+fn parse_ack_empty_is_truncated() {
+    assert!(matches!(parse_ack(&[]), Err(ParseError::TruncatedMessage)));
+    assert!(matches!(
+        parse_ack(&[0u8; 8]),
+        Err(ParseError::TruncatedMessage)
+    ));
+}
+
+#[test]
+fn parse_ack_success() {
+    let mut buf = Vec::new();
+    let offset = write_header(&mut buf, NLMSG_ERROR, 0, 1);
+    buf.extend_from_slice(&0i32.to_ne_bytes());
+    patch_length(&mut buf, offset);
+    assert!(parse_ack(&buf).is_ok());
+}
+
+#[test]
 fn parse_nlmsg_done_only() {
     let mut buf = Vec::new();
     let offset = write_header(&mut buf, NLMSG_DONE, 0, 1);

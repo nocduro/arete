@@ -13,10 +13,10 @@
 use std::process::Command;
 
 use bumpalo::Bump;
-use netlink_arena::NetlinkRouteSocket;
 use netlink_arena::error::{ParseError, TransportError};
 use netlink_arena::protocol::rtnetlink::link::SetLink;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
+use netlink_arena::{NetlinkRouteSocket, SwitchManager};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
 /// another child. Recursion is impossible by construction, not by detection.
@@ -318,6 +318,30 @@ netns_test! {
 
         sock.del_bridge_vlans_self(bridge.index, &[100]).unwrap();
         assert_eq!(vids_of(&mut sock, bridge.index), vec![1]);
+    }
+}
+
+netns_test! {
+    /// `get_full_interface_by_name` on the bridge itself must include
+    /// the bridge-self VLAN list. The dump path always did; the
+    /// single-get path used to skip it because it only dumped VLANs
+    /// when `master_kind == Some("bridge")`.
+    fn get_full_interface_on_bridge_includes_self_vlans(sock) {
+        sock.create_bridge("br-test", true).unwrap();
+        let arena = Bump::new();
+        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        sock.add_bridge_vlans_self(bridge.index, &[BridgeVlanEntry::trunk_tagged(100)])
+            .unwrap();
+
+        let mut mgr = SwitchManager::new().unwrap();
+        let arena = Bump::new();
+        let iface = mgr
+            .get_full_interface_by_name(&arena, "br-test")
+            .unwrap()
+            .expect("br-test exists");
+        assert_eq!(iface.link_kind, Some("bridge"));
+        let vids: Vec<u16> = iface.vlans.iter().map(|v| v.vid).collect();
+        assert_eq!(vids, vec![1, 100]);
     }
 }
 
