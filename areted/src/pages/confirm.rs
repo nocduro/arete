@@ -21,8 +21,7 @@ use crate::config::{CommitError, CommitId, Config, ConfirmError, RevertError};
 use crate::page::Fragment;
 use crate::state::{PendingReader, PendingView, SharedSwitch, Switch};
 
-/// One wording for live-but-not-durable, shared by the commit and
-/// confirm failure paths so they can't drift apart.
+/// One wording for live-but-not-durable
 const SAVE_FAILED: &str = "failed to save the config to disk — a reboot will undo this change";
 
 /// How long an unconfirmed change stays live before auto-revert.
@@ -91,9 +90,6 @@ fn banner_markup(pending: Option<&PendingView>) -> Markup {
         .saturating_duration_since(std::time::Instant::now())
         .as_secs();
     html! {
-        // The banner's styles travel with it: browsers apply body
-        // style elements and htmx swaps them in, so pages without a
-        // pending window never carry this CSS.
         style {"
             #commit-banner mark {
                 display: flex;
@@ -195,9 +191,6 @@ pub async fn confirm(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             toast(res, &e.to_string(), "error");
         }
         Err(e @ ConfirmError::Persist { .. }) => {
-            // Confirmed but not durable — same state and wording as a
-            // plain commit whose save failed; the unsaved banner backs
-            // this up on the next page load.
             toast(res, &format!("confirmed, but {SAVE_FAILED}: {e}"), "error");
         }
     }
