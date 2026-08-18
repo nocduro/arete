@@ -17,7 +17,30 @@
 //!   kernel's platform driver, so [`ensure_platform_sensors`]
 //!   instantiates them at startup.
 //!
-//! Generated with Fable 5
+//! Fan wiring:
+//! 1 red +12v
+//! 2 blue tach
+//! 3 yellow pwm
+//! 4 black gnd
+//! 5 orange 12V
+//! 6 white tach
+//! 7 green pwm
+//! 8 grey gnd
+//!
+//! Replacement fan
+//! red +12v
+//! black gnd
+//! yellow tach
+//! brown pwm
+//!
+//! Enable manual fan control until next reboot:
+//! # only needed after a reboot (zones are already user_space right now):
+//! for tz in /sys/class/thermal/thermal_zone*; do
+//!     grep -q '^mlxsw' "$tz/type" && echo user_space > "$tz/policy"
+//! done
+//!
+//! hw=$(grep -l mlxsw /sys/class/hwmon/hwmon*/name | xargs dirname)
+//! echo 7 > "$hw/pwm1"
 
 use std::fs;
 use std::path::{Path, PathBuf};
