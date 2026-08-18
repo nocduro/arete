@@ -8,6 +8,9 @@ function signature changes.
 - [bridge-vlans.md](bridge-vlans.md) — how bridge VLAN filtering works
   (port entries vs bridge-self entries), the `BRIDGE_VLAN_INFO_MASTER` flag,
   and the recommended workflows for access ports, trunks, and SVIs.
+- [devlink.md](devlink.md) — devlink port splitting: the three port
+  identifiers, what split/unsplit do to netdevs, and what the kernel
+  validates.
 - [transport.md](transport.md) — the request/response lifecycle: socket
   setup, buffers, multipart receives, sequence/port-id validation, and why
   the unsafe code exists.

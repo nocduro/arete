@@ -25,6 +25,12 @@ pub use bumpalo::Bump;
 pub use bumpalo::collections::Vec as BVec;
 
 use crate::error::TransportError;
+use crate::protocol::devlink::dev::{build_dev_dump_request, parse_dev_dump};
+use crate::protocol::devlink::port::{
+    DevlinkPort, build_port_dump_request, build_port_get_request, build_port_split_request,
+    build_port_unsplit_request, parse_port_ack, parse_port_dump, parse_port_get,
+};
+use crate::protocol::devlink::{DEVLINK_GENL_NAME, DevlinkHandle};
 use crate::protocol::ethtool::fec::{
     EthtoolFec, FecConfig, build_fec_dump_request, build_fec_get_by_name_request,
     build_fec_get_request, build_fec_set_request, parse_fec_dump, parse_fec_get,
@@ -572,30 +578,116 @@ impl NetlinkGenericSocket {
         let response = self.0.execute()?;
         Ok(parse_fec_set_response(response)?)
     }
+
+    /// Dump the handles of all devlink devices.
+    pub fn dump_devlink_devices<'a>(
+        &mut self,
+        arena: &'a Bump,
+        family_id: u16,
+    ) -> Result<BVec<'a, DevlinkHandle<'a>>, TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_dev_dump_request(&mut self.0.send_buf, seq, family_id);
+        let response = self.0.execute()?;
+        Ok(parse_dev_dump(arena, response)?)
+    }
+
+    /// Dump all devlink ports of all devices.
+    pub fn dump_devlink_ports<'a>(
+        &mut self,
+        arena: &'a Bump,
+        family_id: u16,
+    ) -> Result<BVec<'a, DevlinkPort<'a>>, TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_port_dump_request(&mut self.0.send_buf, seq, family_id);
+        let response = self.0.execute()?;
+        Ok(parse_port_dump(arena, response)?)
+    }
+
+    /// Get one devlink port. Returns `None` if the device or port index
+    /// doesn't exist.
+    pub fn get_devlink_port<'a>(
+        &mut self,
+        arena: &'a Bump,
+        family_id: u16,
+        handle: &DevlinkHandle<'_>,
+        port_index: u32,
+    ) -> Result<Option<DevlinkPort<'a>>, TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_port_get_request(&mut self.0.send_buf, seq, family_id, handle, port_index);
+        let response = self.0.execute()?;
+        Ok(parse_port_get(arena, response)?)
+    }
+
+    /// Split a devlink port into `count` subports. The kernel rejects a
+    /// count that is not a power of two in `2..=lanes`, and any port that
+    /// is not splittable, with EINVAL.
+    pub fn split_devlink_port(
+        &mut self,
+        family_id: u16,
+        handle: &DevlinkHandle<'_>,
+        port_index: u32,
+        count: u32,
+    ) -> Result<(), TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_port_split_request(
+            &mut self.0.send_buf,
+            seq,
+            family_id,
+            handle,
+            port_index,
+            count,
+        );
+        let response = self.0.execute()?;
+        Ok(parse_port_ack(response)?)
+    }
+
+    /// Unsplit the split port that `port_index` (any of its subports)
+    /// belongs to.
+    pub fn unsplit_devlink_port(
+        &mut self,
+        family_id: u16,
+        handle: &DevlinkHandle<'_>,
+        port_index: u32,
+    ) -> Result<(), TransportError> {
+        let seq = self.0.next_seq();
+        self.0.send_buf.clear();
+        build_port_unsplit_request(&mut self.0.send_buf, seq, family_id, handle, port_index);
+        let response = self.0.execute()?;
+        Ok(parse_port_ack(response)?)
+    }
 }
 
-/// Manages a route socket + generic socket and the ethtool family ID.
+/// Manages a route socket + generic socket and the ethtool and devlink
+/// family IDs.
 ///
 /// The per-protocol work lives on [`NetlinkRouteSocket`] and
 /// [`NetlinkGenericSocket`]; the methods here are thin forwarders that pick the
-/// right socket (and inject the resolved ethtool family id), plus the composite
+/// right socket (and inject the resolved family id), plus the composite
 /// dumps that span both.
 pub struct SwitchManager {
     route: NetlinkRouteSocket,
     genl: NetlinkGenericSocket,
     ethtool_family_id: u16,
+    devlink_family_id: u16,
 }
 
 impl SwitchManager {
-    /// Create a SwitchManager, resolving the ethtool family ID at startup.
+    /// Create a SwitchManager, resolving the ethtool and devlink family
+    /// IDs at startup.
     pub fn new() -> Result<Self, TransportError> {
         let route = NetlinkRouteSocket::new()?;
         let mut genl = NetlinkGenericSocket::new()?;
         let ethtool_family_id = genl.resolve_family("ethtool")?;
+        let devlink_family_id = genl.resolve_family(DEVLINK_GENL_NAME)?;
         Ok(Self {
             route,
             genl,
             ethtool_family_id,
+            devlink_family_id,
         })
     }
 
@@ -815,6 +907,58 @@ impl SwitchManager {
     /// Set FEC configuration on an interface by name.
     pub fn set_fec(&mut self, name: &str, config: FecConfig) -> Result<(), TransportError> {
         self.genl.set_fec(self.ethtool_family_id, name, config)
+    }
+
+    /// Dump the handles of all devlink devices.
+    pub fn dump_devlink_devices<'a>(
+        &mut self,
+        arena: &'a Bump,
+    ) -> Result<BVec<'a, DevlinkHandle<'a>>, TransportError> {
+        self.genl
+            .dump_devlink_devices(arena, self.devlink_family_id)
+    }
+
+    /// Dump all devlink ports of all devices.
+    pub fn dump_devlink_ports<'a>(
+        &mut self,
+        arena: &'a Bump,
+    ) -> Result<BVec<'a, DevlinkPort<'a>>, TransportError> {
+        self.genl.dump_devlink_ports(arena, self.devlink_family_id)
+    }
+
+    /// Get one devlink port. Returns `None` if the device or port index
+    /// doesn't exist.
+    pub fn get_devlink_port<'a>(
+        &mut self,
+        arena: &'a Bump,
+        handle: &DevlinkHandle<'_>,
+        port_index: u32,
+    ) -> Result<Option<DevlinkPort<'a>>, TransportError> {
+        self.genl
+            .get_devlink_port(arena, self.devlink_family_id, handle, port_index)
+    }
+
+    /// Split a devlink port into `count` subports.
+    /// See [`NetlinkGenericSocket::split_devlink_port`].
+    pub fn split_devlink_port(
+        &mut self,
+        handle: &DevlinkHandle<'_>,
+        port_index: u32,
+        count: u32,
+    ) -> Result<(), TransportError> {
+        self.genl
+            .split_devlink_port(self.devlink_family_id, handle, port_index, count)
+    }
+
+    /// Unsplit the split port that `port_index` belongs to.
+    /// See [`NetlinkGenericSocket::unsplit_devlink_port`].
+    pub fn unsplit_devlink_port(
+        &mut self,
+        handle: &DevlinkHandle<'_>,
+        port_index: u32,
+    ) -> Result<(), TransportError> {
+        self.genl
+            .unsplit_devlink_port(self.devlink_family_id, handle, port_index)
     }
 
     /// Full interface dump: rtnetlink + ethtool + bridge VLANs merged.

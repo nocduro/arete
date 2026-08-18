@@ -3,6 +3,8 @@
 // Example: cargo run --example capture -- desktop
 // Requires root or CAP_NET_ADMIN.
 
+use netlink_arena::protocol::devlink::DEVLINK_GENL_NAME;
+use netlink_arena::protocol::devlink::port::build_port_dump_request;
 use netlink_arena::protocol::ethtool::link_mode::build_linkmodes_dump_request;
 use netlink_arena::protocol::genetlink::{build_resolve_family_request, parse_family_id};
 use netlink_arena::protocol::rtnetlink::bridge_vlan::build_bridge_vlan_dump_request;
@@ -66,6 +68,25 @@ fn main() {
     let path = format!("testdata/{prefix}_ethtool_linkmodes.fixture");
     std::fs::write(&path, &eth_bytes).unwrap();
     eprintln!("{path}: {} bytes", eth_bytes.len());
+
+    // --- Devlink port dump ---
+    let seq = genl_sock.next_seq();
+    genl_sock.send_buf.clear();
+    build_resolve_family_request(&mut genl_sock.send_buf, seq, DEVLINK_GENL_NAME);
+    let response = genl_sock
+        .execute()
+        .expect("devlink family resolution failed");
+    let devlink_family_id = parse_family_id(response).expect("failed to parse family id");
+    eprintln!("devlink family_id: {devlink_family_id}");
+
+    let seq = genl_sock.next_seq();
+    genl_sock.send_buf.clear();
+    build_port_dump_request(&mut genl_sock.send_buf, seq, devlink_family_id);
+    let response = genl_sock.execute().expect("devlink port dump failed");
+    let port_bytes = response.to_vec();
+    let path = format!("testdata/{prefix}_devlink_port_dump.fixture");
+    std::fs::write(&path, &port_bytes).unwrap();
+    eprintln!("{path}: {} bytes", port_bytes.len());
 
     eprintln!("\nall fixtures written to testdata/");
 }
