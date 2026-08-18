@@ -113,8 +113,11 @@ $(STAMPS)/kernel: $(STAMPS)/firmware $(KERNEL_SRC) | $(STAMPS)
 
 # arete-fwcheck is excluded until it's ready — build it manually
 # with: cd packages/arete-fwcheck && REPODEST=$(REPODEST) abuild -r
+# -f: make is the freshness checker. areted builds from ../../areted,
+# which is outside source=, so without -f abuild sees the existing
+# $pkgver-r$pkgrel.apk and skips ("Package is up to date").
 $(STAMPS)/areted: $(ARETED_SRC) | $(STAMPS)
-	cd packages/areted && REPODEST=$(REPODEST) abuild -r
+	cd packages/areted && REPODEST=$(REPODEST) abuild -f -r
 	touch $@
 
 $(ROOTFS_TARBALL): $(STAMPS)/kernel $(STAMPS)/firmware $(STAMPS)/areted \
