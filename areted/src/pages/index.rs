@@ -1,14 +1,12 @@
 use maud::html;
 use salvo::{Depot, Response, handler};
 
-use crate::{page::Page, pages::system_visualization, state::SharedSwitch};
+use crate::{page::Page, pages::system_visualization, telemetry::Telemetry};
 
 #[handler]
 pub async fn index(depot: &mut Depot, res: &mut Response) {
-    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut sw = switch.lock().await;
-
-    let panel = system_visualization::content(&mut sw);
+    let telemetry = depot.obtain::<Telemetry>().unwrap();
+    let panel = system_visualization::content(telemetry).await;
     let body = html! {
         (panel)
         h2 { "System" }

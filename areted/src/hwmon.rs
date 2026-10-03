@@ -338,41 +338,22 @@ pub fn read_platform(model: SwitchModel) -> PlatformStatus {
         })
         .collect();
 
-    // The groups sit behind independent buses (mlxsw firmware channel,
-    // PSU PMBus i2c, CPU MSRs + DIMM i2c), so read them concurrently —
-    // wall time is the slowest group instead of the sum (~13ms serial on
-    // the SN2410, dominated by port temps and PMBus).
-    std::thread::scope(|s| {
-        let switch_chip = s.spawn(|| read_switch_chip(fan_chip, ports));
-        let power = s.spawn(|| read_power(hotplug, &psu_chips, psu_slots));
-        let extra = s.spawn(|| read_model_sensors(def));
-        let cpu_dimm = s.spawn(|| {
-            (
-                coretemp.and_then(|d| read_mc(&d.join("temp1_input"))),
-                jc42.and_then(|d| read_mc(&d.join("temp1_input"))),
-            )
-        });
+    let switch_chip = read_switch_chip(fan_chip, ports);
+    let (fan_present, psus) = read_power(hotplug, &psu_chips, psu_slots);
+    let (ambient_mc, rails) = read_model_sensors(def);
+    let cpu_mc = coretemp.and_then(|d| read_mc(&d.join("temp1_input")));
+    let dimm_mc = jc42.and_then(|d| read_mc(&d.join("temp1_input")));
 
-        let switch_chip = switch_chip
-            .join()
-            .unwrap_or_else(|_| read_switch_chip(None, 0));
-        let (fan_present, psus) = power
-            .join()
-            .unwrap_or_else(|_| read_power(None, &[], psu_slots));
-        let (ambient_mc, rails) = extra.join().unwrap_or_default();
-        let (cpu_mc, dimm_mc) = cpu_dimm.join().unwrap_or((None, None));
-
-        PlatformStatus {
-            fans: switch_chip.fans,
-            fan_present,
-            duty_percent: switch_chip.duty_percent,
-            psus,
-            cpu_mc,
-            asic_mc: switch_chip.asic_mc,
-            dimm_mc,
-            ambient_mc,
-            rails,
-            port_temp_mc: switch_chip.port_temp_mc,
-        }
-    })
+    PlatformStatus {
+        fans: switch_chip.fans,
+        fan_present,
+        duty_percent: switch_chip.duty_percent,
+        psus,
+        cpu_mc,
+        asic_mc: switch_chip.asic_mc,
+        dimm_mc,
+        ambient_mc,
+        rails,
+        port_temp_mc: switch_chip.port_temp_mc,
+    }
 }

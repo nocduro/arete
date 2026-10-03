@@ -6,7 +6,7 @@
 //! Generated with Fable 5
 
 use maud::{Markup, html};
-use netlink_arena::{Bump, FullInterface, types::OperState};
+use netlink_arena::types::OperState;
 use salvo::prelude::*;
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     hwmon::{PlatformStatus, PsuInfo, PsuStatus, Rail},
     page::Page,
     pages::system_visualization,
+    telemetry::PortLink,
 };
 
 /// Port states cycled across the faceplate: every speed bucket (200G
@@ -31,45 +32,22 @@ const STATES: &[(bool, bool, Option<u32>)] = &[
     (false, false, None),
 ];
 
-fn fake_iface<'a>(
-    name: &'a str,
-    admin_up: bool,
-    oper_up: bool,
-    speed: Option<u32>,
-) -> FullInterface<'a> {
-    FullInterface {
-        name,
-        index: 0,
-        flags: admin_up as u32, // IFF_UP
-        mtu: 9216,
-        mac: None,
+fn fake_port(name: &str, admin_up: bool, oper_up: bool, speed: Option<u32>) -> PortLink {
+    PortLink {
+        name: name.into(),
+        admin_up,
         oper_state: if oper_up {
             OperState::Up
         } else {
             OperState::Down
         },
-        carrier: Some(oper_up as u8),
-        master_index: None,
-        master_kind: None,
-        master_name: None,
-        link_kind: None,
-        link_data: None,
+        carrier: oper_up,
         speed,
-        duplex: None,
-        autoneg: None,
-        lanes: None,
-        supported_speeds: &[],
-        advertised_speeds: &[],
-        supported_speed_bits: &[],
-        vlans: &[],
     }
 }
 
-/// Interfaces plus per-port module temps for one platform's faceplate.
-fn fake_ifaces<'a>(
-    arena: &'a Bump,
-    def: &PlatformDef,
-) -> (Vec<FullInterface<'a>>, Vec<Option<i32>>) {
+/// Ports plus per-port module temps for one platform's faceplate.
+fn fake_ports(def: &PlatformDef) -> (Vec<PortLink>, Vec<Option<i32>>) {
     let mut ports: Vec<u32> = def
         .layout
         .front
@@ -78,25 +56,28 @@ fn fake_ifaces<'a>(
         .collect();
     ports.sort_unstable();
 
-    let mut ifaces = Vec::new();
+    let mut links = Vec::new();
     let mut temps = vec![None; ports.last().copied().unwrap_or(0) as usize];
     for (i, num) in ports.iter().enumerate() {
         let slot = i % (STATES.len() + 1);
         let Some(&(admin_up, oper_up, speed)) = STATES.get(slot) else {
             continue; // absent cage
         };
-        let name = arena.alloc_str(&format!("swp{num}"));
-        ifaces.push(fake_iface(name, admin_up, oper_up, speed));
+        links.push(fake_port(&format!("swp{num}"), admin_up, oper_up, speed));
         if oper_up {
             temps[*num as usize - 1] = Some(28_000 + (num % 20) as i32 * 700);
         }
     }
     // Mgmt: eth0 up at 1G, any further ports admin-down.
     for m in 0..def.layout.mgmt_count {
-        let name = arena.alloc_str(&format!("eth{m}"));
-        ifaces.push(fake_iface(name, m == 0, m == 0, (m == 0).then_some(1_000)));
+        links.push(fake_port(
+            &format!("eth{m}"),
+            m == 0,
+            m == 0,
+            (m == 0).then_some(1_000),
+        ));
     }
-    (ifaces, temps)
+    (links, temps)
 }
 
 /// Rail voltage guessed from its label ("PMB-2 3.3V (out)" -> 3300 mV)
@@ -156,8 +137,7 @@ fn fake_platform(def: &'static PlatformDef, port_temp_mc: Vec<Option<i32>>) -> P
 }
 
 fn one(def: &'static PlatformDef) -> Markup {
-    let arena = Bump::new();
-    let (ifaces, port_temps) = fake_ifaces(&arena, def);
+    let (ports, port_temps) = fake_ports(def);
     let platform = fake_platform(def, port_temps);
 
     html! {
@@ -168,7 +148,7 @@ fn one(def: &'static PlatformDef) -> Markup {
                     " " small { "(generic layout)" }
                 }
             }
-            (system_visualization::panel_pair(Some(def), &ifaces, &platform))
+            (system_visualization::panel_pair(Some(def), &ports, &platform))
             (system_visualization::readout_markup(&platform))
         }
     }

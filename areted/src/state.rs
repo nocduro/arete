@@ -138,7 +138,7 @@ pub struct InjectState {
     pub state: ConfigReader,
     pub session_key: SessionKey,
     pub switch: SharedSwitch,
-    pub sample: crate::stats::SampleSubscriber,
+    pub telemetry: crate::telemetry::Telemetry,
     pub pending: PendingReader,
 }
 
@@ -154,7 +154,7 @@ impl InjectState {
         depot.inject(self.state.clone());
         depot.inject(self.session_key.clone());
         depot.inject(self.switch.clone());
-        depot.inject(self.sample.clone());
+        depot.inject(self.telemetry.clone());
         depot.inject(self.pending.clone());
         ctrl.call_next(req, depot, res).await;
     }

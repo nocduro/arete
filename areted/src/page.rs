@@ -27,6 +27,7 @@ impl Page {
                     link rel="icon" type="image/png" href="/static/favicon.png";
                     link rel="stylesheet" href="/static/pico.jade.min.css";
                     script src="/static/htmx.min.js" {}
+                    script src="/static/sse.min.js" {}
                     script src="/static/toast.js" {}
                     style {"
                         :root {

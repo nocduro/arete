@@ -1,6 +1,6 @@
 //! System visualization: SVG renderings of the switch port side (cages
 //! colored by link state and speed) and FRU side (fans, PSUs, mgmt ports),
-//! embedded on the dashboard and refreshed via an htmx morph poll.
+//! embedded on the dashboard and refreshed over SSE with a morph swap.
 //!
 //! All geometry is computed from the model's [`PanelLayout`] (generated
 //! per platform, hand-authored in tools/layouts.py where we know the
@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use maud::{Markup, html};
-use netlink_arena::{Bump, FullInterface, types::OperState};
+use netlink_arena::types::OperState;
 use salvo::prelude::*;
 
 use crate::{
@@ -23,8 +23,7 @@ use crate::{
         },
     },
     hwmon::{PSU_UNKNOWN, PlatformStatus, PsuInfo, PsuStatus},
-    page::Fragment,
-    state::SharedSwitch,
+    telemetry::{Panel, PortLink, Telemetry},
 };
 
 // --- Panel geometry ---
@@ -137,8 +136,8 @@ fn cage_of(name: &str) -> Option<u32> {
     rest[..end].parse().ok()
 }
 
-fn linked(p: &FullInterface) -> bool {
-    p.carrier == Some(1) || p.oper_state == OperState::Up
+fn linked(p: &PortLink) -> bool {
+    p.carrier || p.oper_state == OperState::Up
 }
 
 /// One cage: rect + centered label + native tooltip listing every member
@@ -153,7 +152,7 @@ fn cage(
     h: i32,
     name: &str,
     text: &str,
-    members: &[&FullInterface],
+    members: &[&PortLink],
     temp_mc: Option<i32>,
 ) -> Markup {
     let speed = members
@@ -161,7 +160,7 @@ fn cage(
         .filter(|p| linked(p))
         .filter_map(|p| p.speed)
         .max();
-    let admin_up = members.iter().any(|p| p.is_admin_up());
+    let admin_up = members.iter().any(|p| p.admin_up);
 
     let (fill, text_fill) = match speed {
         Some(mbps) => (speed_fill(mbps), TEXT_DARK),
@@ -177,7 +176,7 @@ fn cage(
             .iter()
             .map(|p| {
                 let speed = p.speed.map(speed_label).unwrap_or_default();
-                let admin = if p.is_admin_up() { "" } else { ", admin down" };
+                let admin = if p.admin_up { "" } else { ", admin down" };
                 format!("{}: {} {}{}", p.name, p.oper_state, speed, admin)
             })
             .collect::<Vec<_>>()
@@ -280,9 +279,9 @@ fn mgmt_width(count: u8) -> i32 {
 
 /// Mgmt RJ45 cluster (ethN cages + labels + caption). `y_off` shifts it
 /// down to center it on panels taller than 1U. Returns its width.
-fn mgmt_cluster(x: i32, y_off: i32, count: u8, ifaces: &[FullInterface]) -> (Markup, i32) {
+fn mgmt_cluster(x: i32, y_off: i32, count: u8, ifaces: &[PortLink]) -> (Markup, i32) {
     let mgmt =
-        |name: &str| -> Vec<&FullInterface> { ifaces.iter().filter(|p| p.name == name).collect() };
+        |name: &str| -> Vec<&PortLink> { ifaces.iter().filter(|p| &*p.name == name).collect() };
     let width = mgmt_width(count);
     let markup = html! {
         @for i in 0..count as usize {
@@ -303,12 +302,10 @@ fn mgmt_cluster(x: i32, y_off: i32, count: u8, ifaces: &[FullInterface]) -> (Mar
 /// Cage number -> member interfaces (split ports share their parent
 /// cage). Keyed by map, not index: cage numbers come from kernel
 /// interface names, which must never size an allocation.
-fn cage_members<'a, 'b>(
-    ifaces: &'a [FullInterface<'b>],
-) -> HashMap<u32, Vec<&'a FullInterface<'b>>> {
+fn cage_members(ifaces: &[PortLink]) -> HashMap<u32, Vec<&PortLink>> {
     let mut cages: HashMap<u32, Vec<_>> = HashMap::new();
     for p in ifaces {
-        if let Some(n) = cage_of(p.name) {
+        if let Some(n) = cage_of(&p.name) {
             cages.entry(n).or_default().push(p);
         }
     }
@@ -323,7 +320,7 @@ fn panel_svg(
     panel_w: i32,
     places: &[CagePlace],
     front_end: i32,
-    ifaces: &[FullInterface],
+    ifaces: &[PortLink],
     port_temp_mc: &[Option<i32>],
 ) -> Markup {
     let cages = cage_members(ifaces);
@@ -492,7 +489,7 @@ fn psu_module(x: i32, num: usize, info: PsuInfo) -> Markup {
 fn place_rear(
     layout: &PanelLayout,
     drawers: usize,
-    ifaces: &[FullInterface],
+    ifaces: &[PortLink],
     platform: &PlatformStatus,
 ) -> (Vec<Markup>, i32) {
     // mlxsw tacho indices run right-to-left relative to the physical slots
@@ -582,8 +579,8 @@ fn legend() -> Markup {
 /// Unrecognized hardware: no platform table entry to draw from, so
 /// render whatever swp ports the kernel reports as a plain two-row
 /// strip (SFP footprint) and skip the FRU view entirely.
-fn fallback_panel(ifaces: &[FullInterface]) -> Markup {
-    let mut nums: Vec<u32> = ifaces.iter().filter_map(|p| cage_of(p.name)).collect();
+fn fallback_panel(ifaces: &[PortLink]) -> Markup {
+    let mut nums: Vec<u32> = ifaces.iter().filter_map(|p| cage_of(&p.name)).collect();
     nums.sort_unstable();
     nums.dedup();
 
@@ -621,7 +618,7 @@ fn fallback_panel(ifaces: &[FullInterface]) -> Markup {
 /// Works on live or synthetic data.
 pub(crate) fn panel_pair(
     def: Option<&PlatformDef>,
-    ifaces: &[FullInterface],
+    ifaces: &[PortLink],
     platform: &PlatformStatus,
 ) -> Markup {
     let Some(def) = def else {
@@ -681,48 +678,31 @@ pub(crate) fn readout_markup(platform: &PlatformStatus) -> Markup {
     }
 }
 
-fn render_panel(sw: &mut crate::state::Switch) -> Result<Markup, String> {
-    // Sensor reads are firmware/i2c transactions (~6ms even parallelized
-    // internally), so overlap them with the netlink dump: sensors on a
-    // scoped thread, interfaces on this one, join before rendering.
-    let arena = Bump::new();
-    let model = sw.model;
-    let (ifaces, platform) = std::thread::scope(|s| {
-        let sensors = s.spawn(move || crate::hwmon::read_platform(model));
-        let ifaces = sw.kernel.manager.dump_interfaces(&arena);
-        (ifaces, sensors.join())
-    });
-    let ifaces = ifaces.map_err(|e| format!("netlink read: {e}"))?;
-    // join() only errs if the sensor thread panicked; re-raise rather
-    // than pretend it's contained. TODO: rethink whether panic=abort
-    // is worth it vs letting handlers survive a panic.
-    let platform = platform.unwrap_or_else(|e| std::panic::resume_unwind(e));
-
-    Ok(html! {
-        (panel_pair(model.def(), &ifaces, &platform))
-        (readout_markup(&platform))
-    })
+fn render_panel(def: Option<&PlatformDef>, sample: &Panel) -> Markup {
+    html! {
+        (panel_pair(def, &sample.ports, &sample.platform))
+        (readout_markup(&sample.platform))
+    }
 }
 
-/// The embeddable visualization block: polled panel, legend, caption.
-/// A render error surfaces inline so the host page still works. Pages
+/// The embeddable visualization block: live panel, legend, caption.
+/// A missing sample surfaces inline so the host page still works. Pages
 /// embedding this must put [`head_script`] in their `head_extra`.
-pub fn content(sw: &mut crate::state::Switch) -> Markup {
-    let rendered = render_panel(sw);
-    let caption = if sw.model.def().is_some() {
-        "Port side above, FRU side below. Hover anything for details. Split ports share their parent cage. Updates every 2 s."
+pub async fn content(telemetry: &Telemetry) -> Markup {
+    let def = telemetry.model.def();
+    let sample = telemetry.panel.current().await;
+    let caption = if def.is_some() {
+        "Port side above, FRU side below. Hover anything for details. Split ports share their parent cage."
     } else {
-        "Hover anything for details. Split ports share their parent cage. Updates every 2 s."
+        "Hover anything for details. Split ports share their parent cage."
     };
     html! {
-        // morph (idiomorph) instead of a plain swap: unchanged elements are
-        // left in the DOM, so the CSS fan animation isn't restarted by the
-        // poll and the spin stays continuous.
-        div id="panel" hx-ext="morph" hx-get="/system/panel" hx-trigger="every 2s"
-            hx-swap="morph:innerHTML" {
-            @match rendered {
-                Ok(m) => (m),
-                Err(e) => p { small { "system visualization unavailable: " (e) } },
+        // morph, not swap: a plain swap restarts the fan spin animation.
+        div id="panel" hx-ext="sse, morph" sse-connect="/system/panel/stream"
+            sse-swap="panel" hx-swap="morph:innerHTML" {
+            @match sample {
+                Some(p) => (render_panel(def, &p)),
+                None => p { small { "system visualization unavailable: no sample" } },
             }
         }
         (legend())
@@ -730,21 +710,16 @@ pub fn content(sw: &mut crate::state::Switch) -> Markup {
     }
 }
 
-/// Script tag for the idiomorph htmx extension the morph poll requires.
+/// Script tag for the idiomorph htmx extension the morph swap requires.
 pub fn head_script() -> Markup {
     html! { script src="/static/idiomorph-ext.min.js" {} }
 }
 
 #[handler]
-pub async fn panel(depot: &mut Depot, res: &mut Response) {
-    let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
-    let mut sw = switch.lock().await;
-
-    match render_panel(&mut sw) {
-        Ok(m) => res.render(Fragment(m)),
-        Err(e) => {
-            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(e);
-        }
-    }
+pub async fn stream(depot: &mut Depot, res: &mut Response) {
+    let telemetry = depot.obtain::<Telemetry>().unwrap();
+    let def = telemetry.model.def();
+    super::sample_events(res, telemetry.panel.subscribe(), "panel", move |p| {
+        Some(render_panel(def, &p))
+    });
 }

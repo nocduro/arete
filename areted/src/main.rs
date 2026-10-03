@@ -9,7 +9,7 @@ use salvo_compression::{Compression, CompressionLevel};
 use areted::auth::{self, AuthGuard};
 use areted::config::{self, Config, ConfigStore};
 use areted::state::{self, ConfigReader, InjectState, SharedSwitch, Switch};
-use areted::{hwmon, mdns, pages, stats, tcp, tls};
+use areted::{hwmon, mdns, pages, tcp, telemetry, tls};
 
 /// The daemon runs with /etc/areted as its working directory; the
 /// whole config lives in this one file.
@@ -150,23 +150,9 @@ async fn main() {
         model,
     }));
 
-    // Throughput sampler: a dedicated blocking thread with its own netlink
-    // socket, broadcasting per-port rates to SSE subscribers. It parks while no
-    // one is watching the stats page.
-    let (broadcaster, sample) = stats::sample_channel(16);
-    {
-        let socket = netlink_arena::NetlinkRouteSocket::new().expect("stats netlink socket");
-        std::thread::Builder::new()
-            .name("stats-sampler".into())
-            .spawn(move || {
-                broadcaster.worker(
-                    socket,
-                    std::time::Duration::from_millis(500), // broadcast cadence
-                    std::time::Duration::from_millis(250), // sample window
-                )
-            })
-            .expect("spawn stats sampler");
-    }
+    // Telemetry samplers: one thread per source with its own netlink
+    // sockets. They park while nothing subscribes.
+    let telemetry = telemetry::start(model).expect("telemetry netlink sockets");
 
     // mDNS responder: makes https://<hostname>.local work
     if mdns_enabled {
@@ -178,7 +164,7 @@ async fn main() {
         state,
         session_key,
         switch,
-        sample,
+        telemetry,
         pending,
     };
 
@@ -208,7 +194,7 @@ async fn main() {
         .get(pages::index::index)
         .push(Router::with_path("interfaces").get(pages::interfaces::interfaces))
         .push(Router::with_path("interfaces/edit/{name}").put(pages::interfaces::edit_interface))
-        .push(Router::with_path("system/panel").get(pages::system_visualization::panel))
+        .push(Router::with_path("system/panel/stream").get(pages::system_visualization::stream))
         .push(Router::with_path("routes").get(pages::routes::html))
         .push(
             Router::with_path("settings")
