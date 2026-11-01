@@ -45,6 +45,7 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "macros", "
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "local-time"] }
 itertools = "0.14.0"
+url = "2"
 
 [dependencies.rustls]
 version = "0.23"

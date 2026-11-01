@@ -18,6 +18,7 @@ use maud::Markup;
 use salvo::Response;
 use salvo_extra::sse::{self, SseEvent};
 use tokio::sync::watch;
+use url::{Position, Url};
 
 /// Stream one SSE event named `name` per new sample from `rx`, with the
 /// body `render` gives; a `None` from `render` sends nothing for that
@@ -50,13 +51,55 @@ pub(crate) fn sample_events<T, F>(
 
 const DEFAULT_REDIRECT: &str = "/";
 
-/// A local path to redirect to, or `/`. Rejects protocol-relative
-/// (`//host`) and absolute (`scheme://`) URLs — open-redirect guard.
-pub fn safe_redirect(next: Option<&str>) -> &str {
-    match next {
-        Some(path) if path.starts_with('/') && !path.starts_with("//") && !path.contains("://") => {
-            path
+/// Placeholder origin that `next` is resolved against. Only the
+/// resolved path and query are kept, so the name never reaches a client.
+const REDIRECT_BASE: &str = "https://areted.invalid/";
+
+/// Resolve `next` against our own origin the way a browser would, and
+/// return its path and query. Returns `/` if it resolves to another origin.
+pub fn safe_redirect(next: Option<&str>) -> String {
+    let base = Url::parse(REDIRECT_BASE).expect("REDIRECT_BASE is a valid URL");
+    match next.and_then(|n| base.join(n).ok()) {
+        Some(url) if url.origin() == base.origin() => {
+            url[Position::BeforePath..Position::AfterQuery].to_string()
         }
-        _ => DEFAULT_REDIRECT,
+        _ => DEFAULT_REDIRECT.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_redirect;
+
+    #[test]
+    fn local_paths_are_kept() {
+        assert_eq!(safe_redirect(Some("/interfaces")), "/interfaces");
+        assert_eq!(safe_redirect(Some("/settings?tab=system")), "/settings?tab=system");
+        assert_eq!(safe_redirect(None), "/");
+    }
+
+    #[test]
+    fn other_origins_fall_back_to_root() {
+        for next in [
+            "//evil.com",
+            "/\\evil.com",
+            "\\\\evil.com",
+            "/\t/evil.com",
+            " //evil.com",
+            "https://evil.com/",
+            "javascript:alert(1)",
+            "data:text/html,x",
+        ] {
+            assert_eq!(safe_redirect(Some(next)), "/", "{next:?}");
+        }
+    }
+
+    #[test]
+    fn output_is_normalised() {
+        assert_eq!(safe_redirect(Some("/a/../b")), "/b");
+        assert_eq!(safe_redirect(Some("/a b")), "/a%20b");
+        assert_eq!(safe_redirect(Some("/x#frag")), "/x");
+        // Same-scheme without "//" is a relative path, not another host.
+        assert_eq!(safe_redirect(Some("https:evil.com")), "/evil.com");
     }
 }
