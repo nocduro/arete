@@ -10,15 +10,25 @@ use crate::error::Error;
 
 // --- Header structs ---
 
-/// Netlink message header. Kept as `repr(C)` to document the wire format,
-/// but serialized/deserialized field-by-field (no unsafe pointer casts).
+/// `struct nlmsghdr`: the header at the start of every netlink message.
+/// See
+/// <https://docs.kernel.org/userspace-api/netlink/intro.html>
+///
+/// Kept as `repr(C)` to document the wire format, but read and written
+/// field by field (no pointer casts).
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct NlMsgHeader {
+    /// Length of the whole message, this header included.
     pub len: u32,
+    /// Message type: a family command such as RTM_NEWLINK, a generic
+    /// netlink family id, or NLMSG_ERROR / NLMSG_DONE.
     pub r#type: u16,
+    /// NLM_F_* flags, e.g. NLM_F_REQUEST, NLM_F_DUMP, NLM_F_MULTI.
     pub flags: u16,
+    /// Sequence number; a reply carries its request's.
     pub seq: u32,
+    /// Port id of the sender; 0 for the kernel.
     pub pid: u32,
 }
 
@@ -47,11 +57,16 @@ impl NlMsgHeader {
     }
 }
 
-/// Netlink attribute header.
+/// `struct nlattr`: the header before each attribute's payload.
+/// See
+/// <https://docs.kernel.org/userspace-api/netlink/intro.html>
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct NlAttrHeader {
+    /// Length of header plus payload, before padding to 4 bytes.
     pub len: u16,
+    /// Attribute type, with the NLA_F_NESTED and NLA_F_NET_BYTEORDER
+    /// flag bits.
     pub r#type: u16,
 }
 

@@ -3,17 +3,6 @@
 // Each RTM_NEWROUTE message contains an RtMsg header followed by
 // attributes describing one route entry. A dump returns one message
 // per route across all routing tables.
-//
-// Wire format of the per-message header (struct rtmsg):
-//   u8  family      — AF_INET (2) or AF_INET6 (10)
-//   u8  dst_len     — destination prefix length (CIDR)
-//   u8  src_len     — source prefix length (rarely used)
-//   u8  tos         — type of service filter
-//   u8  table       — routing table ID (use RTA_TABLE for values > 255)
-//   u8  protocol    — who installed the route (kernel, boot, static, etc.)
-//   u8  scope       — distance to destination (universe, link, host)
-//   u8  type        — route type (unicast, local, broadcast, blackhole, etc.)
-//   u32 flags       — route flags
 
 use std::mem::size_of;
 use std::net::IpAddr;
@@ -27,18 +16,29 @@ use crate::sys::AF_UNSPEC;
 
 // --- Kernel struct ---
 
-/// Route message header, follows the netlink header in RTM_*ROUTE messages.
+/// `struct rtmsg`: follows the netlink header in RTM_*ROUTE messages.
+/// See rtnetlink(7):
+/// <https://man7.org/linux/man-pages/man7/rtnetlink.7.html>
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct RtMsg {
+    /// AF_INET (2) or AF_INET6 (10).
     pub family: u8,
+    /// Destination prefix length (CIDR).
     pub dst_len: u8,
+    /// Source prefix length (rarely used).
     pub src_len: u8,
+    /// Type-of-service filter.
     pub tos: u8,
+    /// Routing table id; the RTA_TABLE attribute has ids above 255.
     pub table: u8,
+    /// RTPROT_*: who installed the route (kernel, boot, static, ...).
     pub protocol: u8,
+    /// RT_SCOPE_*: distance to the destination (universe, link, host).
     pub scope: u8,
+    /// RTN_*: unicast, local, broadcast, blackhole, ...
     pub route_type: u8,
+    /// RTM_F_* flags.
     pub flags: u32,
 }
 

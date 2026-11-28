@@ -11,11 +11,15 @@ use crate::netlink::*;
 
 // --- Header ---
 
-/// Generic netlink message header, follows the netlink header.
+/// `struct genlmsghdr`: follows the netlink header in generic-netlink
+/// messages. See
+/// <https://docs.kernel.org/userspace-api/netlink/intro.html>
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct GeNlMsgHeader {
+    /// The family's command, e.g. ETHTOOL_MSG_LINKMODES_GET.
     pub cmd: u8,
+    /// The family's protocol version.
     pub version: u8,
     pub reserved: u16,
 }

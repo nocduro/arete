@@ -3,15 +3,6 @@
 // Each RTM_NEWNEIGH message contains an NdMsg header followed by
 // attributes describing one neighbour entry. A dump returns one
 // message per neighbour across all interfaces.
-//
-// Wire format of the per-message header (struct ndmsg):
-//   u8  family      — AF_INET (2) or AF_INET6 (10)
-//   u8  pad1
-//   u16 pad2
-//   i32 ifindex     — interface index
-//   u16 state       — NUD_* neighbour state flags
-//   u8  flags       — NTF_* flags
-//   u8  type        — RTN_* type
 
 use std::mem::size_of;
 use std::net::IpAddr;
@@ -25,17 +16,23 @@ use crate::sys::AF_UNSPEC;
 
 // --- Kernel struct ---
 
-/// Neighbour discovery message header, follows the netlink header in
-/// RTM_*NEIGH messages.
+/// `struct ndmsg`: follows the netlink header in RTM_*NEIGH messages.
+/// See rtnetlink(7):
+/// <https://man7.org/linux/man-pages/man7/rtnetlink.7.html>
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct NdMsg {
+    /// AF_INET (2), AF_INET6 (10), or AF_BRIDGE (7) for FDB entries.
     pub family: u8,
     pub _pad1: u8,
     pub _pad2: u16,
+    /// Interface index.
     pub ifindex: i32,
+    /// NUD_* state bits, e.g. NUD_REACHABLE, NUD_STALE.
     pub state: u16,
+    /// NTF_* flags.
     pub flags: u8,
+    /// RTN_* type.
     pub nd_type: u8,
 }
 

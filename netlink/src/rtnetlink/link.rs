@@ -14,15 +14,22 @@ use crate::types::*;
 
 // --- Kernel structs ---
 
-/// Interface info message, follows the netlink header in RTM_*LINK messages.
+/// `struct ifinfomsg`: follows the netlink header in RTM_*LINK messages.
+/// See rtnetlink(7):
+/// <https://man7.org/linux/man-pages/man7/rtnetlink.7.html>
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct IfInfoMsg {
+    /// Address family: AF_UNSPEC, or AF_BRIDGE for bridge VLAN requests.
     pub family: u8,
     pub _pad: u8,
+    /// Hardware type (ARPHRD_*, e.g. 1 = Ethernet), not the link kind.
     pub r#type: u16,
+    /// Interface index; 0 in a request that names the link instead.
     pub index: i32,
+    /// IFF_* flags, e.g. IFF_UP.
     pub flags: u32,
+    /// In a SET: which `flags` bits to change. Unused in replies.
     pub change: u32,
 }
 

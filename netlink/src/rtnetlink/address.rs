@@ -4,13 +4,6 @@
 // attributes describing one IP address assignment. A dump returns one
 // message per address, so interfaces with multiple addresses produce
 // multiple messages.
-//
-// Wire format of the per-message header (struct ifaddrmsg):
-//   u8  family      — AF_INET (2) or AF_INET6 (10)
-//   u8  prefixlen   — CIDR prefix length
-//   u8  flags       — IFA_F_* flags (lower 8 bits only; see IFA_FLAGS attr)
-//   u8  scope       — RT_SCOPE_* (universe, link, host, etc.)
-//   u32 index       — interface index
 
 use std::mem::size_of;
 use std::net::IpAddr;
@@ -24,14 +17,21 @@ use crate::sys::AF_UNSPEC;
 
 // --- Kernel struct ---
 
-/// Address message header, follows the netlink header in RTM_*ADDR messages.
+/// `struct ifaddrmsg`: follows the netlink header in RTM_*ADDR messages.
+/// See rtnetlink(7):
+/// <https://man7.org/linux/man-pages/man7/rtnetlink.7.html>
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct IfAddrMsg {
+    /// AF_INET (2) or AF_INET6 (10).
     pub family: u8,
+    /// CIDR prefix length.
     pub prefix_len: u8,
+    /// IFA_F_* flags, low 8 bits only; the IFA_FLAGS attribute has all 32.
     pub flags: u8,
+    /// RT_SCOPE_* (universe, link, host, ...).
     pub scope: u8,
+    /// Interface index.
     pub index: u32,
 }
 
