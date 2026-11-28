@@ -224,12 +224,7 @@ pub fn get_full_interface_by_name<'a>(
     arena: &'a Bump,
     name: &str,
 ) -> Result<Option<FullInterface<'a>>, Error> {
-    let link = match nl.get(
-        arena,
-        &GetLink {
-            target: Target::Name(name),
-        },
-    )? {
+    let link = match nl.get(arena, &GetLink::by_name(name))? {
         Some(l) => l,
         None => return Ok(None),
     };
@@ -241,12 +236,7 @@ pub fn get_full_interface_by_name<'a>(
     )?;
 
     let master = match link.master_index {
-        Some(master_idx) => nl.get(
-            arena,
-            &GetLink {
-                target: Target::Index(master_idx),
-            },
-        )?,
+        Some(master_idx) => nl.get(arena, &GetLink::by_index(master_idx))?,
         None => None,
     };
 

@@ -309,6 +309,20 @@ pub struct GetLink<'a> {
     pub target: Target<'a>,
 }
 
+impl<'a> GetLink<'a> {
+    pub fn by_name(name: &'a str) -> Self {
+        Self {
+            target: Target::Name(name),
+        }
+    }
+
+    pub fn by_index(index: u32) -> Self {
+        Self {
+            target: Target::Index(index),
+        }
+    }
+}
+
 impl Request for GetLink<'_> {
     type Reply<'a> = Option<LinkInfo<'a>>;
 
