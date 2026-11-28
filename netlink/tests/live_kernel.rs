@@ -104,7 +104,7 @@ fn rejected_request_carries_the_kernels_reason() {
 
     let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
-    let reply = nl.reply(&BogusLinkDump).unwrap();
+    let reply = nl.request(&BogusLinkDump).unwrap();
     match parse_link_dump(&arena, reply) {
         Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, EINVAL);
@@ -130,7 +130,7 @@ fn ethtool_lookup_of_a_missing_name_carries_the_kernels_reason() {
 
     let mut nl = Netlink::new().unwrap();
     let reply = nl
-        .reply(&GetLinkModes {
+        .request(&GetLinkModes {
             target: Target::Name("definitely-not-a-nic"),
         })
         .unwrap();

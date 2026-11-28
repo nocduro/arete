@@ -68,7 +68,7 @@ fn parse_sample<'a>(arena: &'a Bump, payload: &[u8]) -> Result<Option<Sample<'a>
 }
 
 fn dump_and_parse<'a>(nl: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
-    let raw = nl.reply(&DumpLinks).expect("link dump failed");
+    let raw = nl.request(&DumpLinks).expect("link dump failed");
 
     let mut out = Vec::new();
     for_each_message(raw, |header, payload| {

@@ -171,7 +171,7 @@ impl Netlink {
 
     /// Send `req` and parse its reply into `arena`.
     pub fn get<'a, R: Request>(&mut self, arena: &'a Bump, req: &R) -> Result<R::Reply<'a>, Error> {
-        let reply = self.reply(req)?;
+        let reply = self.request(req)?;
         R::parse(arena, reply)
     }
 
@@ -180,12 +180,12 @@ impl Netlink {
     where
         R: for<'a> Request<Reply<'a> = ()>,
     {
-        let reply = self.reply(req)?;
+        let reply = self.request(req)?;
         R::parse(&Bump::new(), reply)
     }
 
     /// Send `req` and return the raw reply bytes.
-    pub fn reply<R: Request>(&mut self, req: &R) -> Result<&[u8], Error> {
+    pub fn request<R: Request>(&mut self, req: &R) -> Result<&[u8], Error> {
         match R::FAMILY {
             None => self.route.request(req, 0),
             Some(name) => {

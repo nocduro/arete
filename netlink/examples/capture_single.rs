@@ -19,7 +19,7 @@ use netlink_arena::{Bump, Netlink, Request};
 /// Send `req` and save the raw reply as `testdata/<name>.fixture`.
 fn capture(nl: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
     let bytes = nl
-        .reply(req)
+        .request(req)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
         .to_vec();
     let path = format!("testdata/{name}.fixture");
