@@ -1,3 +1,5 @@
+//! The crate's one error type.
+
 use std::fmt;
 
 /// Every way a netlink call can fail: the kernel refused it, the reply was
@@ -46,14 +48,15 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Kernel {
-                errno,
-                message: Some(message),
-            } => write!(f, "netlink error {errno}: {message}"),
-            Self::Kernel {
-                errno,
-                message: None,
-            } => write!(f, "netlink error {errno}"),
+            // e.g. "kernel refused: Operation not permitted (os error 1)".
+            Self::Kernel { errno, message } => {
+                let reason = std::io::Error::from_raw_os_error(*errno);
+                write!(f, "kernel refused: {reason}")?;
+                match message {
+                    Some(message) => write!(f, ": {message}"),
+                    None => Ok(()),
+                }
+            }
             Self::TruncatedMessage => write!(f, "truncated netlink message"),
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 in attribute"),
             Self::UnsupportedFamily(family) => {
