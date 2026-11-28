@@ -54,6 +54,7 @@ struct and use `attr::attrs` to parse; see `examples/custom_parser.rs`.
 ## Examples
 
 - `interfaces.rs` — list interfaces with their state, MTU and MAC. Start here.
+- `interfaces_short.rs` — the same without comments, as you'd write it.
 - `throughput.rs` — per-interface rx/tx rate from the byte counters.
 - `merge_by_index.rs` — join links, link modes and bridge VLANs by index.
 - `custom_parser.rs` — parse a reply into your own type.
