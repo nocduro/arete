@@ -29,7 +29,7 @@ fn run(netlink: &mut Netlink) -> Result<(), Error> {
     let br0 = index_of(netlink, "br0")?;
     let port0 = index_of(netlink, "port0")?;
 
-    // Enslave the port to the bridge and bring it up.
+    // Make port0 a port of br0, and bring it up.
     netlink.apply(&SetLink::new(port0).controller(br0).up())?;
 
     // Untagged (access) member of VLAN 10, tagged member of VLAN 20.
@@ -39,6 +39,7 @@ fn run(netlink: &mut Netlink) -> Result<(), Error> {
             BridgeVlanEntry::access(10),
             BridgeVlanEntry::trunk_tagged(20),
         ],
+        // The VLANs go on the port, not on the bridge itself.
         on_self: false,
     })?;
 

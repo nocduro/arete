@@ -15,15 +15,13 @@
 // Run with: cargo run --example custom_parser
 // Needs no privileges.
 
-use bumpalo::Bump;
-
 use netlink_arena::attr::attrs;
 use netlink_arena::error::Error;
 use netlink_arena::netlink::*;
 use netlink_arena::rtnetlink::link::{
     DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_NEWLINK,
 };
-use netlink_arena::{Netlink, Request};
+use netlink_arena::{Bump, Netlink, Request};
 
 // ---- Step 1: Define your output type ----
 
