@@ -24,7 +24,7 @@ use netlink_arena::types::{BridgeVlanEntry, LinkData, Target};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
 /// another child. Recursion is impossible by construction, not by detection.
-const MARKER: &str = "ARETE_NETNS_TEST";
+const MARKER: &str = "NETLINK_ARENA_NETNS_TEST";
 
 /// Declare a test whose body runs inside a private network namespace,
 /// with an open route socket already verified to be isolated:
@@ -326,20 +326,19 @@ netns_test! {
 }
 
 netns_test! {
-    /// A dummy link must take the operations a physical switch port
-    /// does — enslave to a bridge, MTU, admin up, VLAN membership via
-    /// its master — because dummies are what stand in for ports when
-    /// the reconcile layer is tested inside a netns.
-    fn dummy_link_stands_in_for_a_switch_port(sock) {
+    /// A dummy link takes the operations a physical port does — enslave
+    /// to a bridge, MTU, admin up, VLAN membership via its master — so
+    /// it can stand in for a port in netns tests.
+    fn dummy_link_takes_port_operations(sock) {
         const IFF_UP: u32 = 1;
 
         sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
-        sock.apply(&NewLink::new("swp1").dummy()).unwrap();
+        sock.apply(&NewLink::new("dummy0").dummy()).unwrap();
 
         let arena = Bump::new();
         let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
         let port = sock
-            .get(&arena, &GetLink { target: Target::Name("swp1") })
+            .get(&arena, &GetLink { target: Target::Name("dummy0") })
             .unwrap()
             .expect("dummy exists after create");
         assert_eq!(port.link_kind, Some("dummy"));
@@ -354,7 +353,7 @@ netns_test! {
             .unwrap();
 
         let arena = Bump::new();
-        let port = sock.get(&arena, &GetLink { target: Target::Name("swp1") }).unwrap().unwrap();
+        let port = sock.get(&arena, &GetLink { target: Target::Name("dummy0") }).unwrap().unwrap();
         assert_eq!(port.master_index, Some(bridge.index));
         assert_eq!(port.mtu, 9216);
         assert_eq!(port.flags & IFF_UP, IFF_UP);

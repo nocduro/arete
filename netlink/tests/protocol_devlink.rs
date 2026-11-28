@@ -18,7 +18,7 @@ fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl Request) {
     cmd.write(buf, seq, FAKE_FAMILY_ID);
 }
 
-const SN2410: DevlinkHandle<'static> = DevlinkHandle {
+const HANDLE: DevlinkHandle<'static> = DevlinkHandle {
     bus_name: "pci",
     dev_name: "0000:03:00.0",
 };
@@ -46,8 +46,8 @@ fn write_port_message(buf: &mut Vec<u8>, seq: u32, flags: u16, port: &FakePort) 
     }
     .write_to(buf);
 
-    write_attr_str(buf, DEVLINK_ATTR_BUS_NAME, SN2410.bus_name);
-    write_attr_str(buf, DEVLINK_ATTR_DEV_NAME, SN2410.dev_name);
+    write_attr_str(buf, DEVLINK_ATTR_BUS_NAME, HANDLE.bus_name);
+    write_attr_str(buf, DEVLINK_ATTR_DEV_NAME, HANDLE.dev_name);
     write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, port.port_index);
     write_attr_u16(buf, DEVLINK_ATTR_PORT_TYPE, 2); // ETH
     write_attr_u16(buf, DEVLINK_ATTR_PORT_DESIRED_TYPE, 2);
@@ -164,7 +164,7 @@ fn port_get_request_addresses_handle_and_index() {
         &mut buf,
         1,
         &GetDevlinkPort {
-            handle: SN2410,
+            handle: HANDLE,
             port_index: 61,
         },
     );
@@ -188,7 +188,7 @@ fn port_split_request_carries_count_and_asks_for_ack() {
         &mut buf,
         9,
         &SplitPort {
-            handle: SN2410,
+            handle: HANDLE,
             port_index: 1,
             count: 4,
         },
@@ -214,7 +214,7 @@ fn port_unsplit_request_asks_for_ack() {
         &mut buf,
         9,
         &UnsplitPort {
-            handle: SN2410,
+            handle: HANDLE,
             port_index: 62,
         },
     );
@@ -241,7 +241,7 @@ fn port_dump_parses_unsplit_and_split_ports() {
     assert_eq!(ports.len(), 5);
 
     let p1 = &ports[0];
-    assert_eq!(p1.handle, SN2410);
+    assert_eq!(p1.handle, HANDLE);
     assert_eq!(p1.port_index, 1);
     assert_eq!(p1.port_type, DevlinkPortType::Eth);
     assert_eq!(p1.netdev_ifindex, Some(10));
@@ -411,7 +411,7 @@ fn dev_dump_parses_handles() {
     let arena = Bump::new();
     let devs = parse_dev_dump(&arena, &buf).unwrap();
     assert_eq!(devs.len(), 2);
-    assert_eq!(devs[0], SN2410);
+    assert_eq!(devs[0], HANDLE);
     assert_eq!(devs[1].dev_name, "0000:04:00.0");
 }
 

@@ -66,7 +66,7 @@ Consequences of that choice:
   bump-allocate; freeing is one operation when the arena drops.
 - **Lifetimes enforce the usage pattern.** Results can't outlive the
   arena, which matches the intended shape: create an arena per request
-  (e.g. per HTTP request in areted), parse, serialize, drop. Long-lived
+  (e.g. per HTTP request), parse, serialize, drop. Long-lived
   caching of parsed results is deliberately not the design; copy out what
   you need to keep.
 - **Serde works directly on arena data** behind the `serde` feature —
@@ -136,7 +136,7 @@ so a full merged view is three kernel round-trips total.
   just as fast and keep the parser fully safe.
 - **Merging by index, not by name.** Ethtool replies carry both; the
   index is what everything else keys on.
-- **Scope grew where the switch needed it** — bridge VLAN read/write,
+- **Scope grew where its first user needed it** — bridge VLAN read/write,
   ethtool FEC get/set, typestate builders for link create/modify — and
   stayed unbuilt where it didn't (VXLAN parsing, address/route/neighbour
   writes, async).

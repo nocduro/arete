@@ -62,7 +62,7 @@
 // EXPECTED STATE
 // =============================================================================
 //
-// From the areted interfaces page (before VLAN setup, bridge index=61):
+// State at capture time (before VLAN setup, bridge index=61):
 //   - bridge (idx 61) — link_kind="bridge", admin up, mtu 1500
 //   - eth0   — admin up, mtu 1500, speed Auto (autoneg)
 //   - lo     (idx 1) — loopback, mtu 65536
@@ -91,7 +91,9 @@ fn fixture(name: &str) -> Option<Vec<u8>> {
     match std::fs::read(&path) {
         Ok(data) => Some(data),
         Err(_) => {
-            eprintln!("skipping: {path} not found (run capture on the switch)");
+            eprintln!(
+                "skipping: {path} not found (capture with `cargo run --example capture -- switch`)"
+            );
             None
         }
     }

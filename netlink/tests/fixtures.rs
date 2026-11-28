@@ -1,7 +1,7 @@
 // Fixture-based tests that parse captured netlink responses from real systems.
 // Fixtures live in testdata/<prefix>_*.fixture (captured via `cargo run --example capture -- <prefix>`).
 //
-// These fixtures were captured from the user's desktop:
+// These fixtures were captured from a desktop:
 //   lo    (idx 1) — loopback, mtu 65536, state UNKNOWN
 //   eth0  (idx 2) — mtu 1500, mac 78:55:36:00:85:90, state UP, 1000Mb/s Full
 //   wlan0 (idx 3) — mtu 1500, mac 68:c6:ac:15:ec:30, state DOWN

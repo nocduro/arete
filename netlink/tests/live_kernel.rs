@@ -25,7 +25,7 @@ fn get_addrs_filters_by_index() {
     let arena = Bump::new();
     let addrs = nl.get(&arena, &GetAddrs { index: LOOPBACK }).unwrap();
     // Without strict checking this dump would include every interface's
-    // addresses (this is how loopback ended up in mDNS answers).
+    // addresses.
     assert!(addrs.iter().all(|a| a.index == LOOPBACK));
 }
 

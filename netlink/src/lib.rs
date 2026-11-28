@@ -1,7 +1,7 @@
-//! High-performance netlink crate for network switch management.
-//!
-//! Replaces rtnetlink + ethtool crates with arena-allocated, iterator-based
-//! parsing that minimizes heap allocations on the hot path.
+//! Arena-allocated netlink client for Linux: rtnetlink, ethtool, devlink
+//! and generic netlink over a blocking socket. Replies parse into a
+//! caller-owned `bumpalo` arena, so a dump costs a handful of heap
+//! allocations regardless of its size.
 //!
 //! Every request is a value implementing [`Request`]; [`Netlink`] sends it
 //! and parses the reply into an arena:

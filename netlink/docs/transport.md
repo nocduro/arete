@@ -18,8 +18,8 @@ A netlink socket is a datagram mailbox between your process and the kernel:
    identifier for your socket).
 
 The socket is synchronous and single-flight: one request outstanding at a
-time, blocking reads. That's a deliberate simplification — switch management
-is request/reply, not streaming.
+time, blocking reads. That's a deliberate simplification — management-plane
+use is request/reply, not streaming.
 
 ## Socket setup
 

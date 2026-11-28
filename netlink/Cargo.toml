@@ -3,13 +3,13 @@ name = "netlink_arena"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-
-[profile.release-lto]
-inherits = "release"
-strip = true
-lto = true
-codegen-units = 1
-panic = "abort"
+description = "Arena-allocated netlink client for Linux: rtnetlink, ethtool, devlink and generic netlink"
+repository = "https://github.com/nocduro/netlink_arena"
+readme = "README.md"
+keywords = ["netlink", "rtnetlink", "ethtool", "devlink", "linux"]
+categories = ["network-programming", "os::linux-apis"]
+# Development notes and raw text captures stay in the repository.
+exclude = ["todos.md", "NETLINK_CRATE_DESIGN.md", "allocations.md", "testdata/*.txt"]
 
 [dependencies]
 bumpalo = { version = "3", features = ["collections"] }
