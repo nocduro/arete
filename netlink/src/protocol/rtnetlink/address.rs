@@ -16,7 +16,6 @@ use std::mem::size_of;
 use std::net::IpAddr;
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use crate::attr::attrs;
 use crate::error::Error;
@@ -124,7 +123,7 @@ pub struct AddrInfo<'a> {
 pub struct DumpAddrs;
 
 impl Request for DumpAddrs {
-    type Reply<'a> = BVec<'a, AddrInfo<'a>>;
+    type Reply<'a> = &'a [AddrInfo<'a>];
 
     fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
@@ -139,7 +138,7 @@ impl Request for DumpAddrs {
         });
     }
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [AddrInfo<'a>], Error> {
         parse_addr_dump(arena, reply)
     }
 }
@@ -155,7 +154,7 @@ pub struct GetAddrs {
 }
 
 impl Request for GetAddrs {
-    type Reply<'a> = BVec<'a, AddrInfo<'a>>;
+    type Reply<'a> = &'a [AddrInfo<'a>];
 
     fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
@@ -170,7 +169,7 @@ impl Request for GetAddrs {
         });
     }
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [AddrInfo<'a>], Error> {
         parse_addr_dump(arena, reply)
     }
 }
@@ -182,8 +181,8 @@ impl Request for GetAddrs {
 /// Returns a flat list of addresses. Use `iter().filter(|a| a.index == idx)` to
 /// get addresses for a specific interface, or use `build_addr_dump_by_index_request`
 /// to have the kernel filter for you.
-pub fn parse_addr_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
-    collect_messages(arena, data, |header, payload| {
+pub fn parse_addr_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [AddrInfo<'a>], Error> {
+    Ok(collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWADDR {
             return Ok(None);
         }
@@ -213,5 +212,5 @@ pub fn parse_addr_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, Addr
             }
         }
         Ok(Some(addr))
-    })
+    })?)
 }

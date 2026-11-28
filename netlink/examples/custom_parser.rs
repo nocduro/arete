@@ -5,7 +5,6 @@
 // Requires root or CAP_NET_ADMIN.
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use netlink_arena::attr::attrs;
 use netlink_arena::error::Error;
@@ -61,7 +60,7 @@ fn parse_if_entry<'a>(
 struct DumpIfEntries;
 
 impl Request for DumpIfEntries {
-    type Reply<'a> = BVec<'a, IfEntry<'a>>;
+    type Reply<'a> = &'a [IfEntry<'a>];
 
     fn write(&self, buf: &mut Vec<u8>, seq: u32, family_id: u16) {
         DumpLinks.write(buf, seq, family_id);
@@ -70,7 +69,9 @@ impl Request for DumpIfEntries {
     fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Self::Reply<'a>, Error> {
         // collect_messages handles netlink framing: walks each message,
         // stops at NLMSG_DONE, returns errors from NLMSG_ERROR.
-        collect_messages(arena, reply, |h, p| parse_if_entry(arena, h, p))
+        Ok(collect_messages(arena, reply, |h, p| {
+            parse_if_entry(arena, h, p)
+        })?)
     }
 }
 

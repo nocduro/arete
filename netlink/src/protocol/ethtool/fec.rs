@@ -97,7 +97,7 @@ pub struct EthtoolFec<'a> {
     pub dev_name: Option<&'a str>,
     pub dev_index: Option<u32>,
     /// Which FEC modes are configured on this interface.
-    pub modes: BVec<'a, FecMode>,
+    pub modes: &'a [FecMode],
     /// The currently active FEC mode on the link. None if the link is down,
     /// the device doesn't support FEC, or ETHTOOL_A_FEC_ACTIVE wasn't present.
     pub active: Option<FecMode>,
@@ -145,7 +145,7 @@ fn parse_fec_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<EthtoolFec<'
     Ok(EthtoolFec {
         dev_name: dev.name.map(|n| &*arena.alloc_str(n)),
         dev_index: dev.index,
-        modes,
+        modes: modes.into_bump_slice(),
         active,
         auto_mode,
     })
@@ -161,10 +161,10 @@ impl GenlCommand for DumpFec {
     const CMD: u8 = ETHTOOL_MSG_FEC_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
     const FAMILY: &'static str = ETHTOOL_GENL_NAME;
-    type Reply<'a> = BVec<'a, EthtoolFec<'a>>;
+    type Reply<'a> = &'a [EthtoolFec<'a>];
     fn attrs(&self, _buf: &mut Vec<u8>) {}
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [EthtoolFec<'a>], Error> {
         parse_fec_dump(arena, reply)
     }
 }
@@ -273,6 +273,8 @@ pub fn parse_fec_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<EthtoolF
 }
 
 /// Parse an FEC dump response for all interfaces.
-pub fn parse_fec_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
-    collect_messages(arena, data, |_, p| parse_fec_message(arena, p).map(Some))
+pub fn parse_fec_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [EthtoolFec<'a>], Error> {
+    Ok(collect_messages(arena, data, |_, p| {
+        parse_fec_message(arena, p).map(Some)
+    })?)
 }

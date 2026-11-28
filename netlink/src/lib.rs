@@ -103,7 +103,7 @@ pub fn merge_link_ethtool<'a>(
     links: &LinkDump<'a>,
     ethtool: &EthtoolLinkModeDump<'a>,
     bridge_vlans: &BridgeVlanDump<'a>,
-) -> BVec<'a, FullInterface<'a>> {
+) -> &'a [FullInterface<'a>] {
     let mut result = BVec::with_capacity_in(links.interfaces.len(), arena);
 
     for link in links.interfaces.iter() {
@@ -111,11 +111,7 @@ pub fn merge_link_ethtool<'a>(
 
         let vlans = bridge_vlans
             .by_index(link.index)
-            .map(|entry| {
-                let slice = entry.vlans.as_slice();
-                arena.alloc_slice_copy(slice) as &[BridgeVlanEntry]
-            })
-            .unwrap_or(&[]);
+            .map_or(&[][..], |entry| entry.vlans);
 
         let master = link.master_index.and_then(|i| links.by_index(i));
         let master_kind = master.and_then(|m| m.link_kind);
@@ -138,20 +134,14 @@ pub fn merge_link_ethtool<'a>(
             duplex: eth.map(|e| e.duplex),
             autoneg: eth.map(|e| e.autoneg),
             lanes: eth.and_then(|e| e.lanes),
-            supported_speeds: eth
-                .map(|e| arena.alloc_slice_copy(&e.supported_speeds) as &[u32])
-                .unwrap_or(&[]),
-            advertised_speeds: eth
-                .map(|e| arena.alloc_slice_copy(&e.advertised_speeds) as &[u32])
-                .unwrap_or(&[]),
-            supported_speed_bits: eth
-                .map(|e| arena.alloc_slice_copy(&e.supported_speed_bits) as &[u32])
-                .unwrap_or(&[]),
+            supported_speeds: eth.map_or(&[][..], |e| e.supported_speeds),
+            advertised_speeds: eth.map_or(&[][..], |e| e.advertised_speeds),
+            supported_speed_bits: eth.map_or(&[][..], |e| e.supported_speed_bits),
             vlans,
         });
     }
 
-    result
+    result.into_bump_slice()
 }
 
 /// An rtnetlink socket and a generic-netlink socket, plus the generic
@@ -221,7 +211,7 @@ impl Netlink {
 pub fn dump_interfaces<'a>(
     nl: &mut Netlink,
     arena: &'a Bump,
-) -> Result<BVec<'a, FullInterface<'a>>, Error> {
+) -> Result<&'a [FullInterface<'a>], Error> {
     let links = nl.get(arena, &DumpLinks)?;
     let ethtool = nl.get(arena, &DumpLinkModes)?;
     let bridge_vlans = nl.get(arena, &DumpBridgeVlans)?;
@@ -271,11 +261,7 @@ pub fn get_full_interface_by_name<'a>(
     let vlans = if master_kind == Some("bridge") || link.link_kind == Some("bridge") {
         let dump = nl.get(arena, &DumpBridgeVlans)?;
         dump.by_index(link.index)
-            .map(|entry| {
-                let slice = entry.vlans.as_slice();
-                arena.alloc_slice_copy(slice) as &[BridgeVlanEntry]
-            })
-            .unwrap_or(&[])
+            .map_or(&[][..], |entry| entry.vlans)
     } else {
         &[]
     };
@@ -297,18 +283,9 @@ pub fn get_full_interface_by_name<'a>(
         duplex: eth.as_ref().map(|e| e.duplex),
         autoneg: eth.as_ref().map(|e| e.autoneg),
         lanes: eth.as_ref().and_then(|e| e.lanes),
-        supported_speeds: eth
-            .as_ref()
-            .map(|e| arena.alloc_slice_copy(&e.supported_speeds) as &[u32])
-            .unwrap_or(&[]),
-        advertised_speeds: eth
-            .as_ref()
-            .map(|e| arena.alloc_slice_copy(&e.advertised_speeds) as &[u32])
-            .unwrap_or(&[]),
-        supported_speed_bits: eth
-            .as_ref()
-            .map(|e| arena.alloc_slice_copy(&e.supported_speed_bits) as &[u32])
-            .unwrap_or(&[]),
+        supported_speeds: eth.as_ref().map_or(&[][..], |e| e.supported_speeds),
+        advertised_speeds: eth.as_ref().map_or(&[][..], |e| e.advertised_speeds),
+        supported_speed_bits: eth.as_ref().map_or(&[][..], |e| e.supported_speed_bits),
         vlans,
     }))
 }

@@ -89,7 +89,7 @@ pub const SPEED_UNKNOWN: u32 = u32::MAX;
 /// index, so [`by_index`](EthtoolLinkModeDump::by_index) is an O(log n) binary
 /// search.
 pub struct EthtoolLinkModeDump<'a> {
-    pub modes: BVec<'a, EthtoolLinkMode<'a>>,
+    pub modes: &'a [EthtoolLinkMode<'a>],
 }
 
 impl<'a> EthtoolLinkModeDump<'a> {
@@ -115,19 +115,19 @@ pub struct EthtoolLinkMode<'a> {
     pub lanes: Option<u32>,
     /// Speeds (Mb/s) the device supports, from the OURS bitset mask.
     /// Sorted ascending, deduplicated across lane/media variants.
-    pub supported_speeds: BVec<'a, u32>,
+    pub supported_speeds: &'a [u32],
     /// Speeds (Mb/s) currently advertised (the admin/configured mask, from
     /// the OURS bitset values). With autoneg on this reflects configuration
     /// even when the link is down. Driver caveat: mlxsw reports an empty
     /// advertising mask whenever autoneg is off, so a forced speed is not
     /// visible here.
-    pub advertised_speeds: BVec<'a, u32>,
+    pub advertised_speeds: &'a [u32],
     /// Link-mode bit indices of the supported *speed* modes only (bits
     /// that map to a speed in [`speed_for_mode_bit`]; flag bits like Pause,
     /// FEC, and port types are excluded). This is what `LinkModesConfig::Auto`
     /// wants: setting exactly these bits in the advertising mask restores
     /// "autonegotiate every speed" while leaving the flag bits untouched.
-    pub supported_speed_bits: BVec<'a, u32>,
+    pub supported_speed_bits: &'a [u32],
 }
 
 /// Speed in Mb/s for a link-mode bit, per the uapi
@@ -274,9 +274,9 @@ fn parse_linkmode_message<'a>(
         duplex: Duplex::from(duplex.ok_or(Error::MissingAttribute("duplex"))?),
         autoneg: autoneg.ok_or(Error::MissingAttribute("autoneg"))? != 0,
         lanes,
-        supported_speeds,
-        advertised_speeds,
-        supported_speed_bits,
+        supported_speeds: supported_speeds.into_bump_slice(),
+        advertised_speeds: advertised_speeds.into_bump_slice(),
+        supported_speed_bits: supported_speed_bits.into_bump_slice(),
     })
 }
 
@@ -429,7 +429,7 @@ pub fn parse_linkmodes_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
 ) -> Result<EthtoolLinkModeDump<'a>, Error> {
-    let mut modes = collect_messages(arena, data, |_, p| {
+    let modes = collect_messages(arena, data, |_, p| {
         parse_linkmode_message(arena, p).map(Some)
     })?;
     // Sort by index so by_index can binary-search.

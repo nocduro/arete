@@ -52,13 +52,13 @@ pub const BRIDGE_FLAGS_SELF: u16 = 2;
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct BridgeVlanDumpEntry<'a> {
     pub index: u32,
-    pub vlans: BVec<'a, BridgeVlanEntry>,
+    pub vlans: &'a [BridgeVlanEntry],
 }
 
 /// Result of a bridge VLAN dump. `entries` is sorted by interface index, so
 /// [`by_index`](BridgeVlanDump::by_index) is an O(log n) binary search.
 pub struct BridgeVlanDump<'a> {
-    pub entries: BVec<'a, BridgeVlanDumpEntry<'a>>,
+    pub entries: &'a [BridgeVlanDumpEntry<'a>],
 }
 
 impl<'a> BridgeVlanDump<'a> {
@@ -108,7 +108,7 @@ pub fn parse_bridge_vlan_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
 ) -> Result<BridgeVlanDump<'a>, Error> {
-    let mut entries = collect_messages(arena, data, |header, payload| {
+    let entries = collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWLINK {
             return Ok(None);
         }
@@ -140,7 +140,7 @@ pub fn parse_bridge_vlan_dump<'a>(
         vlans.sort_unstable_by_key(|v| v.vid);
         Ok(Some(BridgeVlanDumpEntry {
             index: ifinfo.index as u32,
-            vlans,
+            vlans: vlans.into_bump_slice(),
         }))
     })?;
 

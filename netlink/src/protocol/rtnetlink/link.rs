@@ -4,7 +4,6 @@
 use std::mem::size_of;
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use crate::attr::{Attr, attrs};
 use crate::error::Error;
@@ -125,7 +124,7 @@ pub struct LinkInfo<'a> {
 /// Result of a full link dump. `interfaces` is sorted by interface index, so
 /// [`by_index`](LinkDump::by_index) is an O(log n) binary search.
 pub struct LinkDump<'a> {
-    pub interfaces: BVec<'a, LinkInfo<'a>>,
+    pub interfaces: &'a [LinkInfo<'a>],
 }
 
 impl<'a> LinkDump<'a> {
@@ -761,7 +760,7 @@ pub fn parse_link_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<LinkInf
 
 /// Parse a link dump response from the receive buffer.
 pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>, Error> {
-    let mut interfaces = collect_messages(arena, data, |h, p| parse_link_message(arena, h, p))?;
+    let interfaces = collect_messages(arena, data, |h, p| parse_link_message(arena, h, p))?;
     // Sort by index so by_index can binary-search.
     interfaces.sort_unstable_by_key(|i| i.index);
     Ok(LinkDump { interfaces })

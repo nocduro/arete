@@ -8,7 +8,6 @@
 // a netdev.
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
 use crate::protocol::devlink::*;
@@ -133,10 +132,10 @@ impl GenlCommand for DumpDevlinkPorts {
     const CMD: u8 = DEVLINK_CMD_PORT_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
     const FAMILY: &'static str = DEVLINK_GENL_NAME;
-    type Reply<'a> = BVec<'a, DevlinkPort<'a>>;
+    type Reply<'a> = &'a [DevlinkPort<'a>];
     fn attrs(&self, _buf: &mut Vec<u8>) {}
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [DevlinkPort<'a>], Error> {
         parse_port_dump(arena, reply)
     }
 }
@@ -272,11 +271,10 @@ fn parse_port_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<DevlinkPort
 }
 
 /// Parse a DEVLINK_CMD_PORT_GET dump response.
-pub fn parse_port_dump<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
-    collect_messages(arena, data, |_, p| parse_port_message(arena, p).map(Some))
+pub fn parse_port_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [DevlinkPort<'a>], Error> {
+    Ok(collect_messages(arena, data, |_, p| {
+        parse_port_message(arena, p).map(Some)
+    })?)
 }
 
 /// Parse a single-port DEVLINK_CMD_PORT_GET response. Returns `Ok(None)`

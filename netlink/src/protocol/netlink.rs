@@ -310,13 +310,13 @@ fn extack_message(header: NlMsgHeader, payload: &[u8]) -> Option<Box<str>> {
     None
 }
 
-/// Parse each message of a dump with `f` into an arena vec. Messages
+/// Parse each message of a dump with `f` into an arena slice. Messages
 /// `f` maps to `None` (another type, or malformed) are skipped.
 pub fn collect_messages<'a, T>(
     arena: &'a Bump,
     data: &[u8],
     mut f: impl FnMut(NlMsgHeader, &[u8]) -> Result<Option<T>, Error>,
-) -> Result<BVec<'a, T>, Error> {
+) -> Result<&'a mut [T], Error> {
     let mut out = BVec::new_in(arena);
     for_each_message(data, |header, payload| {
         if let Some(item) = f(header, payload)? {
@@ -324,7 +324,7 @@ pub fn collect_messages<'a, T>(
         }
         Ok(())
     })?;
-    Ok(out)
+    Ok(out.into_bump_slice_mut())
 }
 
 /// Parse a single-object GET reply with `f`: the last message `f`

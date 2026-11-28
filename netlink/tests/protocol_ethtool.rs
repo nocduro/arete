@@ -322,9 +322,9 @@ fn parse_linkmodes_compact_ours() {
         .unwrap()
         .expect("expected Some(EthtoolLinkMode)");
 
-    assert_eq!(mode.supported_speed_bits.as_slice(), &[23, 31, 32]);
-    assert_eq!(mode.supported_speeds.as_slice(), &[25_000, 40_000]);
-    assert_eq!(mode.advertised_speeds.as_slice(), &[25_000]);
+    assert_eq!(mode.supported_speed_bits, &[23, 31, 32]);
+    assert_eq!(mode.supported_speeds, &[25_000, 40_000]);
+    assert_eq!(mode.advertised_speeds, &[25_000]);
 }
 
 #[test]
@@ -337,9 +337,9 @@ fn parse_linkmodes_compact_nomask() {
         .unwrap()
         .expect("expected Some(EthtoolLinkMode)");
 
-    assert_eq!(mode.supported_speed_bits.as_slice(), &[12]);
-    assert_eq!(mode.supported_speeds.as_slice(), &[10_000]);
-    assert_eq!(mode.advertised_speeds.as_slice(), &[10_000]);
+    assert_eq!(mode.supported_speed_bits, &[12]);
+    assert_eq!(mode.supported_speeds, &[10_000]);
+    assert_eq!(mode.advertised_speeds, &[10_000]);
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn parse_linkmodes_compact_bit_beyond_bitmap_ignored() {
     let mode = parse_linkmodes_get(&arena, &buf)
         .unwrap()
         .expect("expected Some(EthtoolLinkMode)");
-    assert_eq!(mode.supported_speed_bits.as_slice(), &[12]);
+    assert_eq!(mode.supported_speed_bits, &[12]);
 }
 
 #[test]
@@ -364,8 +364,8 @@ fn parse_linkmodes_compact_huge_size_is_capped() {
     let mode = parse_linkmodes_get(&arena, &buf)
         .unwrap()
         .expect("expected Some(EthtoolLinkMode)");
-    assert_eq!(mode.supported_speed_bits.as_slice(), &[0]);
-    assert_eq!(mode.supported_speeds.as_slice(), &[10]);
+    assert_eq!(mode.supported_speed_bits, &[0]);
+    assert_eq!(mode.supported_speeds, &[10]);
 }
 
 #[test]

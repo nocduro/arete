@@ -17,7 +17,6 @@ use std::mem::size_of;
 use std::net::IpAddr;
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use crate::attr::attrs;
 use crate::error::Error;
@@ -124,7 +123,7 @@ pub struct NeighInfo {
 pub struct DumpNeighbours;
 
 impl Request for DumpNeighbours {
-    type Reply<'a> = BVec<'a, NeighInfo>;
+    type Reply<'a> = &'a [NeighInfo];
 
     fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
@@ -141,7 +140,7 @@ impl Request for DumpNeighbours {
         });
     }
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [NeighInfo], Error> {
         parse_neigh_dump(arena, reply)
     }
 }
@@ -159,7 +158,7 @@ pub struct GetNeighbours {
 }
 
 impl Request for GetNeighbours {
-    type Reply<'a> = BVec<'a, NeighInfo>;
+    type Reply<'a> = &'a [NeighInfo];
 
     fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
@@ -178,7 +177,7 @@ impl Request for GetNeighbours {
         });
     }
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [NeighInfo], Error> {
         parse_neigh_dump(arena, reply)
     }
 }
@@ -191,8 +190,8 @@ impl Request for GetNeighbours {
 /// - `neigh.family == 2` — IPv4 (ARP) entries only
 /// - `neigh.family == 10` — IPv6 (NDP) entries only
 /// - `neigh.state & NUD_REACHABLE != 0` — currently reachable neighbours
-pub fn parse_neigh_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
-    collect_messages(arena, data, |header, payload| {
+pub fn parse_neigh_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [NeighInfo], Error> {
+    Ok(collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWNEIGH {
             return Ok(None);
         }
@@ -219,5 +218,5 @@ pub fn parse_neigh_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, Nei
             }
         }
         Ok(Some(neigh))
-    })
+    })?)
 }

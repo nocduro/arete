@@ -2,7 +2,6 @@
 // device on the system.
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
 use crate::protocol::devlink::*;
@@ -18,10 +17,10 @@ impl GenlCommand for DumpDevlinkDevices {
     const CMD: u8 = DEVLINK_CMD_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
     const FAMILY: &'static str = DEVLINK_GENL_NAME;
-    type Reply<'a> = BVec<'a, DevlinkHandle<'a>>;
+    type Reply<'a> = &'a [DevlinkHandle<'a>];
     fn attrs(&self, _buf: &mut Vec<u8>) {}
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, DevlinkHandle<'a>>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [DevlinkHandle<'a>], Error> {
         parse_dev_dump(arena, reply)
     }
 }
@@ -29,11 +28,8 @@ impl GenlCommand for DumpDevlinkDevices {
 // --- Parsing ---
 
 /// Parse a DEVLINK_CMD_GET dump response into device handles.
-pub fn parse_dev_dump<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, DevlinkHandle<'a>>, Error> {
-    collect_messages(arena, data, |_, payload| {
+pub fn parse_dev_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [DevlinkHandle<'a>], Error> {
+    Ok(collect_messages(arena, data, |_, payload| {
         let mut bus_name = None;
         let mut dev_name = None;
         for a in genl_attrs(payload)? {
@@ -48,5 +44,5 @@ pub fn parse_dev_dump<'a>(
             bus_name: bus_name.ok_or(Error::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?,
             dev_name: dev_name.ok_or(Error::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?,
         }))
-    })
+    })?)
 }

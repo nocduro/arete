@@ -19,7 +19,6 @@ use std::mem::size_of;
 use std::net::IpAddr;
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
 
 use crate::attr::attrs;
 use crate::error::Error;
@@ -165,7 +164,7 @@ pub struct RouteInfo {
 pub struct DumpRoutes;
 
 impl Request for DumpRoutes {
-    type Reply<'a> = BVec<'a, RouteInfo>;
+    type Reply<'a> = &'a [RouteInfo];
 
     fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
@@ -184,7 +183,7 @@ impl Request for DumpRoutes {
         });
     }
 
-    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, RouteInfo>, Error> {
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<&'a [RouteInfo], Error> {
         parse_route_dump(arena, reply)
     }
 }
@@ -197,8 +196,8 @@ impl Request for DumpRoutes {
 /// - `route.table == RT_TABLE_MAIN` — the main routing table
 /// - `route.route_type == RTN_UNICAST` — regular forwarding routes
 /// - `route.family == 2` — IPv4 only
-pub fn parse_route_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, RouteInfo>, Error> {
-    collect_messages(arena, data, |header, payload| {
+pub fn parse_route_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [RouteInfo], Error> {
+    Ok(collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWROUTE {
             return Ok(None);
         }
@@ -233,5 +232,5 @@ pub fn parse_route_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, Rou
             }
         }
         Ok(Some(route))
-    })
+    })?)
 }
