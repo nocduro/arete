@@ -10,16 +10,16 @@ use crate::{page::Page, state::SharedSwitch};
 pub async fn html(depot: &mut Depot, res: &mut Response) {
     let switch = depot.obtain::<SharedSwitch>().unwrap().clone();
     let mut sw = switch.lock().await;
-    let manager = &mut sw.kernel.manager;
+    let netlink = &mut sw.kernel.netlink;
     let arena = Bump::new();
 
-    let routes = manager.get(&arena, &DumpRoutes).unwrap_or_default();
+    let routes = netlink.get(&arena, &DumpRoutes).unwrap_or_default();
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
     for route in routes.iter().filter(|r| r.table == RT_TABLE_MAIN) {
         let link_msg = route
             .oif
-            .and_then(|idx| manager.get(&arena, &GetLink::by_index(idx)).ok())
+            .and_then(|idx| netlink.get(&arena, &GetLink::by_index(idx)).ok())
             .flatten();
         let if_name = link_msg.map(|lm| lm.name).unwrap_or("");
 

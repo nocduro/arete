@@ -41,9 +41,9 @@ pub struct KernelBridge {
     pub admin_up: bool,
 }
 
-pub fn read_kernel(manager: &mut Netlink) -> Result<Vec<KernelBridge>, BridgeError> {
+pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelBridge>, BridgeError> {
     let arena = Bump::new();
-    let interfaces = manager.get(&arena, &DumpLinks).context(ReadSnafu)?;
+    let interfaces = netlink.get(&arena, &DumpLinks).context(ReadSnafu)?;
     Ok(interfaces
         .interfaces
         .iter()
@@ -60,29 +60,29 @@ pub fn read_kernel(manager: &mut Netlink) -> Result<Vec<KernelBridge>, BridgeErr
 /// and a leftover would silently keep forwarding. Dev machines are
 /// protected by `manage_dataplane` defaulting off, not by this layer.
 pub fn reconcile(
-    manager: &mut Netlink,
+    netlink: &mut Netlink,
     desired: &BridgeConfig,
     actual: &[KernelBridge],
 ) -> Result<(), BridgeError> {
     let mut found = false;
     for bridge in actual {
         if bridge.name != BRIDGE_NAME {
-            delete(manager, &bridge.name)?;
+            delete(netlink, &bridge.name)?;
             continue;
         }
         // Kernel link names are unique: at most one match.
         found = true;
         if bridge.vlan_filtering != desired.vlan_filtering {
-            set_vlan_filtering(manager, BRIDGE_NAME, desired.vlan_filtering)?;
+            set_vlan_filtering(netlink, BRIDGE_NAME, desired.vlan_filtering)?;
         }
         // Creation already ups it; this is for a bridge somebody
         // downed by hand.
         if !bridge.admin_up {
-            set_up(manager, BRIDGE_NAME)?;
+            set_up(netlink, BRIDGE_NAME)?;
         }
     }
     if !found {
-        create(manager, desired)?;
+        create(netlink, desired)?;
     }
     Ok(())
 }
@@ -102,9 +102,9 @@ impl<'a> TryFrom<&'a LinkInfo<'a>> for KernelBridge {
     }
 }
 
-fn create(manager: &mut Netlink, config: &BridgeConfig) -> Result<(), BridgeError> {
+fn create(netlink: &mut Netlink, config: &BridgeConfig) -> Result<(), BridgeError> {
     info!("Creating bridge {BRIDGE_NAME}");
-    manager
+    netlink
         .apply(
             &NewLink::new(BRIDGE_NAME)
                 .bridge()
@@ -114,51 +114,51 @@ fn create(manager: &mut Netlink, config: &BridgeConfig) -> Result<(), BridgeErro
         .context(CreateSnafu { name: BRIDGE_NAME })
 }
 
-fn set_up(manager: &mut Netlink, name: &str) -> Result<(), BridgeError> {
+fn set_up(netlink: &mut Netlink, name: &str) -> Result<(), BridgeError> {
     info!("Bringing bridge {name} up");
     let arena = Bump::new();
-    let bridge = manager
+    let bridge = netlink
         .get(&arena, &GetLink::by_name(name))
         .context(ReadSnafu)?
         .ok_or_else(|| BridgeError::InterfaceNotFound {
             name: name.to_string(),
         })?;
 
-    manager
+    netlink
         .apply(&SetLink::new(bridge.index).up())
         .context(ModifySnafu {
             name: name.to_string(),
         })
 }
 
-fn set_vlan_filtering(manager: &mut Netlink, name: &str, enabled: bool) -> Result<(), BridgeError> {
+fn set_vlan_filtering(netlink: &mut Netlink, name: &str, enabled: bool) -> Result<(), BridgeError> {
     info!("Setting vlan_filtering={enabled} on bridge {name}");
     let arena = Bump::new();
-    let bridge = manager
+    let bridge = netlink
         .get(&arena, &GetLink::by_name(name))
         .context(ReadSnafu)?
         .ok_or_else(|| BridgeError::InterfaceNotFound {
             name: name.to_string(),
         })?;
 
-    manager
+    netlink
         .apply(&SetBridge::new(bridge.index).vlan_filtering(enabled))
         .context(ModifySnafu {
             name: name.to_string(),
         })
 }
 
-fn delete(manager: &mut Netlink, name: &str) -> Result<(), BridgeError> {
+fn delete(netlink: &mut Netlink, name: &str) -> Result<(), BridgeError> {
     info!("Deleting bridge {}", name);
     let arena = Bump::new();
-    let bridge = manager
+    let bridge = netlink
         .get(&arena, &GetLink::by_name(name))
         .context(ReadSnafu)?
         .ok_or_else(|| BridgeError::InterfaceNotFound {
             name: name.to_string(),
         })?;
 
-    manager
+    netlink
         .apply(&DeleteLink {
             index: bridge.index,
         })

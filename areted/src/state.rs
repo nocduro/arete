@@ -99,14 +99,14 @@ pub type SessionKey = Arc<HmacKey>;
 /// handler can borrow it and the store mutably at the same time —
 /// commit takes both.
 pub struct KernelApply {
-    pub manager: netlink_arena::Netlink,
+    pub netlink: netlink_arena::Netlink,
     files: crate::converge::system::SystemFiles,
 }
 
 impl KernelApply {
-    pub fn new(manager: netlink_arena::Netlink) -> Self {
+    pub fn new(netlink: netlink_arena::Netlink) -> Self {
         Self {
-            manager,
+            netlink,
             files: crate::converge::system::SystemFiles::live(),
         }
     }
@@ -114,11 +114,11 @@ impl KernelApply {
 
 impl SwitchApply for KernelApply {
     fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
-        dataplane.apply(&mut self.manager)
+        dataplane.apply(&mut self.netlink)
     }
 
     fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError> {
-        system.apply(&self.files, Some(&mut self.manager))
+        system.apply(&self.files, Some(&mut self.netlink))
     }
 }
 

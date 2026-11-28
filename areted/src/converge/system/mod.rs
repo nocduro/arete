@@ -120,7 +120,7 @@ pub struct SystemState {
     /// Verbatim `/etc/dhcpcd.conf`. Empty if absent.
     pub dhcpcd_conf: String,
     /// The netlink half, observed by [`read_current`] when it has a
-    /// manager. `None` means the kernel was not observed at all, and
+    /// handle. `None` means the kernel was not observed at all, and
     /// [`plan`] must not touch vlans (see the [`inband`] module doc).
     pub links: Option<LinkState>,
 }
@@ -280,16 +280,16 @@ pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
 ///
 /// A missing file reads as empty rather than failing: a fresh box has no
 /// `/etc/hosts` yet, and "absent" and "wrong" both want the same op.
-/// Without a manager the kernel goes unobserved (`links: None`) and the
-/// plan leaves vlans alone entirely. A manager whose dumps *fail* is
+/// Without a handle the kernel goes unobserved (`links: None`) and the
+/// plan leaves vlans alone entirely. A handle whose dumps *fail* is
 /// treated the same way, loudly: the semantics for an unobserved kernel
 /// are already defined and safe, and a transient netlink error must not
 /// take the file half (hostname, shadow, the conf) down with it.
 pub fn read_current(
     files: &SystemFiles,
-    manager: Option<&mut Netlink>,
+    netlink: Option<&mut Netlink>,
 ) -> Result<SystemState, SystemApplyError> {
-    let links = manager.and_then(|m| match read_links(m) {
+    let links = netlink.and_then(|m| match read_links(m) {
         Ok(links) => Some(links),
         Err(e) => {
             tracing::warn!("kernel unobserved ({e}); vlan reconcile skipped this pass");
@@ -335,7 +335,7 @@ fn read_trimmed(path: &Path) -> Result<String, SystemApplyError> {
 
 fn execute_op(
     files: &SystemFiles,
-    manager: &mut Option<&mut Netlink>,
+    netlink: &mut Option<&mut Netlink>,
     op: &SystemOp,
 ) -> Result<(), SystemApplyError> {
     match op {
@@ -350,11 +350,11 @@ fn execute_op(
         SystemOp::WriteHosts(contents) => write_file(&files.hosts(), contents.as_bytes()),
         SystemOp::SetRootPassword(hash) => set_root_password(files, hash),
         SystemOp::AddBridgeVid { bridge, vid } => {
-            let manager = need_netlink(manager, op)?;
-            let index = resolve_link(manager, bridge)?.context(InterfaceNotFoundSnafu {
+            let netlink = need_netlink(netlink, op)?;
+            let index = resolve_link(netlink, bridge)?.context(InterfaceNotFoundSnafu {
                 name: bridge.clone(),
             })?;
-            manager
+            netlink
                 .apply(&AddBridgeVlans {
                     index,
                     vlans: &[BridgeVlanEntry::trunk_tagged(*vid)],
@@ -363,9 +363,9 @@ fn execute_op(
                 .context(NetlinkSnafu { op: op.to_string() })
         }
         SystemOp::CreateVlanLink { name, parent, vid } => {
-            let manager = need_netlink(manager, op)?;
+            let netlink = need_netlink(netlink, op)?;
             // Parent first: if it is gone, fail before deleting anything.
-            let parent_index = resolve_link(manager, parent)?.context(InterfaceNotFoundSnafu {
+            let parent_index = resolve_link(netlink, parent)?.context(InterfaceNotFoundSnafu {
                 name: parent.clone(),
             })?;
             // A same-named vlan link that got here is wrong (the plan
@@ -373,28 +373,28 @@ fn execute_op(
             // can't change in place — replace it. Vlan-kind only: a
             // name collision with any other kind of link is not ours to
             // delete, and is left for create_vlan to report as EEXIST.
-            if let Some(stale) = resolve_vlan_link(manager, name)? {
-                manager
+            if let Some(stale) = resolve_vlan_link(netlink, name)? {
+                netlink
                     .apply(&DeleteLink { index: stale })
                     .context(NetlinkSnafu { op: op.to_string() })?;
             }
-            manager
+            netlink
                 .apply(&NewLink::new(name).vlan(parent_index, *vid))
                 .context(NetlinkSnafu { op: op.to_string() })?;
-            vlan_link_up(manager, name, op)
+            vlan_link_up(netlink, name, op)
         }
         SystemOp::SetLinkUp { name } => {
-            let manager = need_netlink(manager, op)?;
-            vlan_link_up(manager, name, op)
+            let netlink = need_netlink(netlink, op)?;
+            vlan_link_up(netlink, name, op)
         }
         SystemOp::WriteDhcpcdConf(contents) => {
             write_file(&files.dhcpcd_conf(), contents.as_bytes())
         }
         SystemOp::ReloadDhcpcd => reload_dhcpcd(files),
         SystemOp::DeleteVlanLink { name } => {
-            let manager = need_netlink(manager, op)?;
-            match resolve_vlan_link(manager, name)? {
-                Some(index) => manager
+            let netlink = need_netlink(netlink, op)?;
+            match resolve_vlan_link(netlink, name)? {
+                Some(index) => netlink
                     .apply(&DeleteLink { index })
                     .context(NetlinkSnafu { op: op.to_string() }),
                 // Already gone is the desired state, not a failure.
@@ -402,11 +402,11 @@ fn execute_op(
             }
         }
         SystemOp::DeleteBridgeVid { bridge, vid } => {
-            let manager = need_netlink(manager, op)?;
-            let index = resolve_link(manager, bridge)?.context(InterfaceNotFoundSnafu {
+            let netlink = need_netlink(netlink, op)?;
+            let index = resolve_link(netlink, bridge)?.context(InterfaceNotFoundSnafu {
                 name: bridge.clone(),
             })?;
-            manager
+            netlink
                 .apply(&DelBridgeVlans {
                     index,
                     vids: &[*vid],
@@ -417,15 +417,15 @@ fn execute_op(
     }
 }
 
-/// The manager, or an error naming `op`. The vlan ops need the kernel;
+/// The handle, or an error naming `op`. The vlan ops need the kernel;
 /// through [`SystemConfig::apply`] an unobserved kernel plans no vlan
 /// ops, so this only guards a future caller pairing an observed state
-/// with no manager.
+/// with no handle.
 fn need_netlink<'a>(
-    manager: &'a mut Option<&mut Netlink>,
+    netlink: &'a mut Option<&mut Netlink>,
     op: &SystemOp,
 ) -> Result<&'a mut Netlink, SystemApplyError> {
-    manager
+    netlink
         .as_deref_mut()
         .context(NoNetlinkSnafu { op: op.to_string() })
 }
@@ -512,7 +512,7 @@ impl SystemConfig {
     /// [`DataplaneConfig::apply`](crate::config::dataplane::DataplaneConfig::apply),
     /// implemented here beside its machinery.
     ///
-    /// The one manager both observes and executes, so a plan can never
+    /// The one handle both observes and executes, so a plan can never
     /// act on state it didn't see. `None` (file-only tests, the seed)
     /// leaves the kernel unobserved and vlans alone (see the [`inband`]
     /// module doc); the boot reapply, which always has a socket,
@@ -524,9 +524,9 @@ impl SystemConfig {
     pub fn apply(
         &self,
         files: &SystemFiles,
-        mut manager: Option<&mut Netlink>,
+        mut netlink: Option<&mut Netlink>,
     ) -> Result<(), SystemApplyError> {
-        let actual = read_current(files, manager.as_deref_mut())?;
+        let actual = read_current(files, netlink.as_deref_mut())?;
         let ops = plan(self, &actual);
         if ops.is_empty() {
             return Ok(());
@@ -534,7 +534,7 @@ impl SystemConfig {
         tracing::info!("system: {}", ops.iter().join(" → "));
         let mut errors: Vec<SystemApplyError> = Vec::new();
         for op in &ops {
-            if let Err(e) = execute_op(files, &mut manager, op) {
+            if let Err(e) = execute_op(files, &mut netlink, op) {
                 tracing::warn!(%op, err = %e, "system op failed");
                 errors.push(e);
             }

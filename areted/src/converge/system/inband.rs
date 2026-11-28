@@ -77,12 +77,12 @@ pub struct ObservedBridge {
 
 /// The netlink half of [`read_current`]: one link dump, one bridge
 /// VLAN dump.
-pub(super) fn read_links(manager: &mut Netlink) -> Result<LinkState, SystemApplyError> {
+pub(super) fn read_links(netlink: &mut Netlink) -> Result<LinkState, SystemApplyError> {
     let arena = Bump::new();
-    let links = manager.get(&arena, &DumpLinks).context(NetlinkSnafu {
+    let links = netlink.get(&arena, &DumpLinks).context(NetlinkSnafu {
         op: "dump links".to_string(),
     })?;
-    let bridge_vlans = manager
+    let bridge_vlans = netlink
         .get(&arena, &DumpBridgeVlans)
         .context(NetlinkSnafu {
             op: "dump bridge vlans".to_string(),
@@ -222,11 +222,11 @@ pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mu
 
 /// A link's ifindex by name, or None when it doesn't exist.
 pub(super) fn resolve_link(
-    manager: &mut Netlink,
+    netlink: &mut Netlink,
     name: &str,
 ) -> Result<Option<u32>, SystemApplyError> {
     let arena = Bump::new();
-    Ok(manager
+    Ok(netlink
         .get(&arena, &GetLink::by_name(name))
         .context(NetlinkSnafu {
             op: format!("look up {name}"),
@@ -238,11 +238,11 @@ pub(super) fn resolve_link(
 /// delete paths use this so they can never take down a same-named link
 /// of some other kind.
 pub(super) fn resolve_vlan_link(
-    manager: &mut Netlink,
+    netlink: &mut Netlink,
     name: &str,
 ) -> Result<Option<u32>, SystemApplyError> {
     let arena = Bump::new();
-    Ok(manager
+    Ok(netlink
         .get(&arena, &GetLink::by_name(name))
         .context(NetlinkSnafu {
             op: format!("look up {name}"),
@@ -256,14 +256,14 @@ pub(super) fn resolve_vlan_link(
 /// the moment it comes up (pinned by the netns tests) — so "deferred
 /// to the parent" is a success, not a failure to unwind over.
 pub(super) fn vlan_link_up(
-    manager: &mut Netlink,
+    netlink: &mut Netlink,
     name: &str,
     op: &SystemOp,
 ) -> Result<(), SystemApplyError> {
-    let index = resolve_link(manager, name)?.context(InterfaceNotFoundSnafu {
+    let index = resolve_link(netlink, name)?.context(InterfaceNotFoundSnafu {
         name: name.to_string(),
     })?;
-    match manager.apply(&SetLink::new(index).up()) {
+    match netlink.apply(&SetLink::new(index).up()) {
         Ok(()) => Ok(()),
         Err(NetlinkError::Kernel {
             errno: ENETDOWN, ..

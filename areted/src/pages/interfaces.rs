@@ -141,7 +141,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
     let start = std::time::Instant::now();
 
     let arena = Bump::new();
-    let ifaces = match netlink_arena::dump_interfaces(&mut sw.kernel.manager, &arena) {
+    let ifaces = match netlink_arena::dump_interfaces(&mut sw.kernel.netlink, &arena) {
         Ok(i) => i,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -421,7 +421,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             // to just the submitted value so the form stays usable.
             let arena = Bump::new();
             let speed_opts = match netlink_arena::get_full_interface_by_name(
-                &mut sw.kernel.manager,
+                &mut sw.kernel.netlink,
                 &arena,
                 &port_name,
             ) {
@@ -454,7 +454,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     // module — would be committed and persisted as a phantom entry.
     {
         let arena = Bump::new();
-        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.manager, &arena, &port_name)
+        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name)
         {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -502,7 +502,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
 
     let arena = Bump::new();
     let port =
-        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.manager, &arena, &port_name)
+        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name)
         {
             Ok(Some(p)) => p,
             Ok(None) => {

@@ -299,16 +299,16 @@ fn validate_speeds(desired: &[&PortConfig], actual: &[&KernelPortState]) -> Vec<
     errors
 }
 
-fn execute_op(manager: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
+fn execute_op(netlink: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
     match op {
         PortOp::SetController { index, master } => {
             let link = match master {
                 Some(id) => SetLink::new(*index).controller(*id),
                 None => SetLink::new(*index).nomaster(),
             };
-            manager.apply(&link)
+            netlink.apply(&link)
         }
-        PortOp::SetMtu { index, mtu } => manager.apply(&SetLink::new(*index).mtu(*mtu)),
+        PortOp::SetMtu { index, mtu } => netlink.apply(&SetLink::new(*index).mtu(*mtu)),
         PortOp::SetSpeed {
             index,
             speed,
@@ -320,7 +320,7 @@ fn execute_op(manager: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
                     advertise: advertise.as_slice(),
                 },
             };
-            manager.apply(&SetLinkModes {
+            netlink.apply(&SetLinkModes {
                 index: *index,
                 config,
             })
@@ -331,14 +331,14 @@ fn execute_op(manager: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
             } else {
                 SetLink::new(*index).down()
             };
-            manager.apply(&link)
+            netlink.apply(&link)
         }
-        PortOp::DeleteVlans { index, vids } => manager.apply(&DelBridgeVlans {
+        PortOp::DeleteVlans { index, vids } => netlink.apply(&DelBridgeVlans {
             index: *index,
             vids,
             on_self: false,
         }),
-        PortOp::AddVlans { index, entries } => manager.apply(&AddBridgeVlans {
+        PortOp::AddVlans { index, entries } => netlink.apply(&AddBridgeVlans {
             index: *index,
             vlans: entries,
             on_self: false,
@@ -346,10 +346,10 @@ fn execute_op(manager: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
     }
 }
 
-pub fn apply_plan(manager: &mut Netlink, plan: &PortPlan) -> Result<(), PortsError> {
+pub fn apply_plan(netlink: &mut Netlink, plan: &PortPlan) -> Result<(), PortsError> {
     for op in &plan.ops {
         tracing::debug!(port = %plan.port_name, %op, "applying");
-        execute_op(manager, op).context(ApplySnafu {
+        execute_op(netlink, op).context(ApplySnafu {
             name: plan.port_name.clone(),
             op: op.clone(),
         })?;
@@ -357,9 +357,9 @@ pub fn apply_plan(manager: &mut Netlink, plan: &PortPlan) -> Result<(), PortsErr
     Ok(())
 }
 
-pub fn read_kernel(manager: &mut Netlink) -> Result<Vec<KernelPortState>, PortsError> {
+pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelPortState>, PortsError> {
     let arena = Bump::new();
-    let interfaces = netlink_arena::dump_interfaces(manager, &arena).context(ReadSnafu)?;
+    let interfaces = netlink_arena::dump_interfaces(netlink, &arena).context(ReadSnafu)?;
 
     let results = interfaces
         .iter()
@@ -487,7 +487,7 @@ fn plan_all(
 }
 
 pub fn reconcile_all(
-    manager: &mut Netlink,
+    netlink: &mut Netlink,
     bridge_name: &str,
     desired_ports: &[PortConfig],
     actual_ports: &[KernelPortState],
@@ -500,7 +500,7 @@ pub fn reconcile_all(
     let mut errors: Vec<PortsError> = Vec::new();
     for plan in &plans {
         tracing::info!(%plan);
-        if let Err(e) = apply_plan(manager, plan) {
+        if let Err(e) = apply_plan(netlink, plan) {
             tracing::warn!(port = %plan.port_name, err = %e, "reconciliation failed");
             errors.push(e);
         }

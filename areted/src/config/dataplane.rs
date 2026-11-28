@@ -85,14 +85,14 @@ impl DataplaneConfig {
     }
 
     /// Drive the kernel to this desired state.
-    pub fn apply(&self, manager: &mut Netlink) -> Result<(), DataplaneError> {
+    pub fn apply(&self, netlink: &mut Netlink) -> Result<(), DataplaneError> {
         let start = Instant::now();
 
-        let current_bridges = bridge::read_kernel(manager)?;
-        bridge::reconcile(manager, &self.bridge, &current_bridges)?;
+        let current_bridges = bridge::read_kernel(netlink)?;
+        bridge::reconcile(netlink, &self.bridge, &current_bridges)?;
 
-        let current_ports = ports::read_kernel(manager)?;
-        ports::reconcile_all(manager, BRIDGE_NAME, &self.ports, &current_ports)
+        let current_ports = ports::read_kernel(netlink)?;
+        ports::reconcile_all(netlink, BRIDGE_NAME, &self.ports, &current_ports)
             .map_err(|e| DataplaneError::PortReconcile { errors: e })?;
 
         tracing::info!("applied config in {:?}", start.elapsed());
