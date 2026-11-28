@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use netlink_arena::rtnetlink::link::{DumpLinks, LinkDump, LinkInfo};
+use netlink_arena::rtnetlink::link::{DumpLinks, LinkDump};
 use netlink_arena::types::LinkStats;
 use netlink_arena::{Bump, Netlink};
 
@@ -36,7 +36,6 @@ fn main() -> Result<(), netlink_arena::error::Error> {
 
     loop {
         let links: LinkDump = netlink.get(&arena, &DumpLinks)?;
-        let interfaces: &[LinkInfo] = links.as_slice();
         let now = Instant::now();
         let seconds = now.duration_since(prev_time).as_secs_f64();
 
@@ -54,7 +53,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
         .unwrap();
         lines_printed = 1;
 
-        for link in interfaces {
+        for link in &links {
             // Interfaces without counters (rare) have no stats.
             let Some(stats) = link.stats else { continue };
             // The first reading of an interface has nothing to compare to.
