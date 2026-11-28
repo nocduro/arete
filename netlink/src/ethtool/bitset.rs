@@ -172,9 +172,10 @@ fn parse_bit(bit: Attr<'_>) -> Result<Option<BitEntry<'_>>, Error> {
             _ => {}
         }
     }
-    Ok(index
-        .zip(name)
-        .map(|(index, name)| BitEntry { index, name, value }))
+    let (Some(index), Some(name)) = (index, name) else {
+        return Ok(None);
+    };
+    Ok(Some(BitEntry { index, name, value }))
 }
 
 // --- Writing ---

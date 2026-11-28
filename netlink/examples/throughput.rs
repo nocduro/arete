@@ -67,7 +67,10 @@ fn parse_sample<'a>(arena: &'a Bump, payload: &[u8]) -> Result<Option<Sample<'a>
             _ => {}
         }
     }
-    Ok(name.zip(stats).map(|(name, stats)| Sample { name, stats }))
+    let (Some(name), Some(stats)) = (name, stats) else {
+        return Ok(None);
+    };
+    Ok(Some(Sample { name, stats }))
 }
 
 fn dump_and_parse<'a>(netlink: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
