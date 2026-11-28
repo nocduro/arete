@@ -1,4 +1,6 @@
-// Capture raw netlink responses to disk for use as test fixtures.
+// Test-fixture tool: save raw kernel replies to testdata/ so the test
+// suite can parse them without a kernel. For normal use, see
+// interfaces.rs.
 // Run with: cargo run --example capture -- <prefix>
 // Example: cargo run --example capture -- desktop
 // Needs no privileges: every request is a dump or a get.

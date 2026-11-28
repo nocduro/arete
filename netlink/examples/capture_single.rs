@@ -1,5 +1,6 @@
-// Query a single interface by index or name, saving raw netlink responses as
-// fixture files and printing parsed results.
+// Test-fixture tool: query one interface by index or name, save the raw
+// kernel replies to testdata/, and print what they parse to. For normal
+// use, see interfaces.rs.
 //
 // Run with: cargo run --example capture_single -- <index|name>
 // Examples:

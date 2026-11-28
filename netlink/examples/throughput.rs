@@ -1,13 +1,9 @@
-// Example: sample IFLA_STATS64 on a loop and print per-interface throughput
-// in Mbps, refreshing the terminal in place every `INTERVAL` (250 ms).
+// Print each interface's receive and transmit rate in Mb/s, refreshing
+// the table in place every `INTERVAL` (250 ms).
 //
-// Netlink doesn't expose a "current speed" value — you get cumulative byte
-// counters. To turn those into a rate, dump the link table, wait a bit,
-// dump again, and divide the byte delta by the wall-clock elapsed time.
-//
-// In-place refresh uses ANSI escape codes: "\x1b[{n}A" moves the cursor up
-// N lines and "\x1b[J" clears from there to end of screen, so the next
-// print overwrites the previous table.
+// The kernel doesn't report a rate. It reports byte counters that only
+// grow, so the rate is the difference between two readings divided by
+// the time between them.
 //
 // Run with: cargo run --example throughput
 // Needs no privileges. Ctrl+C to quit.
@@ -17,149 +13,65 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bumpalo::Bump;
-
-use netlink_arena::Netlink;
-use netlink_arena::attr::attrs;
-use netlink_arena::error::Error;
-use netlink_arena::netlink::*;
-use netlink_arena::rtnetlink::link::{
-    DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, RTM_NEWLINK,
-};
+use netlink_arena::rtnetlink::link::DumpLinks;
+use netlink_arena::types::LinkStats;
+use netlink_arena::{Bump, Netlink};
 
 const INTERVAL: Duration = Duration::from_millis(250);
 
-/// Subset of `struct rtnl_link_stats64` we actually use.
-/// The kernel struct starts: rx_packets(u64), tx_packets(u64),
-/// rx_bytes(u64), tx_bytes(u64), then a long tail of error/drop counters.
-#[derive(Clone, Copy)]
-struct Stats {
-    rx_bytes: u64,
-    tx_bytes: u64,
-}
+fn main() -> Result<(), netlink_arena::error::Error> {
+    let mut netlink = Netlink::new()?;
 
-struct Sample<'a> {
-    name: &'a str,
-    stats: Stats,
-}
+    // Previous counters, keyed by interface index.
+    let mut prev: HashMap<u32, LinkStats> = HashMap::new();
+    let mut prev_time = Instant::now();
 
-/// Parse one link message into a sample: its name and its rx/tx byte
-/// counters. `None` when either is missing.
-fn parse_sample<'a>(arena: &'a Bump, payload: &[u8]) -> Result<Option<Sample<'a>>, Error> {
-    let attr_data = payload
-        .get(IFINFOMSG_SIZE..)
-        .ok_or(Error::TruncatedMessage)?;
-    let mut name = None;
-    let mut stats = None;
-    for a in attrs(attr_data) {
-        let a = a?;
-        match a.ty {
-            IFLA_IFNAME => name = Some(a.str_in(arena)?),
-            // Fields are native-endian u64s. We only need rx_bytes (offset
-            // 16) and tx_bytes (offset 24). Guard on length since the
-            // struct has grown over kernel versions.
-            IFLA_STATS64 if a.data.len() >= 32 => {
-                stats = Some(Stats {
-                    rx_bytes: u64::from_ne_bytes(a.data[16..24].try_into().unwrap()),
-                    tx_bytes: u64::from_ne_bytes(a.data[24..32].try_into().unwrap()),
-                });
-            }
-            _ => {}
-        }
-    }
-    let (Some(name), Some(stats)) = (name, stats) else {
-        return Ok(None);
-    };
-    Ok(Some(Sample { name, stats }))
-}
-
-fn dump_and_parse<'a>(netlink: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
-    let raw = netlink.request(&DumpLinks).expect("link dump failed");
-
-    let mut out = Vec::new();
-    for_each_message(raw, |header, payload| {
-        if header.r#type == RTM_NEWLINK {
-            out.extend(parse_sample(arena, payload)?);
-        }
-        Ok(())
-    })
-    .expect("parse failed");
-    out
-}
-
-fn main() {
-    let mut netlink = Netlink::new().expect("failed to open netlink sockets");
-
-    // Prior sample keyed by name. Owned String so it outlives the arena,
-    // which is reset (not dropped) each iteration. Keys are reused across
-    // iterations, so we only allocate one when a new interface appears.
-    let mut prev: HashMap<String, Stats> = HashMap::new();
-    let mut t_prev = Instant::now();
-
-    // Allocate the arena's backing chunk once and reuse it every iteration
-    // via reset(), instead of mallocing/freeing a fresh chunk each pass.
+    // One arena, cleared with reset() after each reading so its memory is
+    // reused instead of allocated again.
     let mut arena = Bump::new();
+    let mut lines_printed = 0;
 
-    // Prime with the first dump. No output yet — we need two samples to
-    // compute a rate.
-    for s in dump_and_parse(&mut netlink, &arena) {
-        prev.insert(s.name.to_string(), s.stats);
-    }
-    arena.reset();
-
-    let mut lines_printed = 0usize;
     loop {
-        thread::sleep(INTERVAL);
+        let links = netlink.get(&arena, &DumpLinks)?;
+        let now = Instant::now();
+        let seconds = now.duration_since(prev_time).as_secs_f64();
 
-        let cur = dump_and_parse(&mut netlink, &arena);
-        let t_cur = Instant::now();
-        let elapsed = t_cur.duration_since(t_prev).as_secs_f64();
-
-        // Rewind to the top of the previous table and clear everything below
-        // so stale rows (e.g. an interface that disappeared) don't linger.
+        // Move the cursor up over the previous table and clear it, so the
+        // new table prints in the same place.
         let mut out = io::stdout().lock();
         if lines_printed > 0 {
             write!(out, "\x1b[{lines_printed}A\x1b[J").unwrap();
         }
-
         writeln!(
             out,
-            "{:<16} {:>12} {:>12}",
-            "interface", "rx Mbps", "tx Mbps"
+            "{:<16} {:>10} {:>10}",
+            "interface", "rx Mb/s", "tx Mb/s"
         )
         .unwrap();
-        let mut n = 1;
-        for s in &cur {
-            let Some(p) = prev.get(s.name) else { continue };
-            // saturating_sub: if an interface was reset between samples, clamp
-            // to 0 instead of underflowing to ~18 exabytes/s.
-            let rx = s.stats.rx_bytes.saturating_sub(p.rx_bytes);
-            let tx = s.stats.tx_bytes.saturating_sub(p.tx_bytes);
-            let rx_mbps = (rx as f64 * 8.0) / elapsed / 1_000_000.0;
-            let tx_mbps = (tx as f64 * 8.0) / elapsed / 1_000_000.0;
-            writeln!(out, "{:<16} {:>12.2} {:>12.2}", s.name, rx_mbps, tx_mbps).unwrap();
-            n += 1;
+        lines_printed = 1;
+
+        for link in links.interfaces.iter() {
+            // Interfaces without counters (rare) have no stats.
+            let Some(stats) = link.stats else { continue };
+            // The first reading of an interface has nothing to compare to.
+            if let Some(old) = prev.get(&link.index) {
+                // saturating_sub: counters reset when a driver reloads;
+                // treat that as zero rather than a huge negative rate.
+                let rx = stats.rx_bytes.saturating_sub(old.rx_bytes);
+                let tx = stats.tx_bytes.saturating_sub(old.tx_bytes);
+                let rx_mbps = rx as f64 * 8.0 / seconds / 1e6;
+                let tx_mbps = tx as f64 * 8.0 / seconds / 1e6;
+                writeln!(out, "{:<16} {:>10.2} {:>10.2}", link.name, rx_mbps, tx_mbps).unwrap();
+                lines_printed += 1;
+            }
+            prev.insert(link.index, stats);
         }
         out.flush().unwrap();
-        lines_printed = n;
 
-        // Roll current into prev for the next iteration. Update existing
-        // entries in place (lookup by &str, no allocation) and only allocate
-        // a key for an interface we haven't seen before. A disappeared
-        // interface leaves a stale entry, which is harmless: prev is only
-        // ever read for names present in the current dump.
-        for s in &cur {
-            match prev.get_mut(s.name) {
-                Some(slot) => *slot = s.stats,
-                None => {
-                    prev.insert(s.name.to_string(), s.stats);
-                }
-            }
-        }
-        t_prev = t_cur;
-
-        // cur and its arena-borrowed name slices are done; rewind the bump
-        // pointer for the next pass, keeping the backing chunk allocated.
+        prev_time = now;
+        // Free this reading's memory for the next one; `links` can't be
+        // used after this.
         arena.reset();
+        thread::sleep(INTERVAL);
     }
 }

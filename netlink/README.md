@@ -51,6 +51,16 @@ bytes. Generic-netlink family ids are resolved on first use and cached.
 Anything else: implement `Request` (or `GenlCommand`) for your own
 struct and use `attr::attrs` to parse; see `examples/custom_parser.rs`.
 
+## Examples
+
+- `interfaces.rs` — list interfaces with their state, MTU and MAC. Start here.
+- `throughput.rs` — per-interface rx/tx rate from the byte counters.
+- `merge_by_index.rs` — join links, link modes and bridge VLANs by index.
+- `custom_parser.rs` — parse a reply into your own type.
+- `capture.rs`, `capture_single.rs` — record kernel replies as test fixtures.
+
+All of them run without privileges: `cargo run --example interfaces`.
+
 ## Design
 
 - The protocol layer is sans-IO: requests write into a `Vec<u8>`,

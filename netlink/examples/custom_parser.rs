@@ -1,5 +1,16 @@
-// Example: a request of your own that only extracts interface names and
-// indexes, without touching the library's built-in LinkInfo struct.
+// Example: parse a reply into your own type instead of the crate's.
+// Most programs don't need this — `interfaces.rs` reads the same data
+// with the built-in `LinkInfo`. Reach for it when you want a field the
+// crate doesn't parse, or a smaller struct.
+//
+// How a reply is laid out: the kernel answers a dump with a series of
+// messages, one per interface. Each message is a 16-byte netlink header,
+// then a fixed header for its family (`ifinfomsg` for links, which holds
+// the interface index), then a list of attributes. Each attribute is a
+// type number (`IFLA_IFNAME` = the name, `IFLA_MTU` = the MTU, ...) and
+// a payload; attributes can nest. `collect_messages` walks the messages
+// and `attrs` walks the attributes, so a parser only matches the types
+// it cares about.
 //
 // Run with: cargo run --example custom_parser
 // Needs no privileges.
