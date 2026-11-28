@@ -88,9 +88,9 @@ pub const IFLA_INFO_DATA: u16 = 2;
 // --- Bridge attributes (inside IFLA_INFO_DATA when kind = "bridge") ---
 
 pub const IFLA_BR_FORWARD_DELAY: u16 = 1;
-pub const IFLA_BR_MAX_AGE: u16 = 4;
+pub const IFLA_BR_MAX_AGE: u16 = 3;
 pub const IFLA_BR_VLAN_FILTERING: u16 = 7;
-pub const IFLA_BR_VLAN_PROTOCOL: u16 = 14;
+pub const IFLA_BR_VLAN_PROTOCOL: u16 = 8;
 
 // --- VLAN attributes (inside IFLA_INFO_DATA when kind = "vlan") ---
 

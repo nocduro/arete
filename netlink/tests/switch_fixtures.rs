@@ -150,6 +150,16 @@ fn switch_link_dump_bridge() {
     assert_eq!(bridge.link_kind, Some("bridge"));
     assert!(bridge.flags & IFF_UP != 0, "bridge should be admin up");
     assert!(bridge.master_index.is_none());
+
+    // Real kernel bytes, so a wrong IFLA_BR_* number fails here.
+    // iplinkshow.txt: "vlan_filtering 1 vlan_protocol 802.1Q".
+    match bridge.link_data {
+        Some(netlink_arena::types::LinkData::Bridge(ref data)) => {
+            assert!(data.vlan_filtering);
+            assert_eq!(data.vlan_protocol, 0x8100);
+        }
+        ref other => panic!("expected Bridge link_data, got {other:?}"),
+    }
 }
 
 #[test]
