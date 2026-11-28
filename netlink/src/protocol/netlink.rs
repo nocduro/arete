@@ -278,7 +278,7 @@ fn check_ack(header: NlMsgHeader, payload: &[u8]) -> Result<(), ParseError> {
         None
     };
     Err(ParseError::NetlinkError {
-        errno: -code,
+        errno: code.wrapping_neg(),
         message,
     })
 }

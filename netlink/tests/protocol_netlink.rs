@@ -362,6 +362,22 @@ fn parse_nlmsg_error_nonzero() {
 }
 
 #[test]
+fn parse_nlmsg_error_i32_min_does_not_panic() {
+    let mut buf = Vec::new();
+    let offset = write_header(&mut buf, NLMSG_ERROR, 0, 1);
+    buf.extend_from_slice(&i32::MIN.to_ne_bytes());
+    patch_length(&mut buf, offset);
+
+    assert!(matches!(
+        parse_ack(&buf),
+        Err(ParseError::NetlinkError {
+            errno: i32::MIN,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn parse_nlmsg_error_short_payload_does_not_read_next_message() {
     // An NLMSG_ERROR whose nlmsg_len covers only the header, immediately
     // followed by another message. The error code must not be read from the
