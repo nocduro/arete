@@ -3,9 +3,7 @@ use crate::config::dataplane::BridgeConfig;
 use netlink_arena::{
     Bump, Netlink,
     error::Error as NetlinkError,
-    rtnetlink::link::{
-        DeleteLink, DumpLinks, GetLink, IFF_UP, LinkInfo, NewLink, SetBridge, SetLink,
-    },
+    rtnetlink::link::{DeleteLink, DumpLinks, GetLink, LinkInfo, NewLink, SetBridge, SetLink},
     types::LinkData,
 };
 use snafu::prelude::*;
@@ -94,7 +92,7 @@ impl<'a> TryFrom<&'a LinkInfo<'a>> for KernelBridge {
             Some(LinkData::Bridge(br)) => Ok(KernelBridge {
                 name: li.name.to_string(),
                 vlan_filtering: br.vlan_filtering,
-                admin_up: li.flags & IFF_UP != 0,
+                admin_up: li.is_admin_up(),
             }),
             _ => Err(()),
         }

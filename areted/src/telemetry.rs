@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use netlink_arena::error::Error as NetlinkError;
 use netlink_arena::ethtool::link_mode::DumpLinkModes;
-use netlink_arena::rtnetlink::link::{DumpLinks, IFF_UP};
+use netlink_arena::rtnetlink::link::DumpLinks;
 use netlink_arena::types::{LinkStats, OperState};
 use netlink_arena::{Bump, Netlink};
 use tokio::sync::watch;
@@ -352,7 +352,7 @@ impl Source for PanelSource {
             .filter(|l| is_port(l.name))
             .map(|l| PortLink {
                 name: l.name.into(),
-                admin_up: l.flags & IFF_UP != 0,
+                admin_up: l.is_admin_up(),
                 oper_state: l.oper_state,
                 carrier: l.carrier == Some(1),
                 speed: modes.by_index(l.index).and_then(|m| m.speed),

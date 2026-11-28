@@ -22,7 +22,7 @@
 
 use netlink_arena::error::Error as NetlinkError;
 use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
-use netlink_arena::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, SetLink};
+use netlink_arena::rtnetlink::link::{DumpLinks, GetLink, SetLink};
 use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{Bump, Netlink};
@@ -102,7 +102,7 @@ pub(super) fn read_links(netlink: &mut Netlink) -> Result<LinkState, SystemApply
                     parent,
                     vid: vlan.id,
                     protocol: vlan.protocol,
-                    up: link.flags & IFF_UP != 0,
+                    up: link.is_admin_up(),
                 });
             }
             Some(LinkData::Bridge(_)) => {
