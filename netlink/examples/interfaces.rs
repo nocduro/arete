@@ -1,5 +1,6 @@
 // List the network interfaces: index, name, state, MTU and MAC.
-// Start here if you're new to the crate.
+// Start here if you're new to the crate; interfaces_short.rs is the same
+// program written the way you'd normally write it.
 //
 // Type annotations on what `get` returns are for readers; the compiler
 // infers them.
