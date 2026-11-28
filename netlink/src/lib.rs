@@ -11,15 +11,80 @@
 //! use netlink_arena::rtnetlink::link::{DumpLinks, SetLink};
 //!
 //! # fn main() -> Result<(), netlink_arena::error::Error> {
-//! let mut nl = Netlink::new()?;
+//! let mut netlink = Netlink::new()?;
 //! let arena = Bump::new();
-//! let links = nl.get(&arena, &DumpLinks)?;
-//! for link in links.iter() {
-//!     nl.apply(&SetLink::new(link.index).up())?;
+//! let links = netlink.get(&arena, &DumpLinks)?;
+//! for link in &links {
+//!     netlink.apply(&SetLink::new(link.index).up())?;
 //! }
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # What to send
+//!
+//! Reading: send with [`Netlink::get`]. A dump returns every object of its
+//! kind; a get returns one, or `None` if it doesn't exist.
+//!
+//! | I want… | Send | `get` returns |
+//! |---|---|---|
+//! | every interface | [`DumpLinks`] | [`LinkDump`] |
+//! | one interface | [`GetLink::by_name`], [`GetLink::by_index`] | `Option<LinkInfo>` |
+//! | IP addresses | [`DumpAddrs`], or [`GetAddrs`] for one interface | `&[AddrInfo]` |
+//! | routes | [`DumpRoutes`] | `&[RouteInfo]` |
+//! | ARP / NDP neighbours | [`DumpNeighbours`], or [`GetNeighbours`] for one interface | `&[NeighInfo]` |
+//! | bridge VLAN membership | [`DumpBridgeVlans`] | [`BridgeVlanDump`] |
+//! | speed, duplex, autoneg | [`DumpLinkModes`], [`GetLinkModes`] | [`EthtoolLinkModeDump`], `Option<EthtoolLinkMode>` |
+//! | FEC settings | [`DumpFec`], [`GetFec`] | `&[EthtoolFec]`, `Option<EthtoolFec>` |
+//! | devlink devices and ports | [`DumpDevlinkDevices`], [`DumpDevlinkPorts`], [`GetDevlinkPort`] | `&[DevlinkHandle]`, `&[DevlinkPort]`, `Option<DevlinkPort>` |
+//!
+//! Changing: send with [`Netlink::apply`], which waits for the kernel to
+//! accept the change or refuse it with [`Error::Kernel`].
+//!
+//! | I want to… | Send |
+//! |---|---|
+//! | create a bridge, vlan or dummy link | [`NewLink::new`] then `.bridge()`, `.vlan(parent, vid)` or `.dummy()` |
+//! | set a link up or down, its MTU, or its bridge | [`SetLink`] |
+//! | turn bridge VLAN filtering on or off | [`SetBridge`] |
+//! | delete a link | [`DeleteLink`] |
+//! | add or remove bridge VLANs | [`AddBridgeVlans`], [`DelBridgeVlans`] |
+//! | force a speed or set autoneg advertisement | [`SetLinkModes`] |
+//! | set FEC | [`SetFec::new`] |
+//! | split or unsplit a devlink port | [`SplitPort`], [`UnsplitPort`] |
+//!
+//! Anything else: implement [`Request`] (or
+//! [`GenlCommand`](genetlink::GenlCommand)) for your own struct. The
+//! `examples/` directory has complete programs for most rows above.
+//!
+//! [`DumpLinks`]: rtnetlink::link::DumpLinks
+//! [`LinkDump`]: rtnetlink::link::LinkDump
+//! [`GetLink::by_name`]: rtnetlink::link::GetLink::by_name
+//! [`GetLink::by_index`]: rtnetlink::link::GetLink::by_index
+//! [`DumpAddrs`]: rtnetlink::address::DumpAddrs
+//! [`GetAddrs`]: rtnetlink::address::GetAddrs
+//! [`DumpRoutes`]: rtnetlink::route::DumpRoutes
+//! [`DumpNeighbours`]: rtnetlink::neighbour::DumpNeighbours
+//! [`GetNeighbours`]: rtnetlink::neighbour::GetNeighbours
+//! [`DumpBridgeVlans`]: rtnetlink::bridge_vlan::DumpBridgeVlans
+//! [`BridgeVlanDump`]: rtnetlink::bridge_vlan::BridgeVlanDump
+//! [`DumpLinkModes`]: ethtool::link_mode::DumpLinkModes
+//! [`GetLinkModes`]: ethtool::link_mode::GetLinkModes
+//! [`EthtoolLinkModeDump`]: ethtool::link_mode::EthtoolLinkModeDump
+//! [`DumpFec`]: ethtool::fec::DumpFec
+//! [`GetFec`]: ethtool::fec::GetFec
+//! [`DumpDevlinkDevices`]: devlink::dev::DumpDevlinkDevices
+//! [`DumpDevlinkPorts`]: devlink::port::DumpDevlinkPorts
+//! [`GetDevlinkPort`]: devlink::port::GetDevlinkPort
+//! [`NewLink::new`]: rtnetlink::link::NewLink::new
+//! [`SetLink`]: rtnetlink::link::SetLink
+//! [`SetBridge`]: rtnetlink::link::SetBridge
+//! [`DeleteLink`]: rtnetlink::link::DeleteLink
+//! [`AddBridgeVlans`]: rtnetlink::bridge_vlan::AddBridgeVlans
+//! [`DelBridgeVlans`]: rtnetlink::bridge_vlan::DelBridgeVlans
+//! [`SetLinkModes`]: ethtool::link_mode::SetLinkModes
+//! [`SetFec::new`]: ethtool::fec::SetFec::new
+//! [`SplitPort`]: devlink::port::SplitPort
+//! [`UnsplitPort`]: devlink::port::UnsplitPort
 //!
 //! # Platform support
 //!

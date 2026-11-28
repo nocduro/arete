@@ -58,12 +58,16 @@ struct and use `attr::attrs` to parse; see `examples/custom_parser.rs`.
 - `link_by_name.rs` — one interface by name: state, MAC, kind, counters.
 - `speeds.rs` — current, supported and advertised speeds from ethtool.
 - `addresses.rs` — every interface with its IP addresses.
+- `routes.rs` — the main routing table, like `ip route`.
+- `neighbours.rs` — the ARP / NDP table, like `ip neigh`.
 - `throughput.rs` — per-interface rx/tx rate from the byte counters.
 - `merge_by_index.rs` — join links, link modes and bridge VLANs by index.
 - `custom_parser.rs` — parse a reply into your own type.
 - `capture.rs`, `capture_single.rs` — record kernel replies as test fixtures.
+- `bridge_setup.rs` — create a VLAN-aware bridge, read it back, remove it.
+  Needs `CAP_NET_ADMIN`; run it in a namespace with `unshare -rn`.
 
-All of them run without privileges: `cargo run --example interfaces`.
+The others run without privileges: `cargo run --example interfaces`.
 
 ## Design
 
