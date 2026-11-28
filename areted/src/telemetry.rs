@@ -38,11 +38,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant, SystemTime};
 
-use netlink_arena::error::TransportError;
-use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
-use netlink_arena::protocol::rtnetlink::link::IFF_UP;
+use netlink_arena::error::Error as NetlinkError;
+use netlink_arena::protocol::ethtool::link_mode::DumpLinkModes;
+use netlink_arena::protocol::rtnetlink::link::{DumpLinks, IFF_UP};
 use netlink_arena::types::{LinkStats, OperState};
-use netlink_arena::{Bump, NetlinkGenericSocket, NetlinkRouteSocket};
+use netlink_arena::{Bump, Netlink};
 use tokio::sync::watch;
 
 use crate::config::device_map::SwitchModel;
@@ -179,16 +179,12 @@ pub struct Telemetry {
 }
 
 /// Open the netlink sockets and spawn one sampling thread per source.
-pub fn start(model: SwitchModel) -> Result<Telemetry, TransportError> {
+pub fn start(model: SwitchModel) -> Result<Telemetry, NetlinkError> {
     let counters = CountersSource {
-        route: NetlinkRouteSocket::new()?,
+        netlink: Netlink::new()?,
     };
-    let mut genl = NetlinkGenericSocket::new()?;
-    let ethtool_family = genl.resolve_family(ETHTOOL_GENL_NAME)?;
     let panel = PanelSource {
-        route: NetlinkRouteSocket::new()?,
-        genl,
-        ethtool_family,
+        netlink: Netlink::new()?,
         model,
     };
     Ok(Telemetry {
@@ -300,7 +296,7 @@ fn is_port(name: &str) -> bool {
 }
 
 struct CountersSource {
-    route: NetlinkRouteSocket,
+    netlink: Netlink,
 }
 
 impl Source for CountersSource {
@@ -311,8 +307,8 @@ impl Source for CountersSource {
         let time = SystemTime::now();
         let arena = Bump::new();
         let dump = self
-            .route
-            .dump_links(&arena)
+            .netlink
+            .get(&arena, &DumpLinks)
             .inspect_err(|e| tracing::warn!("telemetry: link dump failed: {e:?}"))
             .ok()?;
         let ports = dump
@@ -333,9 +329,7 @@ impl Source for CountersSource {
 }
 
 struct PanelSource {
-    route: NetlinkRouteSocket,
-    genl: NetlinkGenericSocket,
-    ethtool_family: u16,
+    netlink: Netlink,
     model: SwitchModel,
 }
 
@@ -345,13 +339,13 @@ impl Source for PanelSource {
     fn sample(&mut self) -> Option<Panel> {
         let arena = Bump::new();
         let dump = self
-            .route
-            .dump_links(&arena)
+            .netlink
+            .get(&arena, &DumpLinks)
             .inspect_err(|e| tracing::warn!("telemetry: link dump failed: {e:?}"))
             .ok()?;
         let modes = self
-            .genl
-            .dump_ethtool_linkmodes(&arena, self.ethtool_family)
+            .netlink
+            .get(&arena, &DumpLinkModes)
             .inspect_err(|e| tracing::warn!("telemetry: ethtool dump failed: {e:?}"))
             .ok()?;
         let ports = dump

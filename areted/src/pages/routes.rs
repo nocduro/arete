@@ -1,5 +1,7 @@
 use maud::html;
-use netlink_arena::{BVec, Bump, protocol::rtnetlink::route::RT_TABLE_MAIN};
+use netlink_arena::Bump;
+use netlink_arena::protocol::rtnetlink::link::GetLink;
+use netlink_arena::protocol::rtnetlink::route::{DumpRoutes, RT_TABLE_MAIN};
 use salvo::{Depot, Response, handler};
 
 use crate::{page::Page, state::SharedSwitch};
@@ -11,15 +13,13 @@ pub async fn html(depot: &mut Depot, res: &mut Response) {
     let manager = &mut sw.kernel.manager;
     let arena = Bump::new();
 
-    let routes = manager
-        .dump_routes(&arena)
-        .unwrap_or_else(|_| BVec::new_in(&arena));
+    let routes = manager.get(&arena, &DumpRoutes).unwrap_or_default();
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
     for route in routes.iter().filter(|r| r.table == RT_TABLE_MAIN) {
         let link_msg = route
             .oif
-            .and_then(|idx| manager.get_link(&arena, idx).ok())
+            .and_then(|idx| manager.get(&arena, &GetLink::by_index(idx)).ok())
             .flatten();
         let if_name = link_msg.map(|lm| lm.name).unwrap_or("");
 

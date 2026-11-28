@@ -20,25 +20,28 @@ use areted::config::dataplane::{
 use areted::config::system::{Addressing, Inband, Management, SystemConfig};
 use areted::converge::system::SystemFiles;
 use areted::converge::{bridge, ports};
-use netlink_arena::protocol::rtnetlink::link::{IFF_UP, SetLink};
+use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
+use netlink_arena::protocol::rtnetlink::link::{
+    DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink,
+};
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
-use netlink_arena::{Bump, SwitchManager};
+use netlink_arena::{Bump, Netlink};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
 /// another child. Recursion is impossible by construction, not by detection.
 const MARKER: &str = "ARETE_NETNS_TEST";
 
 /// Declare a test whose body runs inside a private network namespace,
-/// with an open [`SwitchManager`] already verified to be isolated:
+/// with an open [`Netlink`] already verified to be isolated:
 ///
 /// ```ignore
 /// netns_test! {
-///     fn my_test(manager) { manager.create_bridge("bridge", true).unwrap(); }
+///     fn my_test(manager) { manager.apply(&NewLink::new("bridge").bridge().vlan_filtering(true).up()).unwrap(); }
 /// }
 /// ```
 ///
 /// Expands to a `#[test]` fn that re-execs itself under `unshare` (see
-/// [`enter_netns`]), binds a `SwitchManager` to the caller-named
+/// [`enter_netns`]), binds a `Netlink` to the caller-named
 /// `$manager`, and runs [`assert_isolated`] before the body. The macro
 /// passes the fn's own name to libtest's `--exact` filter, so the two
 /// can never drift — a mismatch would run zero tests in the child, exit
@@ -55,7 +58,7 @@ macro_rules! netns_test {
             if !enter_netns(stringify!($name)) {
                 return;
             }
-            let mut $manager = SwitchManager::new().unwrap();
+            let mut $manager = Netlink::new().unwrap();
             assert_isolated(&mut $manager);
             $body
         }
@@ -95,9 +98,9 @@ fn enter_netns(name: &str) -> bool {
 /// A fresh netns has exactly one interface, so this doubles as a check that
 /// the re-exec actually landed somewhere isolated — if it didn't, the tests
 /// below would be reconciling the developer's real machine.
-fn assert_isolated(manager: &mut SwitchManager) {
+fn assert_isolated(manager: &mut Netlink) {
     let arena = Bump::new();
-    let links = manager.dump_links(&arena).unwrap();
+    let links = manager.get(&arena, &DumpLinks).unwrap();
     let names: Vec<_> = links.interfaces.iter().map(|i| i.name).collect();
     assert_eq!(
         names,
@@ -107,17 +110,17 @@ fn assert_isolated(manager: &mut SwitchManager) {
 }
 
 /// A link's ifindex by name; panics if it doesn't exist.
-fn index_of(manager: &mut SwitchManager, name: &str) -> u32 {
+fn index_of(manager: &mut Netlink, name: &str) -> u32 {
     let arena = Bump::new();
     manager
-        .get_link_by_name(&arena, name)
+        .get(&arena, &GetLink::by_name(name))
         .unwrap()
         .unwrap_or_else(|| panic!("{name} should exist"))
         .index
 }
 
 /// One port's kernel state, through the same read the reconcile uses.
-fn state_of(manager: &mut SwitchManager, name: &str) -> KernelPortState {
+fn state_of(manager: &mut Netlink, name: &str) -> KernelPortState {
     ports::read_kernel(manager)
         .unwrap()
         .into_iter()
@@ -158,13 +161,13 @@ netns_test! {
     /// converge to the same attributes with a new index and a torn-down
     /// dataplane.
     fn bridge_reconcile_fixes_drift_in_place_and_deletes_strays(manager) {
-        manager.create_bridge(BRIDGE_NAME, false).unwrap();
-        manager.create_bridge("br-stray", true).unwrap();
-        manager.create_dummy("swp1").unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(false).up()).unwrap();
+        manager.apply(&NewLink::new("br-stray").bridge().vlan_filtering(true).up()).unwrap();
+        manager.apply(&NewLink::new("swp1").dummy()).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
         let port_index = index_of(&mut manager, "swp1");
         manager
-            .set_link(SetLink::new(port_index).controller(bridge_index))
+            .apply(&SetLink::new(port_index).controller(bridge_index))
             .unwrap();
 
         let desired = BridgeConfig { vlan_filtering: true };
@@ -173,7 +176,7 @@ netns_test! {
 
         let arena = Bump::new();
         assert!(
-            manager.get_link_by_name(&arena, "br-stray").unwrap().is_none(),
+            manager.get(&arena, &GetLink::by_name("br-stray")).unwrap().is_none(),
             "stray bridge deleted"
         );
         let bridges = bridge::read_kernel(&mut manager).unwrap();
@@ -184,7 +187,7 @@ netns_test! {
             bridge_index,
             "fixed in place, not recreated"
         );
-        let port = manager.get_link_by_name(&arena, "swp1").unwrap().unwrap();
+        let port = manager.get(&arena, &GetLink::by_name("swp1")).unwrap().unwrap();
         assert_eq!(port.master_index, Some(bridge_index), "member kept");
     }
 }
@@ -194,7 +197,7 @@ netns_test! {
     /// nothing. The ifindex comparison is the proof it wasn't
     /// deleted and recreated.
     fn bridge_reconcile_leaves_a_converged_bridge_alone(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
 
         let desired = BridgeConfig { vlan_filtering: true };
@@ -214,9 +217,9 @@ netns_test! {
 
 netns_test! {
     fn bridge_reconcile_ups_a_hand_downed_bridge(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
-        manager.set_link(SetLink::new(bridge_index).down()).unwrap();
+        manager.apply(&SetLink::new(bridge_index).down()).unwrap();
 
         let desired = BridgeConfig { vlan_filtering: true };
         let actual = bridge::read_kernel(&mut manager).unwrap();
@@ -236,13 +239,13 @@ netns_test! {
     /// pass, including deleting the enslave-time default_pvid entry.
     /// A second reconcile against a fresh observation changes nothing.
     fn ports_reconcile_converges_and_is_idempotent(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
         for name in ["swp1", "swp2"] {
-            manager.create_dummy(name).unwrap();
+            manager.apply(&NewLink::new(name).dummy()).unwrap();
             let index = index_of(&mut manager, name);
             manager
-                .set_link(SetLink::new(index).controller(bridge_index))
+                .apply(&SetLink::new(index).controller(bridge_index))
                 .unwrap();
         }
 
@@ -283,9 +286,9 @@ netns_test! {
     /// vanishing between observe and apply (breakout mid-change,
     /// hotplug) — so the ops hit a dead ifindex.
     fn ports_reconcile_continues_past_a_failed_port(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
-        manager.create_dummy("swp1").unwrap();
-        manager.create_dummy("swp2").unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
+        manager.apply(&NewLink::new("swp1").dummy()).unwrap();
+        manager.apply(&NewLink::new("swp2").dummy()).unwrap();
 
         let mut swp1 = bridged_port("swp1");
         swp1.mtu = 1400;
@@ -296,7 +299,7 @@ netns_test! {
         // Observe, then yank swp1 before the apply.
         let actual = ports::read_kernel(&mut manager).unwrap();
         let swp1_index = index_of(&mut manager, "swp1");
-        manager.delete_link(swp1_index).unwrap();
+        manager.apply(&DeleteLink { index: swp1_index }).unwrap();
 
         let errors = ports::reconcile_all(&mut manager, BRIDGE_NAME, &desired, &actual)
             .expect_err("ops against the deleted port must fail");
@@ -346,10 +349,10 @@ netns_test! {
     /// wrong vid is deleted, recreated with the right one, and brought
     /// up — and the bridge's own membership gains the vid.
     fn system_apply_replaces_a_mismatched_inband_link(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
         // Right name, wrong vid — the mismatch the plan replaces.
-        manager.create_vlan("bridge.100", bridge_index, 999).unwrap();
+        manager.apply(&NewLink::new("bridge.100").vlan(bridge_index, 999)).unwrap();
         let stale_index = index_of(&mut manager, "bridge.100");
 
         let (root, files) = scratch("replace");
@@ -359,7 +362,7 @@ netns_test! {
 
         let arena = Bump::new();
         let link = manager
-            .get_link_by_name(&arena, "bridge.100")
+            .get(&arena, &GetLink::by_name("bridge.100"))
             .unwrap()
             .expect("link exists after apply");
         assert_ne!(link.index, stale_index, "replaced, not left in place");
@@ -370,7 +373,7 @@ netns_test! {
         assert_eq!(link.link_index, Some(bridge_index), "parented on the bridge");
         assert_eq!(link.flags & IFF_UP, IFF_UP, "upped after create");
 
-        let dump = manager.dump_bridge_vlans(&arena).unwrap();
+        let dump = manager.get(&arena, &DumpBridgeVlans).unwrap();
         let self_vids: Vec<u16> = dump
             .by_index(bridge_index)
             .map(|e| e.vlans.iter().map(|v| v.vid).collect())
@@ -387,9 +390,9 @@ netns_test! {
     /// kernel to bring up with its parent, which the second half
     /// verifies actually happens.
     fn system_apply_tolerates_a_down_parent(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
-        manager.set_link(SetLink::new(bridge_index).down()).unwrap();
+        manager.apply(&SetLink::new(bridge_index).down()).unwrap();
 
         let (root, files) = scratch("enetdown");
         inband_vlan_config(200)
@@ -398,17 +401,17 @@ netns_test! {
 
         let arena = Bump::new();
         let link = manager
-            .get_link_by_name(&arena, "bridge.200")
+            .get(&arena, &GetLink::by_name("bridge.200"))
             .unwrap()
             .expect("created despite the down parent");
         assert_eq!(link.flags & IFF_UP, 0, "down while its parent is");
 
         // The deferred half of the contract: the parent coming up
         // brings the vlan with it.
-        manager.set_link(SetLink::new(bridge_index).up()).unwrap();
+        manager.apply(&SetLink::new(bridge_index).up()).unwrap();
         let arena = Bump::new();
         let link = manager
-            .get_link_by_name(&arena, "bridge.200")
+            .get(&arena, &GetLink::by_name("bridge.200"))
             .unwrap()
             .unwrap();
         assert_eq!(link.flags & IFF_UP, IFF_UP, "kernel upped it with the parent");
@@ -433,7 +436,7 @@ netns_test! {
 /// the bridge and ports exist before the system pass plans in-band
 /// links against them.
 fn converge(
-    manager: &mut SwitchManager,
+    manager: &mut Netlink,
     files: &SystemFiles,
     dataplane: &DataplaneConfig,
     system: &SystemConfig,
@@ -452,10 +455,10 @@ fn dataplane(ports: Vec<PortConfig>) -> DataplaneConfig {
 }
 
 /// The bridge device's own VLAN entries, by vid.
-fn bridge_self_vids(manager: &mut SwitchManager) -> Vec<u16> {
+fn bridge_self_vids(manager: &mut Netlink) -> Vec<u16> {
     let bridge_index = index_of(manager, BRIDGE_NAME);
     let arena = Bump::new();
-    let dump = manager.dump_bridge_vlans(&arena).unwrap();
+    let dump = manager.get(&arena, &DumpBridgeVlans).unwrap();
     dump.by_index(bridge_index)
         .map(|e| e.vlans.iter().map(|v| v.vid).collect())
         .unwrap_or_default()
@@ -470,7 +473,7 @@ netns_test! {
     /// blocks the dataplane pass that runs first.
     fn forward_order_revert_restores_the_previous_config(manager) {
         for name in ["swp1", "swp2"] {
-            manager.create_dummy(name).unwrap();
+            manager.apply(&NewLink::new(name).dummy()).unwrap();
         }
         let (root, files) = scratch("fwd-revert");
 
@@ -507,7 +510,7 @@ netns_test! {
         converge(&mut manager, &files, &new_dp, &new_sys);
         let arena = Bump::new();
         assert!(
-            manager.get_link_by_name(&arena, "bridge.100").unwrap().is_none(),
+            manager.get(&arena, &GetLink::by_name("bridge.100")).unwrap().is_none(),
             "new config landed: old in-band link gone"
         );
         drop(arena);
@@ -527,7 +530,7 @@ netns_test! {
         );
         let arena = Bump::new();
         let link = manager
-            .get_link_by_name(&arena, "bridge.100")
+            .get(&arena, &GetLink::by_name("bridge.100"))
             .unwrap()
             .expect("old in-band link recreated");
         match link.link_data {
@@ -535,7 +538,7 @@ netns_test! {
             other => panic!("expected vlan link data, got {other:?}"),
         }
         assert!(
-            manager.get_link_by_name(&arena, "bridge.200").unwrap().is_none(),
+            manager.get(&arena, &GetLink::by_name("bridge.200")).unwrap().is_none(),
             "new in-band link torn down"
         );
         drop(arena);
@@ -557,7 +560,7 @@ netns_test! {
     /// the orphaned self-vid is deleted, and the old in-band link —
     /// still correct throughout — is left in place, not flapped.
     fn forward_order_revert_unwinds_a_partial_apply(manager) {
-        manager.create_dummy("swp1").unwrap();
+        manager.apply(&NewLink::new("swp1").dummy()).unwrap();
         let (root, files) = scratch("fwd-partial");
 
         let mut swp1 = bridged_port("swp1");
@@ -575,7 +578,7 @@ netns_test! {
         dataplane(vec![swp1]).apply(&mut manager).unwrap();
         let bridge_index = index_of(&mut manager, BRIDGE_NAME);
         manager
-            .add_bridge_vlans_self(bridge_index, &[BridgeVlanEntry::trunk_tagged(200)])
+            .apply(&AddBridgeVlans { index: bridge_index, vlans: &[BridgeVlanEntry::trunk_tagged(200)], on_self: true })
             .unwrap();
 
         converge(&mut manager, &files, &old_dp, &old_sys);
@@ -609,7 +612,7 @@ netns_test! {
     /// so the same system pass brings up the in-band link. One
     /// converge, fully converged.
     fn forward_order_revert_converges_inband_from_a_bridgeless_box(manager) {
-        manager.create_dummy("swp1").unwrap();
+        manager.apply(&NewLink::new("swp1").dummy()).unwrap();
         let (root, files) = scratch("fwd-bridgeless");
 
         let old_dp = dataplane(vec![bridged_port("swp1")]);
@@ -618,7 +621,7 @@ netns_test! {
 
         let arena = Bump::new();
         let link = manager
-            .get_link_by_name(&arena, "bridge.100")
+            .get(&arena, &GetLink::by_name("bridge.100"))
             .unwrap()
             .expect("in-band link created in the same pass as the bridge");
         assert_eq!(link.flags & IFF_UP, IFF_UP, "and brought up");
@@ -639,8 +642,8 @@ netns_test! {
     /// `diff_vlans`: if enslaving ever leaves anything other than a
     /// vid-1 pvid entry, this test is what fails.
     fn enslaving_reconcile_converges_in_one_pass(manager) {
-        manager.create_bridge(BRIDGE_NAME, true).unwrap();
-        manager.create_dummy("swp1").unwrap();
+        manager.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
+        manager.apply(&NewLink::new("swp1").dummy()).unwrap();
 
         let mut swp1 = bridged_port("swp1");
         swp1.allowed_vlans = vec![10, 20].into();

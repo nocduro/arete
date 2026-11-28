@@ -20,11 +20,12 @@
 //! clearing management can never delete the interface an operator is
 //! connected through.
 
-use netlink_arena::error::{ParseError, TransportError};
-use netlink_arena::protocol::rtnetlink::link::{IFF_UP, SetLink};
+use netlink_arena::error::Error as NetlinkError;
+use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
+use netlink_arena::protocol::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, SetLink};
 use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
-use netlink_arena::{Bump, SwitchManager};
+use netlink_arena::{Bump, Netlink};
 use snafu::prelude::*;
 
 use crate::config::BRIDGE_NAME;
@@ -76,14 +77,16 @@ pub struct ObservedBridge {
 
 /// The netlink half of [`read_current`]: one link dump, one bridge
 /// VLAN dump.
-pub(super) fn read_links(manager: &mut SwitchManager) -> Result<LinkState, SystemApplyError> {
+pub(super) fn read_links(manager: &mut Netlink) -> Result<LinkState, SystemApplyError> {
     let arena = Bump::new();
-    let links = manager.dump_links(&arena).context(NetlinkSnafu {
+    let links = manager.get(&arena, &DumpLinks).context(NetlinkSnafu {
         op: "dump links".to_string(),
     })?;
-    let bridge_vlans = manager.dump_bridge_vlans(&arena).context(NetlinkSnafu {
-        op: "dump bridge vlans".to_string(),
-    })?;
+    let bridge_vlans = manager
+        .get(&arena, &DumpBridgeVlans)
+        .context(NetlinkSnafu {
+            op: "dump bridge vlans".to_string(),
+        })?;
 
     let mut state = LinkState::default();
     for link in links.interfaces.iter() {
@@ -105,7 +108,7 @@ pub(super) fn read_links(manager: &mut SwitchManager) -> Result<LinkState, Syste
             Some(LinkData::Bridge(_)) => {
                 let self_vids = bridge_vlans
                     .by_index(link.index)
-                    .map(|e| e.vlans.iter().copied().collect())
+                    .map(|e| e.vlans.to_vec())
                     .unwrap_or_default();
                 state.bridges.push(ObservedBridge {
                     name: link.name.to_string(),
@@ -219,12 +222,12 @@ pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mu
 
 /// A link's ifindex by name, or None when it doesn't exist.
 pub(super) fn resolve_link(
-    manager: &mut SwitchManager,
+    manager: &mut Netlink,
     name: &str,
 ) -> Result<Option<u32>, SystemApplyError> {
     let arena = Bump::new();
     Ok(manager
-        .get_link_by_name(&arena, name)
+        .get(&arena, &GetLink::by_name(name))
         .context(NetlinkSnafu {
             op: format!("look up {name}"),
         })?
@@ -235,12 +238,12 @@ pub(super) fn resolve_link(
 /// delete paths use this so they can never take down a same-named link
 /// of some other kind.
 pub(super) fn resolve_vlan_link(
-    manager: &mut SwitchManager,
+    manager: &mut Netlink,
     name: &str,
 ) -> Result<Option<u32>, SystemApplyError> {
     let arena = Bump::new();
     Ok(manager
-        .get_link_by_name(&arena, name)
+        .get(&arena, &GetLink::by_name(name))
         .context(NetlinkSnafu {
             op: format!("look up {name}"),
         })?
@@ -253,18 +256,18 @@ pub(super) fn resolve_vlan_link(
 /// the moment it comes up (pinned by the netns tests) — so "deferred
 /// to the parent" is a success, not a failure to unwind over.
 pub(super) fn vlan_link_up(
-    manager: &mut SwitchManager,
+    manager: &mut Netlink,
     name: &str,
     op: &SystemOp,
 ) -> Result<(), SystemApplyError> {
     let index = resolve_link(manager, name)?.context(InterfaceNotFoundSnafu {
         name: name.to_string(),
     })?;
-    match manager.set_link(SetLink::new(index).up()) {
+    match manager.apply(&SetLink::new(index).up()) {
         Ok(()) => Ok(()),
-        Err(TransportError::Parse(ParseError::NetlinkError {
+        Err(NetlinkError::Kernel {
             errno: ENETDOWN, ..
-        })) => {
+        }) => {
             tracing::info!("{name}: parent is down; the kernel brings the vlan up with it");
             Ok(())
         }

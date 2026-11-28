@@ -127,8 +127,7 @@ async fn main() {
     let session_key = Arc::new(auth::HmacKey::generate());
     let mut store = ConfigStore::new(config, &config_path, publisher, pending_publisher);
 
-    let mut kernel =
-        state::KernelApply::new(netlink_arena::SwitchManager::new().expect("netlink init"));
+    let mut kernel = state::KernelApply::new(netlink_arena::Netlink::new().expect("netlink init"));
     // Converge the box to the running config. A config that manages
     // nothing converges trivially, so this is safe to run unconditionally.
     if let Err(e) = store.reapply(&mut kernel) {

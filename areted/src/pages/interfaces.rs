@@ -141,7 +141,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
     let start = std::time::Instant::now();
 
     let arena = Bump::new();
-    let ifaces = match sw.kernel.manager.dump_interfaces(&arena) {
+    let ifaces = match netlink_arena::dump_interfaces(&mut sw.kernel.manager, &arena) {
         Ok(i) => i,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -420,11 +420,11 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             // Re-read the port for the speed options; on failure fall back
             // to just the submitted value so the form stays usable.
             let arena = Bump::new();
-            let speed_opts = match sw
-                .kernel
-                .manager
-                .get_full_interface_by_name(&arena, &port_name)
-            {
+            let speed_opts = match netlink_arena::get_full_interface_by_name(
+                &mut sw.kernel.manager,
+                &arena,
+                &port_name,
+            ) {
                 Ok(Some(port)) => speed_options(&port),
                 _ => form
                     .speed
@@ -454,10 +454,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     // module — would be committed and persisted as a phantom entry.
     {
         let arena = Bump::new();
-        match sw
-            .kernel
-            .manager
-            .get_full_interface_by_name(&arena, &port_name)
+        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.manager, &arena, &port_name)
         {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -504,23 +501,21 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     };
 
     let arena = Bump::new();
-    let port = match sw
-        .kernel
-        .manager
-        .get_full_interface_by_name(&arena, &port_name)
-    {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            res.status_code(StatusCode::NOT_FOUND);
-            res.render(format!("port disappeared after apply: {port_name}"));
-            return;
-        }
-        Err(e) => {
-            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
-            res.render(format!("re-read: {e}"));
-            return;
-        }
-    };
+    let port =
+        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.manager, &arena, &port_name)
+        {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                res.status_code(StatusCode::NOT_FOUND);
+                res.render(format!("port disappeared after apply: {port_name}"));
+                return;
+            }
+            Err(e) => {
+                res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+                res.render(format!("re-read: {e}"));
+                return;
+            }
+        };
 
     // On success, retarget the swap from the form's dialog to the
     // table row, replacing it with the re-read state.

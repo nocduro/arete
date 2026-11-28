@@ -24,8 +24,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use itertools::Itertools;
-use netlink_arena::SwitchManager;
-use netlink_arena::error::TransportError;
+use netlink_arena::Netlink;
+use netlink_arena::error::Error as NetlinkError;
+use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
+use netlink_arena::protocol::rtnetlink::link::{DeleteLink, NewLink};
 use netlink_arena::types::BridgeVlanEntry;
 use snafu::prelude::*;
 
@@ -285,7 +287,7 @@ pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
 /// take the file half (hostname, shadow, the conf) down with it.
 pub fn read_current(
     files: &SystemFiles,
-    manager: Option<&mut SwitchManager>,
+    manager: Option<&mut Netlink>,
 ) -> Result<SystemState, SystemApplyError> {
     let links = manager.and_then(|m| match read_links(m) {
         Ok(links) => Some(links),
@@ -333,7 +335,7 @@ fn read_trimmed(path: &Path) -> Result<String, SystemApplyError> {
 
 fn execute_op(
     files: &SystemFiles,
-    manager: &mut Option<&mut SwitchManager>,
+    manager: &mut Option<&mut Netlink>,
     op: &SystemOp,
 ) -> Result<(), SystemApplyError> {
     match op {
@@ -353,7 +355,11 @@ fn execute_op(
                 name: bridge.clone(),
             })?;
             manager
-                .add_bridge_vlans_self(index, &[BridgeVlanEntry::trunk_tagged(*vid)])
+                .apply(&AddBridgeVlans {
+                    index,
+                    vlans: &[BridgeVlanEntry::trunk_tagged(*vid)],
+                    on_self: true,
+                })
                 .context(NetlinkSnafu { op: op.to_string() })
         }
         SystemOp::CreateVlanLink { name, parent, vid } => {
@@ -369,11 +375,11 @@ fn execute_op(
             // delete, and is left for create_vlan to report as EEXIST.
             if let Some(stale) = resolve_vlan_link(manager, name)? {
                 manager
-                    .delete_link(stale)
+                    .apply(&DeleteLink { index: stale })
                     .context(NetlinkSnafu { op: op.to_string() })?;
             }
             manager
-                .create_vlan(name, parent_index, *vid)
+                .apply(&NewLink::new(name).vlan(parent_index, *vid))
                 .context(NetlinkSnafu { op: op.to_string() })?;
             vlan_link_up(manager, name, op)
         }
@@ -389,7 +395,7 @@ fn execute_op(
             let manager = need_netlink(manager, op)?;
             match resolve_vlan_link(manager, name)? {
                 Some(index) => manager
-                    .delete_link(index)
+                    .apply(&DeleteLink { index })
                     .context(NetlinkSnafu { op: op.to_string() }),
                 // Already gone is the desired state, not a failure.
                 None => Ok(()),
@@ -401,7 +407,11 @@ fn execute_op(
                 name: bridge.clone(),
             })?;
             manager
-                .del_bridge_vlans_self(index, &[*vid])
+                .apply(&DelBridgeVlans {
+                    index,
+                    vids: &[*vid],
+                    on_self: true,
+                })
                 .context(NetlinkSnafu { op: op.to_string() })
         }
     }
@@ -412,9 +422,9 @@ fn execute_op(
 /// ops, so this only guards a future caller pairing an observed state
 /// with no manager.
 fn need_netlink<'a>(
-    manager: &'a mut Option<&mut SwitchManager>,
+    manager: &'a mut Option<&mut Netlink>,
     op: &SystemOp,
-) -> Result<&'a mut SwitchManager, SystemApplyError> {
+) -> Result<&'a mut Netlink, SystemApplyError> {
     manager
         .as_deref_mut()
         .context(NoNetlinkSnafu { op: op.to_string() })
@@ -514,7 +524,7 @@ impl SystemConfig {
     pub fn apply(
         &self,
         files: &SystemFiles,
-        mut manager: Option<&mut SwitchManager>,
+        mut manager: Option<&mut Netlink>,
     ) -> Result<(), SystemApplyError> {
         let actual = read_current(files, manager.as_deref_mut())?;
         let ops = plan(self, &actual);
@@ -562,7 +572,7 @@ pub enum SystemApplyError {
     DhcpcdReload { status: i32 },
 
     #[snafu(display("netlink: failed to {op}: {source}"))]
-    Netlink { op: String, source: TransportError },
+    Netlink { op: String, source: NetlinkError },
 
     #[snafu(display("cannot {op}: no netlink connection"))]
     NoNetlink { op: String },

@@ -19,7 +19,7 @@ use crate::converge::{bridge, ports};
 use crate::vlan::VlanList;
 use itertools::Itertools;
 
-use netlink_arena::SwitchManager;
+use netlink_arena::Netlink;
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 use std::time::Instant;
@@ -85,7 +85,7 @@ impl DataplaneConfig {
     }
 
     /// Drive the kernel to this desired state.
-    pub fn apply(&self, manager: &mut SwitchManager) -> Result<(), DataplaneError> {
+    pub fn apply(&self, manager: &mut Netlink) -> Result<(), DataplaneError> {
         let start = Instant::now();
 
         let current_bridges = bridge::read_kernel(manager)?;

@@ -1,9 +1,11 @@
 use crate::config::BRIDGE_NAME;
 use crate::config::dataplane::BridgeConfig;
 use netlink_arena::{
-    Bump, SwitchManager,
-    error::TransportError,
-    protocol::rtnetlink::link::{IFF_UP, LinkInfo, SetBridge, SetLink},
+    Bump, Netlink,
+    error::Error as NetlinkError,
+    protocol::rtnetlink::link::{
+        DeleteLink, DumpLinks, GetLink, IFF_UP, LinkInfo, NewLink, SetBridge, SetLink,
+    },
     types::LinkData,
 };
 use snafu::prelude::*;
@@ -12,25 +14,16 @@ use tracing::info;
 #[derive(Debug, Snafu)]
 pub enum BridgeError {
     #[snafu(display("Failed to read bridges from kernel"))]
-    Read { source: TransportError },
+    Read { source: NetlinkError },
 
     #[snafu(display("Failed to create bridge `{name}`"))]
-    Create {
-        source: TransportError,
-        name: String,
-    },
+    Create { source: NetlinkError, name: String },
 
     #[snafu(display("Failed to delete bridge `{name}`"))]
-    Delete {
-        source: TransportError,
-        name: String,
-    },
+    Delete { source: NetlinkError, name: String },
 
     #[snafu(display("Failed to modify bridge `{name}`"))]
-    Modify {
-        source: TransportError,
-        name: String,
-    },
+    Modify { source: NetlinkError, name: String },
 
     #[snafu(display("Interface `{name}` not found"))]
     InterfaceNotFound { name: String },
@@ -48,9 +41,9 @@ pub struct KernelBridge {
     pub admin_up: bool,
 }
 
-pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelBridge>, BridgeError> {
+pub fn read_kernel(manager: &mut Netlink) -> Result<Vec<KernelBridge>, BridgeError> {
     let arena = Bump::new();
-    let interfaces = manager.dump_links(&arena).context(ReadSnafu)?;
+    let interfaces = manager.get(&arena, &DumpLinks).context(ReadSnafu)?;
     Ok(interfaces
         .interfaces
         .iter()
@@ -67,7 +60,7 @@ pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelBridge>, Bri
 /// and a leftover would silently keep forwarding. Dev machines are
 /// protected by `manage_dataplane` defaulting off, not by this layer.
 pub fn reconcile(
-    manager: &mut SwitchManager,
+    manager: &mut Netlink,
     desired: &BridgeConfig,
     actual: &[KernelBridge],
 ) -> Result<(), BridgeError> {
@@ -109,62 +102,67 @@ impl<'a> TryFrom<&'a LinkInfo<'a>> for KernelBridge {
     }
 }
 
-fn create(manager: &mut SwitchManager, config: &BridgeConfig) -> Result<(), BridgeError> {
+fn create(manager: &mut Netlink, config: &BridgeConfig) -> Result<(), BridgeError> {
     info!("Creating bridge {BRIDGE_NAME}");
     manager
-        .create_bridge(BRIDGE_NAME, config.vlan_filtering)
+        .apply(
+            &NewLink::new(BRIDGE_NAME)
+                .bridge()
+                .vlan_filtering(config.vlan_filtering)
+                .up(),
+        )
         .context(CreateSnafu { name: BRIDGE_NAME })
 }
 
-fn set_up(manager: &mut SwitchManager, name: &str) -> Result<(), BridgeError> {
+fn set_up(manager: &mut Netlink, name: &str) -> Result<(), BridgeError> {
     info!("Bringing bridge {name} up");
     let arena = Bump::new();
     let bridge = manager
-        .get_link_by_name(&arena, name)
+        .get(&arena, &GetLink::by_name(name))
         .context(ReadSnafu)?
         .ok_or_else(|| BridgeError::InterfaceNotFound {
             name: name.to_string(),
         })?;
 
     manager
-        .set_link(SetLink::new(bridge.index).up())
+        .apply(&SetLink::new(bridge.index).up())
         .context(ModifySnafu {
             name: name.to_string(),
         })
 }
 
-fn set_vlan_filtering(
-    manager: &mut SwitchManager,
-    name: &str,
-    enabled: bool,
-) -> Result<(), BridgeError> {
+fn set_vlan_filtering(manager: &mut Netlink, name: &str, enabled: bool) -> Result<(), BridgeError> {
     info!("Setting vlan_filtering={enabled} on bridge {name}");
     let arena = Bump::new();
     let bridge = manager
-        .get_link_by_name(&arena, name)
+        .get(&arena, &GetLink::by_name(name))
         .context(ReadSnafu)?
         .ok_or_else(|| BridgeError::InterfaceNotFound {
             name: name.to_string(),
         })?;
 
     manager
-        .set_bridge(SetBridge::new(bridge.index).vlan_filtering(enabled))
+        .apply(&SetBridge::new(bridge.index).vlan_filtering(enabled))
         .context(ModifySnafu {
             name: name.to_string(),
         })
 }
 
-fn delete(manager: &mut SwitchManager, name: &str) -> Result<(), BridgeError> {
+fn delete(manager: &mut Netlink, name: &str) -> Result<(), BridgeError> {
     info!("Deleting bridge {}", name);
     let arena = Bump::new();
     let bridge = manager
-        .get_link_by_name(&arena, name)
+        .get(&arena, &GetLink::by_name(name))
         .context(ReadSnafu)?
         .ok_or_else(|| BridgeError::InterfaceNotFound {
             name: name.to_string(),
         })?;
 
-    manager.delete_link(bridge.index).context(DeleteSnafu {
-        name: name.to_string(),
-    })
+    manager
+        .apply(&DeleteLink {
+            index: bridge.index,
+        })
+        .context(DeleteSnafu {
+            name: name.to_string(),
+        })
 }

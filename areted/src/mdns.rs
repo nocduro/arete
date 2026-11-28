@@ -65,7 +65,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::time::{Duration, Instant};
 
-use netlink_arena::{Bump, NetlinkRouteSocket};
+use netlink_arena::protocol::rtnetlink::address::GetAddrs;
+use netlink_arena::{Bump, Netlink};
 use tokio::net::UdpSocket;
 
 const MDNS_PORT: u16 = 5353;
@@ -270,9 +271,9 @@ impl IfaceAddrs {
     /// failed, so the caller keeps the previous snapshot (and owns
     /// the operator-facing warning — it knows a new outage from the
     /// hundredth tick of an ongoing one).
-    fn read(netlink: &mut NetlinkRouteSocket, ifindex: u32) -> Option<Self> {
+    fn read(netlink: &mut Netlink, ifindex: u32) -> Option<Self> {
         let arena = Bump::new();
-        let addrs = match netlink.get_addrs(&arena, ifindex) {
+        let addrs = match netlink.get(&arena, &GetAddrs { index: ifindex }) {
             Ok(addrs) => addrs,
             Err(e) => {
                 tracing::debug!("mdns: address dump failed: {e}");
@@ -1082,7 +1083,7 @@ async fn responder(
         .map_err(std::io::Error::other)?;
 
     let mut names = Names::new(&hostname, https_port);
-    let mut netlink = NetlinkRouteSocket::new().map_err(std::io::Error::other)?;
+    let mut netlink = Netlink::new().map_err(std::io::Error::other)?;
     let mut addrs = IfaceAddrs::read(&mut netlink, ifindex).unwrap_or_default();
 
     let link = Link {

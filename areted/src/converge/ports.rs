@@ -26,11 +26,12 @@
 use std::collections::HashMap;
 
 use itertools::{EitherOrBoth, Itertools};
-use netlink_arena::error::TransportError;
-use netlink_arena::protocol::ethtool::link_mode::LinkModesConfig;
+use netlink_arena::error::Error as NetlinkError;
+use netlink_arena::protocol::ethtool::link_mode::{LinkModesConfig, SetLinkModes};
+use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
 use netlink_arena::protocol::rtnetlink::link::SetLink;
 use netlink_arena::types::BridgeVlanEntry;
-use netlink_arena::{Bump, SwitchManager};
+use netlink_arena::{Bump, Netlink};
 use snafu::prelude::*;
 
 use crate::config::dataplane::{Controller, ControllerId, KernelPortState, PortConfig, PortSpeed};
@@ -39,7 +40,7 @@ use crate::vlan::VlanList;
 #[derive(Debug, Snafu)]
 pub enum PortsError {
     #[snafu(display("Failed to read ports from kernel"))]
-    Read { source: TransportError },
+    Read { source: NetlinkError },
 
     #[snafu(display("Interface `{name}` not found"))]
     InterfaceNotFound { name: String },
@@ -48,7 +49,7 @@ pub enum PortsError {
     Apply {
         name: String,
         op: PortOp,
-        source: TransportError,
+        source: NetlinkError,
     },
 
     #[snafu(display(
@@ -298,16 +299,16 @@ fn validate_speeds(desired: &[&PortConfig], actual: &[&KernelPortState]) -> Vec<
     errors
 }
 
-fn execute_op(manager: &mut SwitchManager, op: &PortOp) -> Result<(), TransportError> {
+fn execute_op(manager: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
     match op {
         PortOp::SetController { index, master } => {
             let link = match master {
                 Some(id) => SetLink::new(*index).controller(*id),
                 None => SetLink::new(*index).nomaster(),
             };
-            manager.set_link(link)
+            manager.apply(&link)
         }
-        PortOp::SetMtu { index, mtu } => manager.set_link(SetLink::new(*index).mtu(*mtu)),
+        PortOp::SetMtu { index, mtu } => manager.apply(&SetLink::new(*index).mtu(*mtu)),
         PortOp::SetSpeed {
             index,
             speed,
@@ -319,7 +320,10 @@ fn execute_op(manager: &mut SwitchManager, op: &PortOp) -> Result<(), TransportE
                     advertise: advertise.as_slice(),
                 },
             };
-            manager.set_linkmodes(*index, &config)
+            manager.apply(&SetLinkModes {
+                index: *index,
+                config,
+            })
         }
         PortOp::SetAdminUp { index, up } => {
             let link = if *up {
@@ -327,14 +331,22 @@ fn execute_op(manager: &mut SwitchManager, op: &PortOp) -> Result<(), TransportE
             } else {
                 SetLink::new(*index).down()
             };
-            manager.set_link(link)
+            manager.apply(&link)
         }
-        PortOp::DeleteVlans { index, vids } => manager.del_bridge_vlans(*index, vids),
-        PortOp::AddVlans { index, entries } => manager.add_bridge_vlans(*index, entries),
+        PortOp::DeleteVlans { index, vids } => manager.apply(&DelBridgeVlans {
+            index: *index,
+            vids,
+            on_self: false,
+        }),
+        PortOp::AddVlans { index, entries } => manager.apply(&AddBridgeVlans {
+            index: *index,
+            vlans: entries,
+            on_self: false,
+        }),
     }
 }
 
-pub fn apply_plan(manager: &mut SwitchManager, plan: &PortPlan) -> Result<(), PortsError> {
+pub fn apply_plan(manager: &mut Netlink, plan: &PortPlan) -> Result<(), PortsError> {
     for op in &plan.ops {
         tracing::debug!(port = %plan.port_name, %op, "applying");
         execute_op(manager, op).context(ApplySnafu {
@@ -345,9 +357,9 @@ pub fn apply_plan(manager: &mut SwitchManager, plan: &PortPlan) -> Result<(), Po
     Ok(())
 }
 
-pub fn read_kernel(manager: &mut SwitchManager) -> Result<Vec<KernelPortState>, PortsError> {
+pub fn read_kernel(manager: &mut Netlink) -> Result<Vec<KernelPortState>, PortsError> {
     let arena = Bump::new();
-    let interfaces = manager.dump_interfaces(&arena).context(ReadSnafu)?;
+    let interfaces = netlink_arena::dump_interfaces(manager, &arena).context(ReadSnafu)?;
 
     let results = interfaces
         .iter()
@@ -475,7 +487,7 @@ fn plan_all(
 }
 
 pub fn reconcile_all(
-    manager: &mut SwitchManager,
+    manager: &mut Netlink,
     bridge_name: &str,
     desired_ports: &[PortConfig],
     actual_ports: &[KernelPortState],
