@@ -1,10 +1,13 @@
 // List the network interfaces: index, name, state, MTU and MAC.
 // Start here if you're new to the crate.
 //
+// Type annotations on what `get` returns are for readers; the compiler
+// infers them.
+//
 // Run with: cargo run --example interfaces
 // Needs no privileges.
 
-use netlink_arena::rtnetlink::link::{DumpLinks, IFF_UP};
+use netlink_arena::rtnetlink::link::{DumpLinks, IFF_UP, LinkDump, LinkInfo};
 use netlink_arena::{Bump, Netlink};
 
 fn main() -> Result<(), netlink_arena::error::Error> {
@@ -20,9 +23,10 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     // A "dump" asks the kernel for every object of one kind; DumpLinks
     // asks for every interface. `get` sends the request and returns the
     // parsed reply.
-    let links = netlink.get(&arena, &DumpLinks)?;
+    let links: LinkDump = netlink.get(&arena, &DumpLinks)?;
+    let interfaces: &[LinkInfo] = links.interfaces;
 
-    for link in links.interfaces.iter() {
+    for link in interfaces {
         // Admin state is what you set (`ip link set up`); operational
         // state is what the link is actually doing (e.g. no cable: Down).
         let admin = if link.flags & IFF_UP != 0 {
@@ -30,7 +34,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
         } else {
             "down"
         };
-        let mac = link.mac.map_or("-".to_string(), |m| m.to_string());
+        let mac: String = link.mac.map_or("-".to_string(), |m| m.to_string());
         println!(
             "{:>3} {:<16} admin={:<4} oper={:<14} mtu={:<5} mac={}",
             link.index,

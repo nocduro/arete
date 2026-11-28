@@ -5,6 +5,9 @@
 // grow, so the rate is the difference between two readings divided by
 // the time between them.
 //
+// Type annotations on what `get` returns are for readers; the compiler
+// infers them.
+//
 // Run with: cargo run --example throughput
 // Needs no privileges. Ctrl+C to quit.
 
@@ -13,7 +16,7 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use netlink_arena::rtnetlink::link::DumpLinks;
+use netlink_arena::rtnetlink::link::{DumpLinks, LinkDump, LinkInfo};
 use netlink_arena::types::LinkStats;
 use netlink_arena::{Bump, Netlink};
 
@@ -32,7 +35,8 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     let mut lines_printed = 0;
 
     loop {
-        let links = netlink.get(&arena, &DumpLinks)?;
+        let links: LinkDump = netlink.get(&arena, &DumpLinks)?;
+        let interfaces: &[LinkInfo] = links.interfaces;
         let now = Instant::now();
         let seconds = now.duration_since(prev_time).as_secs_f64();
 
@@ -50,7 +54,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
         .unwrap();
         lines_printed = 1;
 
-        for link in links.interfaces.iter() {
+        for link in interfaces {
             // Interfaces without counters (rare) have no stats.
             let Some(stats) = link.stats else { continue };
             // The first reading of an interface has nothing to compare to.
