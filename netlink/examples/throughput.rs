@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 
 use bumpalo::Bump;
 
+use netlink_arena::Netlink;
 use netlink_arena::error::Error;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::{
     DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK,
 };
-use netlink_arena::transport::sync_socket::NetlinkSocket;
 use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 const INTERVAL: Duration = Duration::from_millis(250);
@@ -75,8 +75,8 @@ impl<'a> AttributeVisitor for SampleVisitor<'a> {
     }
 }
 
-fn dump_and_parse<'a>(sock: &mut NetlinkSocket, arena: &'a Bump) -> Vec<Sample<'a>> {
-    let raw = sock.request(&DumpLinks).expect("link dump failed");
+fn dump_and_parse<'a>(nl: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
+    let raw = nl.reply(&DumpLinks).expect("link dump failed");
 
     let mut out = Vec::new();
     for_each_message(raw, |header, payload| {
@@ -102,8 +102,7 @@ fn dump_and_parse<'a>(sock: &mut NetlinkSocket, arena: &'a Bump) -> Vec<Sample<'
 }
 
 fn main() {
-    let mut sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
-        .expect("failed to create socket (need root?)");
+    let mut sock = Netlink::new().expect("failed to open netlink sockets");
 
     // Prior sample keyed by name. Owned String so it outlives the arena,
     // which is reset (not dropped) each iteration. Keys are reused across

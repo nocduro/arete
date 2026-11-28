@@ -3,20 +3,18 @@
 // Example: cargo run --example capture -- desktop
 // Requires root or CAP_NET_ADMIN.
 
-use netlink_arena::protocol::devlink::DEVLINK_GENL_NAME;
 use netlink_arena::protocol::devlink::port::DumpDevlinkPorts;
 use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
 use netlink_arena::protocol::ethtool::link_mode::DumpLinkModes;
-use netlink_arena::protocol::genetlink::{GenlMessage, ResolveFamily, parse_family_id};
-use netlink_arena::protocol::netlink::Request;
+use netlink_arena::protocol::genetlink::ResolveFamily;
 use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
 use netlink_arena::protocol::rtnetlink::link::DumpLinks;
-use netlink_arena::transport::sync_socket::NetlinkSocket;
+use netlink_arena::{Netlink, Request};
 
 /// Send `req` and save the raw reply as `testdata/<name>.fixture`.
-fn capture(sock: &mut NetlinkSocket, name: &str, req: &impl Request) -> Vec<u8> {
-    let bytes = sock
-        .request(req)
+fn capture(nl: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
+    let bytes = nl
+        .reply(req)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
         .to_vec();
     let path = format!("testdata/{name}.fixture");
@@ -34,51 +32,29 @@ fn main() {
 
     std::fs::create_dir_all("testdata").unwrap();
 
-    // --- NETLINK_ROUTE: link dump, bridge VLAN dump ---
-    let mut route_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
-        .expect("failed to create route socket (need root?)");
-    capture(&mut route_sock, &format!("{prefix}_link_dump"), &DumpLinks);
+    let mut nl = Netlink::new().expect("failed to open netlink sockets");
+    capture(&mut nl, &format!("{prefix}_link_dump"), &DumpLinks);
     capture(
-        &mut route_sock,
+        &mut nl,
         &format!("{prefix}_bridge_vlan_dump"),
         &DumpBridgeVlans,
     );
-
-    // --- NETLINK_GENERIC: family resolution, ethtool, devlink ---
-    let mut genl_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_GENERIC)
-        .expect("failed to create generic netlink socket");
-    let family_bytes = capture(
-        &mut genl_sock,
+    capture(
+        &mut nl,
         &format!("{prefix}_genetlink_family"),
         &ResolveFamily {
             name: ETHTOOL_GENL_NAME,
         },
     );
-    let family_id = parse_family_id(&family_bytes).expect("failed to parse family id");
-    eprintln!("ethtool family_id: {family_id}");
     capture(
-        &mut genl_sock,
+        &mut nl,
         &format!("{prefix}_ethtool_linkmodes"),
-        &GenlMessage {
-            family_id,
-            cmd: &DumpLinkModes,
-        },
+        &DumpLinkModes,
     );
-
-    let reply = genl_sock
-        .request(&ResolveFamily {
-            name: DEVLINK_GENL_NAME,
-        })
-        .expect("devlink family resolution failed");
-    let family_id = parse_family_id(reply).expect("failed to parse family id");
-    eprintln!("devlink family_id: {family_id}");
     capture(
-        &mut genl_sock,
+        &mut nl,
         &format!("{prefix}_devlink_port_dump"),
-        &GenlMessage {
-            family_id,
-            cmd: &DumpDevlinkPorts,
-        },
+        &DumpDevlinkPorts,
     );
 
     eprintln!("\nall fixtures written to testdata/");

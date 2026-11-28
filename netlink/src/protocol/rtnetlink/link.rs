@@ -385,7 +385,9 @@ fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
 pub struct DumpLinks;
 
 impl Request for DumpLinks {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = LinkDump<'a>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             IfInfoMsg {
                 family: AF_UNSPEC,
@@ -398,6 +400,10 @@ impl Request for DumpLinks {
             .write_to(buf);
         });
     }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<LinkDump<'a>, Error> {
+        parse_link_dump(arena, reply)
+    }
 }
 
 /// RTM_GETLINK for one link, by index (`ifinfomsg.ifi_index`) or by name
@@ -407,7 +413,9 @@ pub struct GetLink<'a> {
 }
 
 impl Request for GetLink<'_> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = Option<LinkInfo<'a>>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETLINK, NLM_F_REQUEST, seq, |buf| {
             let index = match self.target {
                 Target::Index(i) => i as i32,
@@ -433,6 +441,10 @@ impl Request for GetLink<'_> {
             Target::Index(_) => Ok(()),
             Target::Name(name) => check_ifname(name),
         }
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Option<LinkInfo<'a>>, Error> {
+        parse_link_get(arena, reply)
     }
 }
 
@@ -540,7 +552,9 @@ impl<'a> NewLink<'a, Generic> {
         }
     }
 
-    /// Transition to a bridge-specific builder.
+    /// Transition to a bridge-specific builder. Create bridges with
+    /// `.up()`: an admin-down bridge forwards nothing, and with no lower
+    /// device the up can't fail.
     pub fn bridge(self) -> NewLink<'a, Bridge> {
         NewLink {
             name: self.name,
@@ -552,7 +566,9 @@ impl<'a> NewLink<'a, Generic> {
         }
     }
 
-    /// Transition to a dummy-kind builder.
+    /// Transition to a dummy-kind builder: a software netdev that takes
+    /// the same attribute and enslavement operations a physical port does,
+    /// used as a port stand-in for tests in a network namespace.
     pub fn dummy(self) -> NewLink<'a, Dummy> {
         NewLink {
             name: self.name,
@@ -567,6 +583,10 @@ impl<'a> NewLink<'a, Generic> {
     /// `parent_index` is an ifindex, not a name, because the caller has
     /// already resolved the parent to decide it exists — the same reason
     /// [`SetLink::controller`] takes one.
+    ///
+    /// Leave a vlan admin-down at create: asking for IFF_UP fails with
+    /// ENETDOWN while the parent is down. Up it afterwards (the kernel also
+    /// ups every vlan when its lower device comes up).
     pub fn vlan(self, parent_index: u32, vid: u16) -> NewLink<'a, Vlan> {
         NewLink {
             name: self.name,
@@ -589,7 +609,9 @@ impl<'a> NewLink<'a, Bridge> {
 }
 
 impl Request for NewLink<'_, Bridge> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         self.message(buf, seq, |buf| {
             nested(buf, IFLA_LINKINFO, |buf| {
                 write_attr_str(buf, IFLA_INFO_KIND, "bridge");
@@ -605,10 +627,16 @@ impl Request for NewLink<'_, Bridge> {
     fn validate(&self) -> Result<(), Error> {
         check_ifname(self.name)
     }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 impl Request for NewLink<'_, Dummy> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         self.message(buf, seq, |buf| {
             nested(buf, IFLA_LINKINFO, |buf| {
                 write_attr_str(buf, IFLA_INFO_KIND, "dummy");
@@ -619,12 +647,18 @@ impl Request for NewLink<'_, Dummy> {
     fn validate(&self) -> Result<(), Error> {
         check_ifname(self.name)
     }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 /// No IFLA_VLAN_PROTOCOL is written: the kernel defaults to 802.1Q, which
 /// is the only protocol a management VLAN uses here.
 impl Request for NewLink<'_, Vlan> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         self.message(buf, seq, |buf| {
             // The lower device.
             write_attr_u32(buf, IFLA_LINK, self.kind.parent);
@@ -639,6 +673,10 @@ impl Request for NewLink<'_, Vlan> {
 
     fn validate(&self) -> Result<(), Error> {
         check_ifname(self.name)
+    }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
     }
 }
 
@@ -692,7 +730,9 @@ impl SetLink {
 }
 
 impl Request for SetLink {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             let (flags, change) = match self.up {
                 Some(true) => (IFF_UP, IFF_UP),
@@ -718,6 +758,10 @@ impl Request for SetLink {
                 write_attr_u32(buf, IFLA_MASTER, master);
             }
         });
+    }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
     }
 }
 
@@ -751,7 +795,9 @@ impl SetBridge {
 }
 
 impl Request for SetBridge {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             let ifinfo = IfInfoMsg {
                 family: AF_UNSPEC,
@@ -774,6 +820,10 @@ impl Request for SetBridge {
             });
         });
     }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 /// RTM_DELLINK: delete the link with this index.
@@ -782,7 +832,9 @@ pub struct DeleteLink {
 }
 
 impl Request for DeleteLink {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             IfInfoMsg {
                 family: AF_UNSPEC,
@@ -795,11 +847,10 @@ impl Request for DeleteLink {
             .write_to(buf);
         });
     }
-}
 
-/// Parse an RTM_NEWLINK/SETLINK/DELLINK response (ACK or error).
-pub fn parse_link_ack(data: &[u8]) -> Result<(), Error> {
-    parse_ack(data)
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 /// Parse a single-interface RTM_GETLINK response.

@@ -6,6 +6,7 @@ use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
+use crate::protocol::ethtool::ETHTOOL_GENL_NAME;
 use crate::protocol::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
@@ -350,6 +351,8 @@ pub struct DumpLinkModes;
 impl GenlCommand for DumpLinkModes {
     const CMD: u8 = ETHTOOL_MSG_LINKMODES_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    const FAMILY: &'static str = ETHTOOL_GENL_NAME;
+    type Reply<'a> = EthtoolLinkModeDump<'a>;
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_ethtool_header(
             buf,
@@ -357,6 +360,10 @@ impl GenlCommand for DumpLinkModes {
             None,
             ETHTOOL_FLAG_COMPACT_BITSETS,
         );
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<EthtoolLinkModeDump<'a>, Error> {
+        parse_linkmodes_dump(arena, reply)
     }
 }
 
@@ -369,6 +376,8 @@ pub struct GetLinkModes<'a> {
 impl GenlCommand for GetLinkModes<'_> {
     const CMD: u8 = ETHTOOL_MSG_LINKMODES_GET;
     const FLAGS: u16 = NLM_F_REQUEST;
+    const FAMILY: &'static str = ETHTOOL_GENL_NAME;
+    type Reply<'a> = Option<EthtoolLinkMode<'a>>;
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_ethtool_header(
             buf,
@@ -380,6 +389,10 @@ impl GenlCommand for GetLinkModes<'_> {
 
     fn validate(&self) -> Result<(), Error> {
         check_ethtool_target(self.target)
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
+        parse_linkmodes_get(arena, reply)
     }
 }
 
@@ -415,7 +428,8 @@ pub enum LinkModesConfig<'a> {
 pub const MAX_ADVERTISE_BITS: usize = (u16::MAX as usize - 2 * NL_ATTR_HEADER_SIZE) / 16;
 
 /// ETHTOOL_MSG_LINKMODES_SET for one interface by index. NLM_F_ACK is
-/// required (see its doc).
+/// required (see its doc). The kernel no-ops a request identical to the
+/// current state; on a real change drivers like mlxsw bounce the port.
 pub struct SetLinkModes<'a> {
     pub index: u32,
     pub config: LinkModesConfig<'a>,
@@ -424,6 +438,8 @@ pub struct SetLinkModes<'a> {
 impl GenlCommand for SetLinkModes<'_> {
     const CMD: u8 = ETHTOOL_MSG_LINKMODES_SET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    const FAMILY: &'static str = ETHTOOL_GENL_NAME;
+    type Reply<'a> = ();
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_ethtool_header(
             buf,
@@ -451,12 +467,10 @@ impl GenlCommand for SetLinkModes<'_> {
             _ => Ok(()),
         }
     }
-}
 
-/// Parse a LINKMODES_SET response: an NLMSG_ERROR where code=0 is the
-/// success ACK. Returns `Ok(())` on success.
-pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), Error> {
-    parse_ack(data)
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 /// Parse a single-interface ethtool linkmodes response.

@@ -8,7 +8,7 @@ use netlink_arena::protocol::ethtool::fec::{FecConfig, GetFec, SetFec};
 use netlink_arena::protocol::ethtool::link_mode::{
     ETHTOOL_DEV_NAME_MAX, GetLinkModes, LinkModesConfig, MAX_ADVERTISE_BITS, SetLinkModes,
 };
-use netlink_arena::protocol::genetlink::{GenlMessage, ResolveFamily};
+use netlink_arena::protocol::genetlink::ResolveFamily;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::bridge_vlan::{
     AddBridgeVlans, DelBridgeVlans, MAX_VLANS_PER_REQUEST,
@@ -24,15 +24,8 @@ fn rejected(req: &impl Request) -> bool {
 fn writes(req: &impl Request) -> Vec<u8> {
     req.validate().unwrap();
     let mut buf = Vec::new();
-    req.write(&mut buf, 1);
+    req.write(&mut buf, 1, 0x14);
     buf
-}
-
-fn genl<C: netlink_arena::protocol::genetlink::GenlCommand>(cmd: &C) -> GenlMessage<'_, C> {
-    GenlMessage {
-        family_id: 0x14,
-        cmd,
-    }
 }
 
 #[test]
@@ -105,14 +98,14 @@ fn advertise_bit_limit() {
         index: 1,
         config: LinkModesConfig::Auto { advertise: &bits },
     };
-    writes(&genl(&at));
+    writes(&at);
 
     let bits: Vec<u32> = (0..=MAX_ADVERTISE_BITS as u32).collect();
     let over = SetLinkModes {
         index: 1,
         config: LinkModesConfig::Auto { advertise: &bits },
     };
-    assert!(rejected(&genl(&over)));
+    assert!(rejected(&over));
 }
 
 #[test]
@@ -120,15 +113,15 @@ fn ethtool_requests_check_names() {
     // Alternative names up to 127 bytes are valid ethtool lookups.
     let longest = "a".repeat(ETHTOOL_DEV_NAME_MAX);
     let over = "a".repeat(ETHTOOL_DEV_NAME_MAX + 1);
-    writes(&genl(&GetLinkModes {
+    writes(&GetLinkModes {
         target: Target::Name(&longest),
-    }));
-    assert!(rejected(&genl(&GetLinkModes {
+    });
+    assert!(rejected(&GetLinkModes {
         target: Target::Name(&over)
-    })));
-    assert!(rejected(&genl(&GetFec {
+    }));
+    assert!(rejected(&GetFec {
         target: Target::Name("lo\0junk")
-    })));
+    }));
     assert!(SetFec::new(&longest, FecConfig::Auto).is_ok());
     assert!(matches!(
         SetFec::new(&over, FecConfig::Auto),
@@ -147,13 +140,13 @@ fn genl_family_name_limit() {
 #[test]
 fn devlink_handle_limits() {
     let longest = "a".repeat(ATTR_STR_MAX);
-    writes(&genl(&GetDevlinkPort {
+    writes(&GetDevlinkPort {
         handle: DevlinkHandle {
             bus_name: "pci",
             dev_name: &longest,
         },
         port_index: 0,
-    }));
+    });
 
     let over = "a".repeat(ATTR_STR_MAX + 1);
     for (bus, dev) in [
@@ -161,12 +154,12 @@ fn devlink_handle_limits() {
         ("pci\0x", "0000:03:00.0"),
         ("", "d"),
     ] {
-        assert!(rejected(&genl(&GetDevlinkPort {
+        assert!(rejected(&GetDevlinkPort {
             handle: DevlinkHandle {
                 bus_name: bus,
                 dev_name: dev,
             },
             port_index: 0,
-        })));
+        }));
     }
 }

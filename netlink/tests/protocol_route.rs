@@ -104,7 +104,7 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_route_dump_request_valid() {
     let mut buf = Vec::new();
-    DumpRoutes.write(&mut buf, 1);
+    DumpRoutes.write(&mut buf, 1, 0);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.len as usize, buf.len());

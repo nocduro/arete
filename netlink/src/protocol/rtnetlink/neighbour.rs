@@ -164,7 +164,9 @@ impl AttributeVisitor for NeighAttrVisitor {
 pub struct DumpNeighbours;
 
 impl Request for DumpNeighbours {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = BVec<'a, NeighInfo>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             let msg = NdMsg {
                 family: AF_UNSPEC,
@@ -177,6 +179,10 @@ impl Request for DumpNeighbours {
             };
             msg.write_to(buf);
         });
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
+        parse_neigh_dump(arena, reply)
     }
 }
 
@@ -193,7 +199,9 @@ pub struct GetNeighbours {
 }
 
 impl Request for GetNeighbours {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = BVec<'a, NeighInfo>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             let msg = NdMsg {
                 family: AF_UNSPEC,
@@ -208,6 +216,10 @@ impl Request for GetNeighbours {
 
             write_attr_u32(buf, NDA_IFINDEX, self.index);
         });
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
+        parse_neigh_dump(arena, reply)
     }
 }
 

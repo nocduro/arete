@@ -11,12 +11,8 @@ use netlink_arena::types::{Duplex, Target};
 const FAKE_FAMILY_ID: u16 = 0x15;
 
 /// Write `cmd` addressed to the fake family with sequence number `seq`.
-fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl GenlCommand) {
-    GenlMessage {
-        family_id: FAKE_FAMILY_ID,
-        cmd,
-    }
-    .write(buf, seq);
+fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl Request) {
+    cmd.write(buf, seq, FAKE_FAMILY_ID);
 }
 
 // ---- Helper to build a synthetic ethtool linkmodes response ----
@@ -374,10 +370,7 @@ fn parse_linkmodes_compact_huge_size_is_capped() {
 
 #[test]
 fn parse_linkmodes_set_empty_is_truncated() {
-    assert!(matches!(
-        parse_linkmodes_set_response(&[]),
-        Err(Error::TruncatedMessage)
-    ));
+    assert!(matches!(parse_ack(&[]), Err(Error::TruncatedMessage)));
 }
 
 #[test]

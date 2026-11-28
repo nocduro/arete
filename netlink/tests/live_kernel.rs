@@ -8,7 +8,12 @@
 // kernel is guaranteed to have.
 
 use bumpalo::Bump;
-use netlink_arena::NetlinkRouteSocket;
+use netlink_arena::Netlink;
+use netlink_arena::protocol::rtnetlink::address::{DumpAddrs, GetAddrs};
+use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
+use netlink_arena::protocol::rtnetlink::link::DumpLinks;
+use netlink_arena::protocol::rtnetlink::neighbour::{DumpNeighbours, GetNeighbours};
+use netlink_arena::protocol::rtnetlink::route::DumpRoutes;
 
 const LOOPBACK: u32 = 1;
 /// An ifindex no real system will have assigned.
@@ -16,9 +21,9 @@ const BOGUS_IFINDEX: u32 = 0x7fff_fff0;
 
 #[test]
 fn get_addrs_filters_by_index() {
-    let mut sock = NetlinkRouteSocket::new().unwrap();
+    let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
-    let addrs = sock.get_addrs(&arena, LOOPBACK).unwrap();
+    let addrs = nl.get(&arena, &GetAddrs { index: LOOPBACK }).unwrap();
     // Without strict checking this dump would include every interface's
     // addresses (this is how loopback ended up in mDNS answers).
     assert!(addrs.iter().all(|a| a.index == LOOPBACK));
@@ -26,18 +31,26 @@ fn get_addrs_filters_by_index() {
 
 #[test]
 fn get_addrs_unknown_ifindex_is_enodev() {
-    let mut sock = NetlinkRouteSocket::new().unwrap();
+    let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
     // Only a strict-checking kernel validates the ifindex; without it
     // this would "succeed" with an unfiltered dump.
-    assert!(sock.get_addrs(&arena, BOGUS_IFINDEX).is_err());
+    assert!(
+        nl.get(
+            &arena,
+            &GetAddrs {
+                index: BOGUS_IFINDEX
+            }
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn get_neighbours_filters_by_index() {
-    let mut sock = NetlinkRouteSocket::new().unwrap();
+    let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
-    let neighs = sock.get_neighbours(&arena, LOOPBACK).unwrap();
+    let neighs = nl.get(&arena, &GetNeighbours { index: LOOPBACK }).unwrap();
     assert!(neighs.iter().all(|n| n.ifindex == LOOPBACK));
 }
 
@@ -46,14 +59,14 @@ fn get_neighbours_filters_by_index() {
 // than in the daemon.
 #[test]
 fn full_dumps_survive_strict_checking() {
-    let mut sock = NetlinkRouteSocket::new().unwrap();
+    let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
-    let links = sock.dump_links(&arena).unwrap();
+    let links = nl.get(&arena, &DumpLinks).unwrap();
     assert!(!links.interfaces.is_empty()); // at least lo
-    sock.dump_addrs(&arena).unwrap();
-    sock.dump_routes(&arena).unwrap();
-    sock.dump_neighbours(&arena).unwrap();
-    sock.dump_bridge_vlans(&arena).unwrap();
+    nl.get(&arena, &DumpAddrs).unwrap();
+    nl.get(&arena, &DumpRoutes).unwrap();
+    nl.get(&arena, &DumpNeighbours).unwrap();
+    nl.get(&arena, &DumpBridgeVlans).unwrap();
 }
 
 // Extended ACKs are enabled alongside strict checking. A dump carrying
@@ -69,7 +82,8 @@ fn rejected_request_carries_the_kernels_reason() {
 
     struct BogusLinkDump;
     impl Request for BogusLinkDump {
-        fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+        type Reply<'a> = ();
+        fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
             message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
                 IfInfoMsg {
                     family: 0,
@@ -83,11 +97,14 @@ fn rejected_request_carries_the_kernels_reason() {
                 write_attr(buf, 0x3f00, &[]);
             });
         }
+        fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+            parse_ack(reply)
+        }
     }
 
-    let mut sock = NetlinkRouteSocket::new().unwrap();
+    let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
-    let reply = sock.request(&BogusLinkDump).unwrap();
+    let reply = nl.reply(&BogusLinkDump).unwrap();
     match parse_link_dump(&arena, reply) {
         Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, EINVAL);
@@ -105,23 +122,17 @@ fn rejected_request_carries_the_kernels_reason() {
 // message to its ENODEV, so it can't serve as this test.)
 #[test]
 fn ethtool_lookup_of_a_missing_name_carries_the_kernels_reason() {
-    use netlink_arena::NetlinkGenericSocket;
     use netlink_arena::error::Error;
-    use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
     use netlink_arena::protocol::ethtool::link_mode::{GetLinkModes, parse_linkmodes_get};
     use netlink_arena::protocol::netlink::parse_ack;
     use netlink_arena::sys::ENODEV;
     use netlink_arena::types::Target;
 
-    let mut sock = NetlinkGenericSocket::new().unwrap();
-    let family_id = sock.resolve_family(ETHTOOL_GENL_NAME).unwrap();
-    let reply = sock
-        .genl_request(
-            family_id,
-            &GetLinkModes {
-                target: Target::Name("definitely-not-a-nic"),
-            },
-        )
+    let mut nl = Netlink::new().unwrap();
+    let reply = nl
+        .reply(&GetLinkModes {
+            target: Target::Name("definitely-not-a-nic"),
+        })
         .unwrap();
 
     match parse_ack(reply) {

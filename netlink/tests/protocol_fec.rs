@@ -11,12 +11,8 @@ use netlink_arena::types::Target;
 const FAKE_FAMILY_ID: u16 = 0x15;
 
 /// Write `cmd` addressed to the fake family with sequence number `seq`.
-fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl GenlCommand) {
-    GenlMessage {
-        family_id: FAKE_FAMILY_ID,
-        cmd,
-    }
-    .write(buf, seq);
+fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl Request) {
+    cmd.write(buf, seq, FAKE_FAMILY_ID);
 }
 
 // ---- Helpers ----
@@ -476,20 +472,20 @@ fn set_fec_manual_unknown_is_an_error() {
 #[test]
 fn parse_fec_set_ack_success() {
     let buf = build_error_response(0);
-    assert!(parse_fec_set_response(&buf).is_ok());
+    assert!(parse_ack(&buf).is_ok());
 }
 
 #[test]
 fn parse_fec_set_einval() {
     let buf = build_error_response(-22);
-    let result = parse_fec_set_response(&buf);
+    let result = parse_ack(&buf);
     assert!(matches!(result, Err(Error::Kernel { errno: EINVAL, .. })));
 }
 
 #[test]
 fn parse_fec_set_eopnotsupp() {
     let buf = build_error_response(-95);
-    let result = parse_fec_set_response(&buf);
+    let result = parse_ack(&buf);
     assert!(matches!(
         result,
         Err(Error::Kernel {
@@ -501,8 +497,5 @@ fn parse_fec_set_eopnotsupp() {
 
 #[test]
 fn parse_fec_set_empty_is_truncated() {
-    assert!(matches!(
-        parse_fec_set_response(&[]),
-        Err(Error::TruncatedMessage)
-    ));
+    assert!(matches!(parse_ack(&[]), Err(Error::TruncatedMessage)));
 }

@@ -49,7 +49,7 @@ fn with_done(mut buf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn build_bridge_vlan_dump_request_valid() {
     let mut buf = Vec::new();
-    DumpBridgeVlans.write(&mut buf, 1);
+    DumpBridgeVlans.write(&mut buf, 1, 0);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_GETLINK);
@@ -160,7 +160,7 @@ fn build_vlan_add_tagged() {
         vlans: &[BridgeVlanEntry { vid: 100, flags: 0 }],
         on_self: false,
     }
-    .write(&mut buf, 1);
+    .write(&mut buf, 1, 0);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_SETLINK);
@@ -189,7 +189,7 @@ fn build_vlan_add_pvid_untagged() {
         vlans: &[BridgeVlanEntry { vid: 50, flags }],
         on_self: false,
     }
-    .write(&mut buf, 2);
+    .write(&mut buf, 2, 0);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_SETLINK);
@@ -207,7 +207,7 @@ fn build_vlan_del_request_valid() {
         vids: &[200],
         on_self: false,
     }
-    .write(&mut buf, 3);
+    .write(&mut buf, 3, 0);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_DELLINK);
@@ -237,7 +237,7 @@ fn build_vlan_add_on_self_carries_the_flags_attr() {
         vlans: &[BridgeVlanEntry { vid: 100, flags: 0 }],
         on_self: true,
     }
-    .write(&mut buf, 1);
+    .write(&mut buf, 1, 0);
 
     // af_spec nest header (4), then the flags attr: header (4) + u16
     // payload, padded to 4.
@@ -266,7 +266,7 @@ fn build_vlan_del_on_self_carries_the_flags_attr() {
         vids: &[200],
         on_self: true,
     }
-    .write(&mut buf, 1);
+    .write(&mut buf, 1, 0);
 
     let hdr = NlMsgHeader::read_from(&buf).unwrap();
     assert_eq!(hdr.r#type, RTM_DELLINK);

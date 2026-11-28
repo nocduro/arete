@@ -11,19 +11,15 @@
 //   link_single_<arg>.fixture
 //   ethtool_linkmodes_single_<arg>.fixture
 
-use netlink_arena::Bump;
-use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
 use netlink_arena::protocol::ethtool::link_mode::*;
-use netlink_arena::protocol::genetlink::{GenlMessage, ResolveFamily, parse_family_id};
-use netlink_arena::protocol::netlink::Request;
 use netlink_arena::protocol::rtnetlink::link::*;
-use netlink_arena::transport::sync_socket::NetlinkSocket;
 use netlink_arena::types::Target;
+use netlink_arena::{Bump, Netlink, Request};
 
 /// Send `req` and save the raw reply as `testdata/<name>.fixture`.
-fn capture(sock: &mut NetlinkSocket, name: &str, req: &impl Request) -> Vec<u8> {
-    let bytes = sock
-        .request(req)
+fn capture(nl: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
+    let bytes = nl
+        .reply(req)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
         .to_vec();
     let path = format!("testdata/{name}.fixture");
@@ -46,16 +42,10 @@ fn main() {
         Err(_) => Target::Name(&arg),
     };
 
-    // --- Route socket (link + bridge VLAN) ---
-    let mut route_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_ROUTE)
-        .expect("failed to create route socket (need root?)");
+    let mut nl = Netlink::new().expect("failed to open netlink sockets");
 
     // --- Link get ---
-    let link_bytes = capture(
-        &mut route_sock,
-        &format!("link_single_{arg}"),
-        &GetLink { target },
-    );
+    let link_bytes = capture(&mut nl, &format!("link_single_{arg}"), &GetLink { target });
 
     let arena = Bump::new();
     let link = parse_link_get(&arena, &link_bytes).expect("link parse failed");
@@ -84,26 +74,11 @@ fn main() {
         }
     }
 
-    // --- Generic netlink socket (ethtool) ---
-    let mut genl_sock = NetlinkSocket::new(netlink_arena::sys::NETLINK_GENERIC)
-        .expect("failed to create generic netlink socket");
-
-    let reply = genl_sock
-        .request(&ResolveFamily {
-            name: ETHTOOL_GENL_NAME,
-        })
-        .expect("family resolution failed");
-    let family_id = parse_family_id(reply).expect("failed to parse family id");
-    eprintln!("ethtool family_id: {family_id}");
-
     // --- Ethtool linkmodes get ---
     let eth_bytes = capture(
-        &mut genl_sock,
+        &mut nl,
         &format!("ethtool_linkmodes_single_{arg}"),
-        &GenlMessage {
-            family_id,
-            cmd: &GetLinkModes { target },
-        },
+        &GetLinkModes { target },
     );
 
     let arena2 = Bump::new();

@@ -176,7 +176,9 @@ impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
 pub struct DumpAddrs;
 
 impl Request for DumpAddrs {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = BVec<'a, AddrInfo<'a>>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             let msg = IfAddrMsg {
                 family: AF_UNSPEC,
@@ -187,6 +189,10 @@ impl Request for DumpAddrs {
             };
             msg.write_to(buf);
         });
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
+        parse_addr_dump(arena, reply)
     }
 }
 
@@ -201,7 +207,9 @@ pub struct GetAddrs {
 }
 
 impl Request for GetAddrs {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = BVec<'a, AddrInfo<'a>>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             let msg = IfAddrMsg {
                 family: AF_UNSPEC,
@@ -212,6 +220,10 @@ impl Request for GetAddrs {
             };
             msg.write_to(buf);
         });
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
+        parse_addr_dump(arena, reply)
     }
 }
 

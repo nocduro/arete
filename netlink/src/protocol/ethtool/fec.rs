@@ -18,6 +18,7 @@ use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
+use crate::protocol::ethtool::ETHTOOL_GENL_NAME;
 use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_nomask};
 use crate::protocol::ethtool::link_mode::{
     ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME, check_ethtool_target,
@@ -242,7 +243,13 @@ pub struct DumpFec;
 impl GenlCommand for DumpFec {
     const CMD: u8 = ETHTOOL_MSG_FEC_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    const FAMILY: &'static str = ETHTOOL_GENL_NAME;
+    type Reply<'a> = BVec<'a, EthtoolFec<'a>>;
     fn attrs(&self, _buf: &mut Vec<u8>) {}
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
+        parse_fec_dump(arena, reply)
+    }
 }
 
 /// ETHTOOL_MSG_FEC_GET for one interface. The kernel returns one reply,
@@ -254,12 +261,18 @@ pub struct GetFec<'a> {
 impl GenlCommand for GetFec<'_> {
     const CMD: u8 = ETHTOOL_MSG_FEC_GET;
     const FLAGS: u16 = NLM_F_REQUEST;
+    const FAMILY: &'static str = ETHTOOL_GENL_NAME;
+    type Reply<'a> = Option<EthtoolFec<'a>>;
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_ethtool_header(buf, ETHTOOL_A_FEC_HEADER, Some(self.target), 0);
     }
 
     fn validate(&self) -> Result<(), Error> {
         check_ethtool_target(self.target)
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Option<EthtoolFec<'a>>, Error> {
+        parse_fec_get(arena, reply)
     }
 }
 
@@ -308,6 +321,8 @@ impl<'a> SetFec<'a> {
 impl GenlCommand for SetFec<'_> {
     const CMD: u8 = ETHTOOL_MSG_FEC_SET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    const FAMILY: &'static str = ETHTOOL_GENL_NAME;
+    type Reply<'a> = ();
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_ethtool_header(buf, ETHTOOL_A_FEC_HEADER, Some(Target::Name(self.name)), 0);
         match self.manual {
@@ -321,13 +336,10 @@ impl GenlCommand for SetFec<'_> {
             }
         }
     }
-}
 
-/// Parse a FEC SET response. The kernel responds with NLMSG_ERROR where
-/// code=0 means success (ACK). Returns `Ok(())` on success, or the
-/// appropriate error.
-pub fn parse_fec_set_response(data: &[u8]) -> Result<(), Error> {
-    parse_ack(data)
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 // --- Parsing ---

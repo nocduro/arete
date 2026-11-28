@@ -223,7 +223,9 @@ impl AttributeVisitor for RouteAttrVisitor {
 pub struct DumpRoutes;
 
 impl Request for DumpRoutes {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = BVec<'a, RouteInfo>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             let msg = RtMsg {
                 family: AF_UNSPEC,
@@ -238,6 +240,10 @@ impl Request for DumpRoutes {
             };
             msg.write_to(buf);
         });
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, RouteInfo>, Error> {
+        parse_route_dump(arena, reply)
     }
 }
 

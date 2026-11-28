@@ -13,11 +13,14 @@
 use std::process::Command;
 
 use bumpalo::Bump;
+use netlink_arena::Netlink;
 use netlink_arena::error::Error;
-use netlink_arena::protocol::rtnetlink::link::SetLink;
+use netlink_arena::protocol::rtnetlink::bridge_vlan::{
+    AddBridgeVlans, DelBridgeVlans, DumpBridgeVlans,
+};
+use netlink_arena::protocol::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, NewLink, SetLink};
 use netlink_arena::sys::ENETDOWN;
-use netlink_arena::types::{BridgeVlanEntry, LinkData};
-use netlink_arena::{NetlinkRouteSocket, SwitchManager};
+use netlink_arena::types::{BridgeVlanEntry, LinkData, Target};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
 /// another child. Recursion is impossible by construction, not by detection.
@@ -28,12 +31,12 @@ const MARKER: &str = "ARETE_NETNS_TEST";
 ///
 /// ```ignore
 /// netns_test! {
-///     fn my_test(sock) { sock.create_bridge("br-test", true).unwrap(); }
+///     fn my_test(sock) { sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap(); }
 /// }
 /// ```
 ///
 /// Expands to a `#[test]` fn that re-execs itself under `unshare` (see
-/// [`enter_netns`]), binds `NetlinkRouteSocket` to the caller-named
+/// [`enter_netns`]), binds `Netlink` to the caller-named
 /// `$sock`, and runs [`assert_isolated`] before the body. The macro
 /// passes the fn's own name to libtest's `--exact` filter, so the two
 /// can never drift — a mismatch would run zero tests in the child, exit
@@ -50,7 +53,7 @@ macro_rules! netns_test {
             if !enter_netns(stringify!($name)) {
                 return;
             }
-            let mut $sock = NetlinkRouteSocket::new().unwrap();
+            let mut $sock = Netlink::new().unwrap();
             assert_isolated(&mut $sock);
             $body
         }
@@ -93,9 +96,9 @@ fn enter_netns(name: &str) -> bool {
 /// A fresh netns has exactly one interface, so this doubles as a check that
 /// the re-exec actually landed somewhere isolated — if it didn't, the tests
 /// below would be creating links on the developer's real machine.
-fn assert_isolated(sock: &mut NetlinkRouteSocket) {
+fn assert_isolated(sock: &mut Netlink) {
     let arena = Bump::new();
-    let links = sock.dump_links(&arena).unwrap();
+    let links = sock.get(&arena, &DumpLinks).unwrap();
     let names: Vec<_> = links.interfaces.iter().map(|i| i.name).collect();
     assert_eq!(
         names,
@@ -106,20 +109,20 @@ fn assert_isolated(sock: &mut NetlinkRouteSocket) {
 
 netns_test! {
     fn create_vlan_over_a_bridge(sock) {
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
         let bridge = sock
-            .get_link_by_name(&arena, "br-test")
+            .get(&arena, &GetLink { target: Target::Name("br-test") })
             .unwrap()
             .expect("bridge exists after create");
 
-        sock.create_vlan("br-test.100", bridge.index, 100).unwrap();
+        sock.apply(&NewLink::new("br-test.100").vlan(bridge.index, 100)).unwrap();
 
         // Re-read through the parse path the daemon uses, so this pins the
         // round trip and not just the syscall's return code.
         let arena = Bump::new();
         let vlan = sock
-            .get_link_by_name(&arena, "br-test.100")
+            .get(&arena, &GetLink { target: Target::Name("br-test.100") })
             .unwrap()
             .expect("vlan exists after create");
 
@@ -152,9 +155,9 @@ netns_test! {
         // A bridge is created administratively up (it has no lower device
         // to be waiting on) — pin that before forcing it down for the
         // parent-down half of this test.
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
         assert_eq!(
             bridge.flags & IFF_UP,
             IFF_UP,
@@ -163,12 +166,12 @@ netns_test! {
 
         // Parent down: the vlan create still succeeds, and the vlan is
         // down with it.
-        sock.set_link(SetLink::new(bridge.index).down()).unwrap();
-        sock.create_vlan("br-test.42", bridge.index, 42).unwrap();
+        sock.apply(&SetLink::new(bridge.index).down()).unwrap();
+        sock.apply(&NewLink::new("br-test.42").vlan(bridge.index, 42)).unwrap();
 
         let arena = Bump::new();
         let vlan = sock
-            .get_link_by_name(&arena, "br-test.42")
+            .get(&arena, &GetLink { target: Target::Name("br-test.42") })
             .unwrap()
             .unwrap();
         assert_eq!(vlan.flags & IFF_UP, 0, "vlan is down while its parent is");
@@ -177,7 +180,7 @@ netns_test! {
         // exact code the system apply tolerates, counting on the auto-up
         // below to finish the job.
         let err = sock
-            .set_link(SetLink::new(vlan.index).up())
+            .apply(&SetLink::new(vlan.index).up())
             .expect_err("upping a vlan under a down parent must fail");
         match err {
             Error::Kernel { errno, .. } => {
@@ -187,10 +190,10 @@ netns_test! {
         }
 
         // Bringing the parent up brings the vlan up, unprompted.
-        sock.set_link(SetLink::new(bridge.index).up()).unwrap();
+        sock.apply(&SetLink::new(bridge.index).up()).unwrap();
         let arena = Bump::new();
         let vlan = sock
-            .get_link_by_name(&arena, "br-test.42")
+            .get(&arena, &GetLink { target: Target::Name("br-test.42") })
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -210,23 +213,23 @@ netns_test! {
     fn vlan_created_under_an_up_parent_stays_down_until_upped(sock) {
         const IFF_UP: u32 = 1;
 
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
         assert_eq!(bridge.flags & IFF_UP, IFF_UP, "bridge is up from create");
 
-        sock.create_vlan("br-test.7", bridge.index, 7).unwrap();
+        sock.apply(&NewLink::new("br-test.7").vlan(bridge.index, 7)).unwrap();
         let arena = Bump::new();
-        let vlan = sock.get_link_by_name(&arena, "br-test.7").unwrap().unwrap();
+        let vlan = sock.get(&arena, &GetLink { target: Target::Name("br-test.7") }).unwrap().unwrap();
         assert_eq!(
             vlan.flags & IFF_UP,
             0,
             "no parent transition, no auto-up — the vlan is born down"
         );
 
-        sock.set_link(SetLink::new(vlan.index).up()).unwrap();
+        sock.apply(&SetLink::new(vlan.index).up()).unwrap();
         let arena = Bump::new();
-        let vlan = sock.get_link_by_name(&arena, "br-test.7").unwrap().unwrap();
+        let vlan = sock.get(&arena, &GetLink { target: Target::Name("br-test.7") }).unwrap().unwrap();
         assert_eq!(vlan.flags & IFF_UP, IFF_UP);
     }
 }
@@ -236,27 +239,27 @@ netns_test! {
     /// the parent alone — the reconcile deletes stale mgmt interfaces without
     /// touching the bridge they hang off.
     fn delete_vlan_leaves_the_parent(sock) {
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
-        sock.create_vlan("br-test.100", bridge.index, 100).unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
+        sock.apply(&NewLink::new("br-test.100").vlan(bridge.index, 100)).unwrap();
 
         let arena = Bump::new();
         let vlan = sock
-            .get_link_by_name(&arena, "br-test.100")
+            .get(&arena, &GetLink { target: Target::Name("br-test.100") })
             .unwrap()
             .unwrap();
-        sock.delete_link(vlan.index).unwrap();
+        sock.apply(&DeleteLink { index: vlan.index }).unwrap();
 
         let arena = Bump::new();
         assert!(
-            sock.get_link_by_name(&arena, "br-test.100")
+            sock.get(&arena, &GetLink { target: Target::Name("br-test.100") })
                 .unwrap()
                 .is_none(),
             "vlan link should be gone"
         );
         assert!(
-            sock.get_link_by_name(&arena, "br-test").unwrap().is_some(),
+            sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().is_some(),
             "deleting the vlan must not take the bridge with it"
         );
     }
@@ -267,16 +270,16 @@ netns_test! {
     /// second tagged interface hits, and the one where a shared-buffer bug in
     /// the request builder would show up as the second create failing.
     fn two_vlans_on_one_parent(sock) {
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
 
-        sock.create_vlan("br-test.100", bridge.index, 100).unwrap();
-        sock.create_vlan("br-test.200", bridge.index, 200).unwrap();
+        sock.apply(&NewLink::new("br-test.100").vlan(bridge.index, 100)).unwrap();
+        sock.apply(&NewLink::new("br-test.200").vlan(bridge.index, 200)).unwrap();
 
         for (name, vid) in [("br-test.100", 100u16), ("br-test.200", 200)] {
             let arena = Bump::new();
-            let link = sock.get_link_by_name(&arena, name).unwrap().unwrap();
+            let link = sock.get(&arena, &GetLink { target: Target::Name(name) }).unwrap().unwrap();
             match link.link_data {
                 Some(LinkData::Vlan(d)) => assert_eq!(d.id, vid),
                 other => panic!("{name}: expected vlan data, got {other:?}"),
@@ -293,22 +296,22 @@ netns_test! {
     /// why the flag exists at all: the flagless call routes through the
     /// device's master, and a bridge has none.
     fn bridge_device_vlan_membership_needs_self(sock) {
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
 
         assert!(
-            sock.add_bridge_vlans(bridge.index, &[BridgeVlanEntry::trunk_tagged(100)])
+            sock.apply(&AddBridgeVlans { index: bridge.index, vlans: &[BridgeVlanEntry::trunk_tagged(100)], on_self: false })
                 .is_err(),
             "flagless add on the bridge itself has no master to route through"
         );
 
-        sock.add_bridge_vlans_self(bridge.index, &[BridgeVlanEntry::trunk_tagged(100)])
+        sock.apply(&AddBridgeVlans { index: bridge.index, vlans: &[BridgeVlanEntry::trunk_tagged(100)], on_self: true })
             .unwrap();
 
-        let vids_of = |sock: &mut NetlinkRouteSocket, index: u32| -> Vec<u16> {
+        let vids_of = |sock: &mut Netlink, index: u32| -> Vec<u16> {
             let arena = Bump::new();
-            let dump = sock.dump_bridge_vlans(&arena).unwrap();
+            let dump = sock.get(&arena, &DumpBridgeVlans).unwrap();
             dump.by_index(index)
                 .map(|e| e.vlans.iter().map(|v| v.vid).collect())
                 .unwrap_or_default()
@@ -317,7 +320,7 @@ netns_test! {
         // Alongside the kernel's default_pvid entry, not instead of it.
         assert_eq!(vids_of(&mut sock, bridge.index), vec![1, 100]);
 
-        sock.del_bridge_vlans_self(bridge.index, &[100]).unwrap();
+        sock.apply(&DelBridgeVlans { index: bridge.index, vids: &[100], on_self: true }).unwrap();
         assert_eq!(vids_of(&mut sock, bridge.index), vec![1]);
     }
 }
@@ -328,16 +331,14 @@ netns_test! {
     /// single-get path used to skip it because it only dumped VLANs
     /// when `master_kind == Some("bridge")`.
     fn get_full_interface_on_bridge_includes_self_vlans(sock) {
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
-        sock.add_bridge_vlans_self(bridge.index, &[BridgeVlanEntry::trunk_tagged(100)])
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
+        sock.apply(&AddBridgeVlans { index: bridge.index, vlans: &[BridgeVlanEntry::trunk_tagged(100)], on_self: true })
             .unwrap();
 
-        let mut mgr = SwitchManager::new().unwrap();
         let arena = Bump::new();
-        let iface = mgr
-            .get_full_interface_by_name(&arena, "br-test")
+        let iface = netlink_arena::get_full_interface_by_name(&mut sock, &arena, "br-test")
             .unwrap()
             .expect("br-test exists");
         assert_eq!(iface.link_kind, Some("bridge"));
@@ -354,30 +355,28 @@ netns_test! {
     fn dummy_link_stands_in_for_a_switch_port(sock) {
         const IFF_UP: u32 = 1;
 
-        sock.create_bridge("br-test", true).unwrap();
-        sock.create_dummy("swp1").unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
+        sock.apply(&NewLink::new("swp1").dummy()).unwrap();
 
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
         let port = sock
-            .get_link_by_name(&arena, "swp1")
+            .get(&arena, &GetLink { target: Target::Name("swp1") })
             .unwrap()
             .expect("dummy exists after create");
         assert_eq!(port.link_kind, Some("dummy"));
 
-        sock.set_link(
-            SetLink::new(port.index)
+        sock.apply(&SetLink::new(port.index)
                 .controller(bridge.index)
                 .mtu(9216)
-                .up(),
-        )
+                .up())
         .unwrap();
         // Enslaved: the flagless VLAN add routes through the master.
-        sock.add_bridge_vlans(port.index, &[BridgeVlanEntry::trunk_tagged(100)])
+        sock.apply(&AddBridgeVlans { index: port.index, vlans: &[BridgeVlanEntry::trunk_tagged(100)], on_self: false })
             .unwrap();
 
         let arena = Bump::new();
-        let port = sock.get_link_by_name(&arena, "swp1").unwrap().unwrap();
+        let port = sock.get(&arena, &GetLink { target: Target::Name("swp1") }).unwrap().unwrap();
         assert_eq!(port.master_index, Some(bridge.index));
         assert_eq!(port.mtu, 9216);
         assert_eq!(port.flags & IFF_UP, IFF_UP);
@@ -388,13 +387,13 @@ netns_test! {
     /// A duplicate create must fail rather than silently succeed: NLM_F_EXCL is
     /// what makes the reconcile's "create if missing" safe to retry.
     fn duplicate_vlan_create_is_an_error(sock) {
-        sock.create_bridge("br-test", true).unwrap();
+        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();
-        let bridge = sock.get_link_by_name(&arena, "br-test").unwrap().unwrap();
+        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
 
-        sock.create_vlan("br-test.100", bridge.index, 100).unwrap();
+        sock.apply(&NewLink::new("br-test.100").vlan(bridge.index, 100)).unwrap();
         assert!(
-            sock.create_vlan("br-test.100", bridge.index, 100).is_err(),
+            sock.apply(&NewLink::new("br-test.100").vlan(bridge.index, 100)).is_err(),
             "NLM_F_EXCL must make the second create fail"
         );
     }

@@ -14,12 +14,8 @@ use netlink_arena::sys::{EINVAL, EPERM};
 const FAKE_FAMILY_ID: u16 = 0x14;
 
 /// Write `cmd` addressed to the fake family with sequence number `seq`.
-fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl GenlCommand) {
-    GenlMessage {
-        family_id: FAKE_FAMILY_ID,
-        cmd,
-    }
-    .write(buf, seq);
+fn write(buf: &mut Vec<u8>, seq: u32, cmd: &impl Request) {
+    cmd.write(buf, seq, FAKE_FAMILY_ID);
 }
 
 const SN2410: DevlinkHandle<'static> = DevlinkHandle {
@@ -389,16 +385,16 @@ fn port_dump_truncated_genl_header_is_error() {
 fn split_ack_ok_and_einval() {
     let mut ok = Vec::new();
     write_error(&mut ok, 1, 0);
-    assert!(parse_port_ack(&ok).is_ok());
+    assert!(parse_ack(&ok).is_ok());
 
     let mut einval = Vec::new();
     write_error(&mut einval, 1, -22);
     assert!(matches!(
-        parse_port_ack(&einval),
+        parse_ack(&einval),
         Err(Error::Kernel { errno: EINVAL, .. })
     ));
 
-    assert!(matches!(parse_port_ack(&[]), Err(Error::TruncatedMessage)));
+    assert!(matches!(parse_ack(&[]), Err(Error::TruncatedMessage)));
 }
 
 #[test]

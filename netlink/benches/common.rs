@@ -9,11 +9,11 @@
 use std::hint::black_box;
 
 use bumpalo::Bump;
+use netlink_arena::Request;
 use netlink_arena::protocol::ethtool::link_mode::{
     LinkModesConfig, SetLinkModes, parse_linkmodes_dump, parse_linkmodes_get,
 };
-use netlink_arena::protocol::genetlink::{GenlMessage, parse_family_id};
-use netlink_arena::protocol::netlink::Request;
+use netlink_arena::protocol::genetlink::parse_family_id;
 use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, parse_bridge_vlan_dump};
 use netlink_arena::protocol::rtnetlink::link::{DumpLinks, parse_link_dump, parse_link_get};
 use netlink_arena::types::BridgeVlanEntry;
@@ -86,7 +86,7 @@ fn family_id(_: &Bump, d: &[u8]) {
 
 fn build_dump_links(_: &Bump, _: &[u8]) {
     let mut buf = Vec::with_capacity(64);
-    DumpLinks.write(&mut buf, 1);
+    DumpLinks.write(&mut buf, 1, 0);
     black_box(buf);
 }
 fn build_add_4094_vlans(_: &Bump, _: &[u8]) {
@@ -98,7 +98,7 @@ fn build_add_4094_vlans(_: &Bump, _: &[u8]) {
         vlans: &vlans,
         on_self: false,
     }
-    .write(&mut buf, 1);
+    .write(&mut buf, 1, 0);
     black_box(buf);
 }
 fn build_set_linkmodes_125(_: &Bump, _: &[u8]) {
@@ -108,11 +108,7 @@ fn build_set_linkmodes_125(_: &Bump, _: &[u8]) {
         config: LinkModesConfig::Auto { advertise: &bits },
     };
     let mut buf = Vec::with_capacity(4 * 1024);
-    GenlMessage {
-        family_id: 0x14,
-        cmd: &cmd,
-    }
-    .write(&mut buf, 1);
+    cmd.write(&mut buf, 1, 0x14);
     black_box(buf);
 }
 

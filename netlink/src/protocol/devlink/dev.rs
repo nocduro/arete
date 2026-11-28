@@ -18,7 +18,13 @@ pub struct DumpDevlinkDevices;
 impl GenlCommand for DumpDevlinkDevices {
     const CMD: u8 = DEVLINK_CMD_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    const FAMILY: &'static str = DEVLINK_GENL_NAME;
+    type Reply<'a> = BVec<'a, DevlinkHandle<'a>>;
     fn attrs(&self, _buf: &mut Vec<u8>) {}
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, DevlinkHandle<'a>>, Error> {
+        parse_dev_dump(arena, reply)
+    }
 }
 
 // --- Parsing ---

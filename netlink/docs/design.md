@@ -23,9 +23,9 @@ allocations regardless of interface count.
 
 ```
 protocol/    Sans-IO. Requests are plain structs (`GetLink { target }`,
-             `SplitPort { .. }`) that write themselves into a Vec via
-             the `Request` trait; parsers read response bytes out of a
-             slice into arena-backed structs. No socket, no async —
+             `SplitPort { .. }`) that write themselves into a Vec and
+             name their reply type via the `Request` trait; parsers read
+             response bytes out of a slice into arena-backed structs. No socket, no async —
              trivially testable against captured fixtures.
 
 transport/   One type: a blocking AF_NETLINK socket owning its fd and
@@ -33,16 +33,16 @@ transport/   One type: a blocking AF_NETLINK socket owning its fd and
              extern "C" syscall declarations are in sys.rs.
              (See transport.md.)
 
-lib.rs       Typed wrappers that pair the two: NetlinkRouteSocket and
-             NetlinkGenericSocket bind protocol functions to a socket,
-             and SwitchManager composes both plus the resolved ethtool
-             family id, exposing dump_interfaces() and friends.
+lib.rs       `Netlink`: one route socket, one generic socket, and the
+             generic family ids resolved so far. `get(&arena, &req)`
+             sends any request and returns its parsed reply;
+             `apply(&req)` does the same for requests answered by an ACK.
 ```
 
 The load-bearing property is that the protocol layer is sans-IO: every
 parser takes `(&'a Bump, &[u8])` and every request writes into a
 `&mut Vec<u8>` (`Request::write`, or `GenlCommand::attrs` for a
-generic-netlink command, which `GenlMessage` wraps with the family id).
+generic-netlink command, which gets `Request` from a blanket impl).
 The test suite exercises the interesting logic — framing, nested
 attributes, malformed input — with byte fixtures captured from real
 machines, no netlink access or root required.
@@ -53,7 +53,7 @@ All parsed output borrows from a `bumpalo::Bump` the *caller* creates:
 
 ```rust
 let arena = Bump::new();
-let dump = mgr.dump_links(&arena)?;   // LinkDump<'_> borrows the arena
+let dump = nl.get(&arena, &DumpLinks)?;   // LinkDump<'_> borrows the arena
 // ... use, serialize, render ...
 // arena drops: everything freed in one shot
 ```

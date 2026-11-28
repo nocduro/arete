@@ -221,7 +221,13 @@ pub struct DumpDevlinkPorts;
 impl GenlCommand for DumpDevlinkPorts {
     const CMD: u8 = DEVLINK_CMD_PORT_GET;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_DUMP;
+    const FAMILY: &'static str = DEVLINK_GENL_NAME;
+    type Reply<'a> = BVec<'a, DevlinkPort<'a>>;
     fn attrs(&self, _buf: &mut Vec<u8>) {}
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
+        parse_port_dump(arena, reply)
+    }
 }
 
 /// DEVLINK_CMD_PORT_GET for one port. The kernel returns one reply, or
@@ -234,6 +240,8 @@ pub struct GetDevlinkPort<'a> {
 impl GenlCommand for GetDevlinkPort<'_> {
     const CMD: u8 = DEVLINK_CMD_PORT_GET;
     const FLAGS: u16 = NLM_F_REQUEST;
+    const FAMILY: &'static str = DEVLINK_GENL_NAME;
+    type Reply<'a> = Option<DevlinkPort<'a>>;
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_handle(buf, &self.handle);
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
@@ -242,9 +250,15 @@ impl GenlCommand for GetDevlinkPort<'_> {
     fn validate(&self) -> Result<(), Error> {
         self.handle.validate()
     }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Option<DevlinkPort<'a>>, Error> {
+        parse_port_get(arena, reply)
+    }
 }
 
-/// DEVLINK_CMD_PORT_SPLIT: split one port into `count` subports.
+/// DEVLINK_CMD_PORT_SPLIT: split one port into `count` subports. The
+/// kernel rejects a count that is not a power of two in `2..=lanes`, and
+/// any port that is not splittable, with EINVAL.
 pub struct SplitPort<'a> {
     pub handle: DevlinkHandle<'a>,
     pub port_index: u32,
@@ -254,6 +268,8 @@ pub struct SplitPort<'a> {
 impl GenlCommand for SplitPort<'_> {
     const CMD: u8 = DEVLINK_CMD_PORT_SPLIT;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    const FAMILY: &'static str = DEVLINK_GENL_NAME;
+    type Reply<'a> = ();
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_handle(buf, &self.handle);
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
@@ -262,6 +278,10 @@ impl GenlCommand for SplitPort<'_> {
 
     fn validate(&self) -> Result<(), Error> {
         self.handle.validate()
+    }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
     }
 }
 
@@ -275,6 +295,8 @@ pub struct UnsplitPort<'a> {
 impl GenlCommand for UnsplitPort<'_> {
     const CMD: u8 = DEVLINK_CMD_PORT_UNSPLIT;
     const FLAGS: u16 = NLM_F_REQUEST | NLM_F_ACK;
+    const FAMILY: &'static str = DEVLINK_GENL_NAME;
+    type Reply<'a> = ();
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_handle(buf, &self.handle);
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
@@ -282,6 +304,10 @@ impl GenlCommand for UnsplitPort<'_> {
 
     fn validate(&self) -> Result<(), Error> {
         self.handle.validate()
+    }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
     }
 }
 
@@ -321,9 +347,4 @@ pub fn parse_port_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<Devlink
         Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
         Err(e) => Err(e),
     }
-}
-
-/// Parse the ACK of a split or unsplit request.
-pub fn parse_port_ack(data: &[u8]) -> Result<(), Error> {
-    parse_ack(data)
 }

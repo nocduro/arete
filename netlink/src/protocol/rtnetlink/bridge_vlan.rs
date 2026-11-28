@@ -130,7 +130,9 @@ impl<'a> AttributeVisitor for BridgeVlanAttrVisitor<'a> {
 pub struct DumpBridgeVlans;
 
 impl Request for DumpBridgeVlans {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = BridgeVlanDump<'a>;
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, seq, |buf| {
             let ifinfo = IfInfoMsg {
                 family: AF_BRIDGE,
@@ -145,6 +147,10 @@ impl Request for DumpBridgeVlans {
             // Request bridge VLAN info via ext mask
             write_attr_u32(buf, IFLA_EXT_MASK, RTEXT_FILTER_BRVLAN);
         });
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<BridgeVlanDump<'a>, Error> {
+        parse_bridge_vlan_dump(arena, reply)
     }
 }
 
@@ -225,7 +231,9 @@ pub struct AddBridgeVlans<'a> {
 }
 
 impl Request for AddBridgeVlans<'_> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             let ifinfo = IfInfoMsg {
                 family: AF_BRIDGE,
@@ -251,6 +259,10 @@ impl Request for AddBridgeVlans<'_> {
     fn validate(&self) -> Result<(), Error> {
         check_vlan_count(self.vlans.len())
     }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
+    }
 }
 
 /// RTM_DELLINK removing one or more VLANs from a bridge port (`on_self`
@@ -263,7 +275,9 @@ pub struct DelBridgeVlans<'a> {
 }
 
 impl Request for DelBridgeVlans<'_> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
+    type Reply<'a> = ();
+
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, _family_id: u16) {
         message(buf, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, seq, |buf| {
             let ifinfo = IfInfoMsg {
                 family: AF_BRIDGE,
@@ -288,5 +302,9 @@ impl Request for DelBridgeVlans<'_> {
 
     fn validate(&self) -> Result<(), Error> {
         check_vlan_count(self.vids.len())
+    }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<(), Error> {
+        parse_ack(reply)
     }
 }

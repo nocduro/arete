@@ -3,6 +3,8 @@
 
 use std::mem::size_of;
 
+use bumpalo::Bump;
+
 use crate::error::Error;
 
 // --- Header structs ---
@@ -327,20 +329,36 @@ pub fn parse_ack(data: &[u8]) -> Result<(), Error> {
 
 // --- Requests ---
 
-/// A netlink request: writes itself into `buf` as one message carrying
-/// sequence number `seq`.
+/// A netlink request: writes itself as one message, and parses the reply
+/// it gets back.
 ///
 /// `validate` rejects caller input that `write` cannot encode or the
 /// kernel would misread: over-long or NUL-containing names, lists too long
-/// for a u16 attribute length. `request()` calls it before `write`, so the
+/// for a u16 attribute length. The socket calls it before `write`, so the
 /// length asserts in the attribute writers hold for every request it sends.
+///
+/// Generic-netlink commands implement [`GenlCommand`] instead and get this
+/// trait from it.
+///
+/// [`GenlCommand`]: crate::protocol::genetlink::GenlCommand
 pub trait Request {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32);
+    /// Generic-netlink family the request goes to; `None` for rtnetlink.
+    const FAMILY: Option<&'static str> = None;
+
+    /// What a successful reply parses into.
+    type Reply<'a>;
+
+    /// Write the message with sequence number `seq`. `family_id` is the
+    /// resolved id of [`Self::FAMILY`], and 0 for rtnetlink.
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, family_id: u16);
 
     /// Check the request's caller input. The default accepts everything.
     fn validate(&self) -> Result<(), Error> {
         Ok(())
     }
+
+    /// Parse the kernel's reply, allocating into `arena`.
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Self::Reply<'a>, Error>;
 }
 
 /// Longest interface name the kernel accepts, in bytes (IFNAMSIZ - 1).

@@ -3,6 +3,8 @@
 
 use std::mem::size_of;
 
+use bumpalo::Bump;
+
 use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
@@ -43,35 +45,41 @@ pub const GENL_NAME_MAX: usize = 15;
 
 // --- Requests ---
 
-/// One command of a generic-netlink family: its command number, its
-/// netlink flags, and the attributes it carries. Sent by wrapping it in
-/// [`GenlMessage`] with the family's resolved id.
+/// One command of a generic-netlink family: the family's name, its
+/// command number and netlink flags, the attributes it carries, and how
+/// its reply parses. Every `GenlCommand` is a [`Request`]; the socket
+/// resolves `FAMILY` to an id and caches it.
 pub trait GenlCommand {
+    const FAMILY: &'static str;
     const CMD: u8;
     const FLAGS: u16;
+    type Reply<'a>;
+
     fn attrs(&self, buf: &mut Vec<u8>);
 
     /// Check the command's caller input, as [`Request::validate`] does.
     fn validate(&self) -> Result<(), Error> {
         Ok(())
     }
+
+    /// Parse the kernel's reply, as [`Request::parse`] does.
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Self::Reply<'a>, Error>;
 }
 
-/// A [`GenlCommand`] addressed to a resolved family, as a [`Request`].
-pub struct GenlMessage<'c, C> {
-    pub family_id: u16,
-    pub cmd: &'c C,
-}
+impl<C: GenlCommand> Request for C {
+    const FAMILY: Option<&'static str> = Some(C::FAMILY);
+    type Reply<'a> = C::Reply<'a>;
 
-impl<C: GenlCommand> Request for GenlMessage<'_, C> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
-        genl_message(buf, self.family_id, seq, C::CMD, C::FLAGS, |buf| {
-            self.cmd.attrs(buf)
-        });
+    fn write(&self, buf: &mut Vec<u8>, seq: u32, family_id: u16) {
+        genl_message(buf, family_id, seq, C::CMD, C::FLAGS, |buf| self.attrs(buf));
     }
 
     fn validate(&self) -> Result<(), Error> {
-        self.cmd.validate()
+        GenlCommand::validate(self)
+    }
+
+    fn parse<'a>(arena: &'a Bump, reply: &[u8]) -> Result<Self::Reply<'a>, Error> {
+        <C as GenlCommand>::parse(arena, reply)
     }
 }
 
@@ -97,23 +105,23 @@ pub fn genl_message(
     });
 }
 
+/// Name of the generic-netlink control family. Its id is fixed at
+/// [`GENL_ID_CTRL`], so it never needs resolving.
+pub const GENL_CTRL_NAME: &str = "nlctrl";
+
 /// CTRL_CMD_GETFAMILY: resolve a family name to its numeric id.
 pub struct ResolveFamily<'a> {
     pub name: &'a str,
 }
 
-impl Request for ResolveFamily<'_> {
-    fn write(&self, buf: &mut Vec<u8>, seq: u32) {
-        genl_message(
-            buf,
-            GENL_ID_CTRL,
-            seq,
-            CTRL_CMD_GETFAMILY,
-            NLM_F_REQUEST,
-            |buf| {
-                write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, self.name);
-            },
-        );
+impl GenlCommand for ResolveFamily<'_> {
+    const FAMILY: &'static str = GENL_CTRL_NAME;
+    const CMD: u8 = CTRL_CMD_GETFAMILY;
+    const FLAGS: u16 = NLM_F_REQUEST;
+    type Reply<'a> = u16;
+
+    fn attrs(&self, buf: &mut Vec<u8>) {
+        write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, self.name);
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -122,6 +130,10 @@ impl Request for ResolveFamily<'_> {
             GENL_NAME_MAX,
             "genl family name must be 1-15 bytes with no NUL",
         )
+    }
+
+    fn parse(_: &Bump, reply: &[u8]) -> Result<u16, Error> {
+        parse_family_id(reply)
     }
 }
 

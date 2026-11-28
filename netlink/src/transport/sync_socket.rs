@@ -322,13 +322,13 @@ impl NetlinkSocket {
         self.receive()
     }
 
-    /// Validate `req`, send it with a fresh sequence number, and return the
-    /// reply.
-    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], Error> {
+    /// Validate `req`, send it to `family_id` (0 for rtnetlink) with a
+    /// fresh sequence number, and return the raw reply.
+    pub fn request(&mut self, req: &impl Request, family_id: u16) -> Result<&[u8], Error> {
         req.validate()?;
         let seq = self.next_seq();
         self.send_buf.clear();
-        req.write(&mut self.send_buf, seq);
+        req.write(&mut self.send_buf, seq, family_id);
         self.execute()
     }
 }
