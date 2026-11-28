@@ -11,11 +11,14 @@ use crate::netlink::{
     attr_u16, attr_u32, nl_align,
 };
 
-/// One attribute: its type with the NLA_F_NESTED / NLA_F_NET_BYTEORDER
-/// flag bits stripped, and its payload without header or padding.
+/// One attribute of a reply.
 #[derive(Debug, Clone, Copy)]
 pub struct Attr<'d> {
+    /// Attribute type, e.g. `IFLA_IFNAME`, with the NLA_F_NESTED and
+    /// NLA_F_NET_BYTEORDER flag bits stripped.
     pub ty: u16,
+    /// Payload, without the 4-byte attribute header or padding. Read it
+    /// with the typed readers (`u32()`, `str()`, `nested()`, ...).
     pub data: &'d [u8],
 }
 
