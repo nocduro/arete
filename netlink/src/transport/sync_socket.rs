@@ -322,8 +322,10 @@ impl NetlinkSocket {
         self.receive()
     }
 
-    /// Send `req` with a fresh sequence number and return the reply.
+    /// Validate `req`, send it with a fresh sequence number, and return the
+    /// reply.
     pub fn request(&mut self, req: &impl Request) -> Result<&[u8], TransportError> {
+        req.validate()?;
         let seq = self.next_seq();
         self.send_buf.clear();
         req.write(&mut self.send_buf, seq);

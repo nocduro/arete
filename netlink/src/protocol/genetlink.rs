@@ -38,6 +38,9 @@ pub const CTRL_CMD_GETFAMILY: u8 = 3;
 pub const CTRL_ATTR_FAMILY_ID: u16 = 1;
 pub const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 
+/// Longest family name the kernel accepts, in bytes (GENL_NAMSIZ - 1).
+pub const GENL_NAME_MAX: usize = 15;
+
 // --- Requests ---
 
 /// One command of a generic-netlink family: its command number, its
@@ -47,6 +50,11 @@ pub trait GenlCommand {
     const CMD: u8;
     const FLAGS: u16;
     fn attrs(&self, buf: &mut Vec<u8>);
+
+    /// Check the command's caller input, as [`Request::validate`] does.
+    fn validate(&self) -> Result<(), ParseError> {
+        Ok(())
+    }
 }
 
 /// A [`GenlCommand`] addressed to a resolved family, as a [`Request`].
@@ -60,6 +68,10 @@ impl<C: GenlCommand> Request for GenlMessage<'_, C> {
         genl_message(buf, self.family_id, seq, C::CMD, C::FLAGS, |buf| {
             self.cmd.attrs(buf)
         });
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        self.cmd.validate()
     }
 }
 
@@ -102,6 +114,14 @@ impl Request for ResolveFamily<'_> {
                 write_attr_str(buf, CTRL_ATTR_FAMILY_NAME, self.name);
             },
         );
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_name(
+            self.name,
+            GENL_NAME_MAX,
+            "genl family name must be 1-15 bytes with no NUL",
+        )
     }
 }
 

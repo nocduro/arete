@@ -429,6 +429,13 @@ impl Request for GetLink<'_> {
             }
         });
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        match self.target {
+            Target::Index(_) => Ok(()),
+            Target::Name(name) => check_ifname(name),
+        }
+    }
 }
 
 // --- Write support: create, delete, modify links ---
@@ -596,6 +603,10 @@ impl Request for NewLink<'_, Bridge> {
             });
         });
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_ifname(self.name)
+    }
 }
 
 impl Request for NewLink<'_, Dummy> {
@@ -605,6 +616,10 @@ impl Request for NewLink<'_, Dummy> {
                 write_attr_str(buf, IFLA_INFO_KIND, "dummy");
             });
         });
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_ifname(self.name)
     }
 }
 
@@ -622,6 +637,10 @@ impl Request for NewLink<'_, Vlan> {
                 });
             });
         });
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_ifname(self.name)
     }
 }
 

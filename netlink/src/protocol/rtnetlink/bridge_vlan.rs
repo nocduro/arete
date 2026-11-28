@@ -190,6 +190,19 @@ pub fn parse_bridge_vlan_dump<'a>(
 
 // --- Write support: add/remove VLANs on bridge ports ---
 
+/// Most VLAN entries one request carries: one per valid VLAN id.
+pub const MAX_VLANS_PER_REQUEST: usize = 4094;
+
+/// Check that `n` entries fit in one request.
+fn check_vlan_count(n: usize) -> Result<(), ParseError> {
+    if n > MAX_VLANS_PER_REQUEST {
+        return Err(ParseError::UnsupportedValue(
+            "more than 4094 VLANs in one request",
+        ));
+    }
+    Ok(())
+}
+
 /// Write a single IFLA_BRIDGE_VLAN_INFO entry into the buffer.
 fn write_vlan_info(buf: &mut Vec<u8>, vid: u16, flags: u16) {
     let mut data = [0u8; 4];
@@ -236,6 +249,10 @@ impl Request for AddBridgeVlans<'_> {
             });
         });
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_vlan_count(self.vlans.len())
+    }
 }
 
 /// RTM_DELLINK removing one or more VLANs from a bridge port (`on_self`
@@ -269,5 +286,9 @@ impl Request for DelBridgeVlans<'_> {
                 }
             });
         });
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_vlan_count(self.vids.len())
     }
 }

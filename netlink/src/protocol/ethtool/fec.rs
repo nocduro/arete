@@ -20,7 +20,8 @@ use bumpalo::collections::Vec as BVec;
 use crate::error::ParseError;
 use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_nomask};
 use crate::protocol::ethtool::link_mode::{
-    ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME, write_ethtool_header,
+    ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME, check_ethtool_target,
+    write_ethtool_header,
 };
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
@@ -256,6 +257,10 @@ impl GenlCommand for GetFec<'_> {
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_ethtool_header(buf, ETHTOOL_A_FEC_HEADER, Some(self.target), 0);
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_ethtool_target(self.target)
+    }
 }
 
 // --- FEC configuration for SET ---
@@ -288,6 +293,7 @@ impl<'a> SetFec<'a> {
     /// [`ParseError::UnsupportedValue`]: Unknown has no kernel name, so
     /// encoding it would send only `AUTO=0`.
     pub fn new(name: &'a str, config: FecConfig) -> Result<Self, ParseError> {
+        check_ethtool_target(Target::Name(name))?;
         let manual = match config {
             FecConfig::Manual(mode) => Some(
                 mode.kernel_name()

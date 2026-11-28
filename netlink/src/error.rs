@@ -18,8 +18,9 @@ pub enum ParseError {
     UnsupportedFamily(u8),
     /// A required attribute was missing from a netlink response.
     MissingAttribute(&'static str),
-    /// A SET requested a value this crate cannot encode on the wire
-    /// (e.g. `FecMode::Unknown`, which has no kernel bitset name).
+    /// A request carried a value this crate will not encode (e.g.
+    /// `FecMode::Unknown`, which has no kernel bitset name, or an
+    /// interface name longer than 15 bytes).
     UnsupportedValue(&'static str),
 }
 

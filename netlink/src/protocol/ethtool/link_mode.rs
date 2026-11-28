@@ -61,6 +61,23 @@ pub fn write_ethtool_header(
     });
 }
 
+/// Longest device name an ethtool header can carry, in bytes
+/// (ALTIFNAMSIZ - 1): the kernel also matches alternative names.
+pub const ETHTOOL_DEV_NAME_MAX: usize = 127;
+
+/// Check a `Name` target for an ethtool header: 1 to
+/// [`ETHTOOL_DEV_NAME_MAX`] bytes, no NUL. `Index` always passes.
+pub fn check_ethtool_target(target: Target<'_>) -> Result<(), ParseError> {
+    match target {
+        Target::Index(_) => Ok(()),
+        Target::Name(name) => check_name(
+            name,
+            ETHTOOL_DEV_NAME_MAX,
+            "ethtool device name must be 1-127 bytes with no NUL",
+        ),
+    }
+}
+
 /// Sentinel the kernel reports when the link speed is not known
 /// (e.g. link down) — `SPEED_UNKNOWN` in `<linux/ethtool.h>`, (u32)-1.
 pub const SPEED_UNKNOWN: u32 = u32::MAX;
@@ -367,6 +384,10 @@ impl GenlCommand for GetLinkModes<'_> {
             ETHTOOL_FLAG_COMPACT_BITSETS,
         );
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        check_ethtool_target(self.target)
+    }
 }
 
 // --- Link mode configuration for SET ---
@@ -396,6 +417,10 @@ pub enum LinkModesConfig<'a> {
     Auto { advertise: &'a [u32] },
 }
 
+/// Most bits one `Auto` SET can advertise: each takes 16 bytes inside the
+/// u16-sized OURS and BITS nests.
+pub const MAX_ADVERTISE_BITS: usize = (u16::MAX as usize - 2 * NL_ATTR_HEADER_SIZE) / 16;
+
 /// ETHTOOL_MSG_LINKMODES_SET for one interface by index. NLM_F_ACK is
 /// required (see its doc).
 pub struct SetLinkModes<'a> {
@@ -422,6 +447,15 @@ impl GenlCommand for SetLinkModes<'_> {
                 write_attr_u8(buf, ETHTOOL_A_LINKMODES_AUTONEG, 1);
                 write_bitset_verbose_set_indices(buf, ETHTOOL_A_LINKMODES_OURS, advertise);
             }
+        }
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        match self.config {
+            LinkModesConfig::Auto { advertise } if advertise.len() > MAX_ADVERTISE_BITS => Err(
+                ParseError::UnsupportedValue("more than 4095 advertise bits"),
+            ),
+            _ => Ok(()),
         }
     }
 }

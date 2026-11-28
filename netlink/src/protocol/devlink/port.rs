@@ -238,6 +238,10 @@ impl GenlCommand for GetDevlinkPort<'_> {
         write_handle(buf, &self.handle);
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        self.handle.validate()
+    }
 }
 
 /// DEVLINK_CMD_PORT_SPLIT: split one port into `count` subports.
@@ -255,6 +259,10 @@ impl GenlCommand for SplitPort<'_> {
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
         write_attr_u32(buf, DEVLINK_ATTR_PORT_SPLIT_COUNT, self.count);
     }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        self.handle.validate()
+    }
 }
 
 /// DEVLINK_CMD_PORT_UNSPLIT: rejoin the split port that `port_index`
@@ -270,6 +278,10 @@ impl GenlCommand for UnsplitPort<'_> {
     fn attrs(&self, buf: &mut Vec<u8>) {
         write_handle(buf, &self.handle);
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        self.handle.validate()
     }
 }
 

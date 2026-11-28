@@ -329,8 +329,42 @@ pub fn parse_ack(data: &[u8]) -> Result<(), ParseError> {
 
 /// A netlink request: writes itself into `buf` as one message carrying
 /// sequence number `seq`.
+///
+/// `validate` rejects caller input that `write` cannot encode or the
+/// kernel would misread: over-long or NUL-containing names, lists too long
+/// for a u16 attribute length. `request()` calls it before `write`, so the
+/// length asserts in the attribute writers hold for every request it sends.
 pub trait Request {
     fn write(&self, buf: &mut Vec<u8>, seq: u32);
+
+    /// Check the request's caller input. The default accepts everything.
+    fn validate(&self) -> Result<(), ParseError> {
+        Ok(())
+    }
+}
+
+/// Longest interface name the kernel accepts, in bytes (IFNAMSIZ - 1).
+pub const IFNAME_MAX: usize = 15;
+
+/// Longest string a top-level string attribute can hold, in bytes.
+pub const ATTR_STR_MAX: usize = u16::MAX as usize - NL_ATTR_HEADER_SIZE - 1;
+
+/// Check that `s` is non-empty, at most `max` bytes, and has no NUL.
+/// Fails with [`ParseError::UnsupportedValue`] carrying `what`.
+pub fn check_name(s: &str, max: usize, what: &'static str) -> Result<(), ParseError> {
+    if s.is_empty() || s.len() > max || s.contains('\0') {
+        return Err(ParseError::UnsupportedValue(what));
+    }
+    Ok(())
+}
+
+/// Check an interface name: 1 to [`IFNAME_MAX`] bytes, no NUL.
+pub fn check_ifname(name: &str) -> Result<(), ParseError> {
+    check_name(
+        name,
+        IFNAME_MAX,
+        "interface name must be 1-15 bytes with no NUL",
+    )
 }
 
 // --- Message building helpers ---
