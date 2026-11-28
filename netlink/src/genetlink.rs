@@ -7,7 +7,7 @@ use bumpalo::Bump;
 
 use crate::attr::{Attrs, attrs};
 use crate::error::Error;
-use crate::protocol::netlink::*;
+use crate::netlink::*;
 
 // --- Header ---
 

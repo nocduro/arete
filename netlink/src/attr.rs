@@ -6,7 +6,7 @@
 use bumpalo::Bump;
 
 use crate::error::Error;
-use crate::protocol::netlink::{
+use crate::netlink::{
     NL_ATTR_HEADER_SIZE, NLA_TYPE_MASK, NlAttrHeader, attr_i32, attr_mac, attr_str, attr_u8,
     attr_u16, attr_u32, nl_align,
 };

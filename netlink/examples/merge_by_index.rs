@@ -6,9 +6,9 @@
 // Run with: cargo run --example merge_by_index
 // Dumps need no privileges.
 
-use netlink_arena::protocol::ethtool::link_mode::DumpLinkModes;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
-use netlink_arena::protocol::rtnetlink::link::DumpLinks;
+use netlink_arena::ethtool::link_mode::DumpLinkModes;
+use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
+use netlink_arena::rtnetlink::link::DumpLinks;
 use netlink_arena::{Bump, Netlink};
 
 fn main() -> Result<(), netlink_arena::error::Error> {

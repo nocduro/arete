@@ -3,12 +3,12 @@
 // Example: cargo run --example capture -- desktop
 // Requires root or CAP_NET_ADMIN.
 
-use netlink_arena::protocol::devlink::port::DumpDevlinkPorts;
-use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
-use netlink_arena::protocol::ethtool::link_mode::DumpLinkModes;
-use netlink_arena::protocol::genetlink::ResolveFamily;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
-use netlink_arena::protocol::rtnetlink::link::DumpLinks;
+use netlink_arena::devlink::port::DumpDevlinkPorts;
+use netlink_arena::ethtool::ETHTOOL_GENL_NAME;
+use netlink_arena::ethtool::link_mode::DumpLinkModes;
+use netlink_arena::genetlink::ResolveFamily;
+use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
+use netlink_arena::rtnetlink::link::DumpLinks;
 use netlink_arena::{Netlink, Request};
 
 /// Send `req` and save the raw reply as `testdata/<name>.fixture`.

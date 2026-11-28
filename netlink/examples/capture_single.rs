@@ -11,8 +11,8 @@
 //   link_single_<arg>.fixture
 //   ethtool_linkmodes_single_<arg>.fixture
 
-use netlink_arena::protocol::ethtool::link_mode::*;
-use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::ethtool::link_mode::*;
+use netlink_arena::rtnetlink::link::*;
 use netlink_arena::types::Target;
 use netlink_arena::{Bump, Netlink, Request};
 

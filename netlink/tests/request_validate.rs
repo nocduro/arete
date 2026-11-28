@@ -1,19 +1,19 @@
 // Request::validate: caller input the writers cannot encode is rejected
 // before write, and input at each limit writes without panicking.
 
+use netlink_arena::devlink::DevlinkHandle;
+use netlink_arena::devlink::port::GetDevlinkPort;
 use netlink_arena::error::Error;
-use netlink_arena::protocol::devlink::DevlinkHandle;
-use netlink_arena::protocol::devlink::port::GetDevlinkPort;
-use netlink_arena::protocol::ethtool::fec::{FecConfig, GetFec, SetFec};
-use netlink_arena::protocol::ethtool::link_mode::{
+use netlink_arena::ethtool::fec::{FecConfig, GetFec, SetFec};
+use netlink_arena::ethtool::link_mode::{
     ETHTOOL_DEV_NAME_MAX, GetLinkModes, LinkModesConfig, MAX_ADVERTISE_BITS, SetLinkModes,
 };
-use netlink_arena::protocol::genetlink::ResolveFamily;
-use netlink_arena::protocol::netlink::*;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{
+use netlink_arena::genetlink::ResolveFamily;
+use netlink_arena::netlink::*;
+use netlink_arena::rtnetlink::bridge_vlan::{
     AddBridgeVlans, DelBridgeVlans, MAX_VLANS_PER_REQUEST,
 };
-use netlink_arena::protocol::rtnetlink::link::{GetLink, NewLink};
+use netlink_arena::rtnetlink::link::{GetLink, NewLink};
 use netlink_arena::types::{BridgeVlanEntry, Target};
 
 fn rejected(req: &impl Request) -> bool {

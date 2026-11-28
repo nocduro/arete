@@ -39,8 +39,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant, SystemTime};
 
 use netlink_arena::error::Error as NetlinkError;
-use netlink_arena::protocol::ethtool::link_mode::DumpLinkModes;
-use netlink_arena::protocol::rtnetlink::link::{DumpLinks, IFF_UP};
+use netlink_arena::ethtool::link_mode::DumpLinkModes;
+use netlink_arena::rtnetlink::link::{DumpLinks, IFF_UP};
 use netlink_arena::types::{LinkStats, OperState};
 use netlink_arena::{Bump, Netlink};
 use tokio::sync::watch;

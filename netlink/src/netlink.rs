@@ -375,7 +375,7 @@ pub fn parse_ack(data: &[u8]) -> Result<(), Error> {
 /// Generic-netlink commands implement [`GenlCommand`] instead and get this
 /// trait from it.
 ///
-/// [`GenlCommand`]: crate::protocol::genetlink::GenlCommand
+/// [`GenlCommand`]: crate::genetlink::GenlCommand
 pub trait Request {
     /// Generic-netlink family the request goes to; `None` for rtnetlink.
     const FAMILY: Option<&'static str> = None;

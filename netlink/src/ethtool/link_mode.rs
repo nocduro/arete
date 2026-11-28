@@ -7,10 +7,10 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::attr::Attr;
 use crate::error::Error;
-use crate::protocol::ethtool::ETHTOOL_GENL_NAME;
-use crate::protocol::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
-use crate::protocol::genetlink::*;
-use crate::protocol::netlink::*;
+use crate::ethtool::ETHTOOL_GENL_NAME;
+use crate::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
+use crate::genetlink::*;
+use crate::netlink::*;
 use crate::sys::{ENODEV, EOPNOTSUPP};
 use crate::types::{Duplex, Target};
 

@@ -15,8 +15,8 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::attr::attrs;
 use crate::error::Error;
-use crate::protocol::netlink::*;
-use crate::protocol::rtnetlink::link::{
+use crate::netlink::*;
+use crate::rtnetlink::link::{
     IFINFOMSG_SIZE, IfInfoMsg, RTM_DELLINK, RTM_GETLINK, RTM_NEWLINK, RTM_SETLINK,
 };
 use crate::sys::AF_BRIDGE;

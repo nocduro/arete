@@ -21,10 +21,8 @@ use areted::config::system::{Addressing, Inband, Management, SystemConfig};
 use areted::converge::system::SystemFiles;
 use areted::converge::{bridge, ports};
 use areted::interface;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
-use netlink_arena::protocol::rtnetlink::link::{
-    DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink,
-};
+use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
+use netlink_arena::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink};
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{Bump, Netlink};
 

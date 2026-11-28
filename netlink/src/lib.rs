@@ -8,7 +8,7 @@
 //!
 //! ```no_run
 //! use netlink_arena::{Bump, Netlink};
-//! use netlink_arena::protocol::rtnetlink::link::{DumpLinks, SetLink};
+//! use netlink_arena::rtnetlink::link::{DumpLinks, SetLink};
 //!
 //! # fn main() -> Result<(), netlink_arena::error::Error> {
 //! let mut nl = Netlink::new()?;
@@ -33,18 +33,22 @@
 compile_error!("the netlink_arena crate supports little-endian Linux targets only");
 
 pub mod attr;
+pub mod devlink;
 pub mod error;
-pub mod protocol;
+pub mod ethtool;
+pub mod genetlink;
+pub mod netlink;
+pub mod rtnetlink;
 pub mod sys;
 pub mod transport;
 pub mod types;
 
-pub use crate::protocol::netlink::Request;
+pub use crate::netlink::Request;
 pub use bumpalo::Bump;
 pub use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
-use crate::protocol::genetlink::{GENL_CTRL_NAME, GENL_ID_CTRL, ResolveFamily, parse_family_id};
+use crate::genetlink::{GENL_CTRL_NAME, GENL_ID_CTRL, ResolveFamily, parse_family_id};
 use crate::transport::sync_socket::NetlinkSocket;
 
 /// An rtnetlink socket and a generic-netlink socket, plus the generic

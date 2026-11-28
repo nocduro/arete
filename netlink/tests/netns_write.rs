@@ -15,10 +15,8 @@ use std::process::Command;
 use bumpalo::Bump;
 use netlink_arena::Netlink;
 use netlink_arena::error::Error;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{
-    AddBridgeVlans, DelBridgeVlans, DumpBridgeVlans,
-};
-use netlink_arena::protocol::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, NewLink, SetLink};
+use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans, DumpBridgeVlans};
+use netlink_arena::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, NewLink, SetLink};
 use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData, Target};
 

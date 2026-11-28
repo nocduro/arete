@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use itertools::Itertools;
 use netlink_arena::Netlink;
 use netlink_arena::error::Error as NetlinkError;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
-use netlink_arena::protocol::rtnetlink::link::{DeleteLink, NewLink};
+use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
+use netlink_arena::rtnetlink::link::{DeleteLink, NewLink};
 use netlink_arena::types::BridgeVlanEntry;
 use snafu::prelude::*;
 

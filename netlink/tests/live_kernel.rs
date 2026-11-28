@@ -9,11 +9,11 @@
 
 use bumpalo::Bump;
 use netlink_arena::Netlink;
-use netlink_arena::protocol::rtnetlink::address::{DumpAddrs, GetAddrs};
-use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
-use netlink_arena::protocol::rtnetlink::link::DumpLinks;
-use netlink_arena::protocol::rtnetlink::neighbour::{DumpNeighbours, GetNeighbours};
-use netlink_arena::protocol::rtnetlink::route::DumpRoutes;
+use netlink_arena::rtnetlink::address::{DumpAddrs, GetAddrs};
+use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
+use netlink_arena::rtnetlink::link::DumpLinks;
+use netlink_arena::rtnetlink::neighbour::{DumpNeighbours, GetNeighbours};
+use netlink_arena::rtnetlink::route::DumpRoutes;
 
 const LOOPBACK: u32 = 1;
 /// An ifindex no real system will have assigned.
@@ -76,8 +76,8 @@ fn full_dumps_survive_strict_checking() {
 #[test]
 fn rejected_request_carries_the_kernels_reason() {
     use netlink_arena::error::Error;
-    use netlink_arena::protocol::netlink::*;
-    use netlink_arena::protocol::rtnetlink::link::{IfInfoMsg, RTM_GETLINK, parse_link_dump};
+    use netlink_arena::netlink::*;
+    use netlink_arena::rtnetlink::link::{IfInfoMsg, RTM_GETLINK, parse_link_dump};
     use netlink_arena::sys::EINVAL;
 
     struct BogusLinkDump;
@@ -123,8 +123,8 @@ fn rejected_request_carries_the_kernels_reason() {
 #[test]
 fn ethtool_lookup_of_a_missing_name_carries_the_kernels_reason() {
     use netlink_arena::error::Error;
-    use netlink_arena::protocol::ethtool::link_mode::{GetLinkModes, parse_linkmodes_get};
-    use netlink_arena::protocol::netlink::parse_ack;
+    use netlink_arena::ethtool::link_mode::{GetLinkModes, parse_linkmodes_get};
+    use netlink_arena::netlink::parse_ack;
     use netlink_arena::sys::ENODEV;
     use netlink_arena::types::Target;
 

@@ -80,10 +80,10 @@
 
 use bumpalo::Bump;
 
-use netlink_arena::protocol::ethtool::link_mode::parse_linkmodes_dump;
-use netlink_arena::protocol::genetlink::parse_family_id;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::parse_bridge_vlan_dump;
-use netlink_arena::protocol::rtnetlink::link::{IFF_UP, parse_link_dump};
+use netlink_arena::ethtool::link_mode::parse_linkmodes_dump;
+use netlink_arena::genetlink::parse_family_id;
+use netlink_arena::rtnetlink::bridge_vlan::parse_bridge_vlan_dump;
+use netlink_arena::rtnetlink::link::{IFF_UP, parse_link_dump};
 use netlink_arena::types::OperState;
 
 fn fixture(name: &str) -> Option<Vec<u8>> {

@@ -21,8 +21,8 @@
 //! connected through.
 
 use netlink_arena::error::Error as NetlinkError;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::DumpBridgeVlans;
-use netlink_arena::protocol::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, SetLink};
+use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
+use netlink_arena::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, SetLink};
 use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
 use netlink_arena::{Bump, Netlink};

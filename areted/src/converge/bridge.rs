@@ -3,7 +3,7 @@ use crate::config::dataplane::BridgeConfig;
 use netlink_arena::{
     Bump, Netlink,
     error::Error as NetlinkError,
-    protocol::rtnetlink::link::{
+    rtnetlink::link::{
         DeleteLink, DumpLinks, GetLink, IFF_UP, LinkInfo, NewLink, SetBridge, SetLink,
     },
     types::LinkData,

@@ -28,7 +28,7 @@ pub mod dev;
 pub mod port;
 
 use crate::error::Error;
-use crate::protocol::netlink::*;
+use crate::netlink::*;
 
 /// Generic netlink family name to resolve for devlink requests.
 pub const DEVLINK_GENL_NAME: &str = "devlink";

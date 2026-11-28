@@ -65,7 +65,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::time::{Duration, Instant};
 
-use netlink_arena::protocol::rtnetlink::address::GetAddrs;
+use netlink_arena::rtnetlink::address::GetAddrs;
 use netlink_arena::{Bump, Netlink};
 use tokio::net::UdpSocket;
 

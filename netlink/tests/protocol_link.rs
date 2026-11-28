@@ -1,8 +1,8 @@
 // Tests for RTM_GETLINK request building and link dump/get parsing.
 
 use netlink_arena::error::Error;
-use netlink_arena::protocol::netlink::*;
-use netlink_arena::protocol::rtnetlink::link::*;
+use netlink_arena::netlink::*;
+use netlink_arena::rtnetlink::link::*;
 use netlink_arena::sys::{EEXIST, EINVAL};
 use netlink_arena::types::{Mac, Target};
 
@@ -656,7 +656,7 @@ fn parse_link_ack_empty_is_truncated() {
 
 #[test]
 fn build_resolve_family_request_valid() {
-    use netlink_arena::protocol::genetlink::*;
+    use netlink_arena::genetlink::*;
 
     let mut buf = Vec::new();
     ResolveFamily { name: "ethtool" }.write(&mut buf, 5, GENL_ID_CTRL);

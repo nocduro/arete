@@ -1,7 +1,7 @@
 use maud::html;
 use netlink_arena::Bump;
-use netlink_arena::protocol::rtnetlink::link::GetLink;
-use netlink_arena::protocol::rtnetlink::route::{DumpRoutes, RT_TABLE_MAIN};
+use netlink_arena::rtnetlink::link::GetLink;
+use netlink_arena::rtnetlink::route::{DumpRoutes, RT_TABLE_MAIN};
 use salvo::{Depot, Response, handler};
 
 use crate::{page::Page, state::SharedSwitch};

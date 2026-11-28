@@ -23,11 +23,13 @@ allocations regardless of interface count.
 ## The three layers
 
 ```
-protocol/    Sans-IO. Requests are plain structs (`GetLink { target }`,
-             `SplitPort { .. }`) that write themselves into a Vec and
-             name their reply type via the `Request` trait; parsers read
-             response bytes out of a slice into arena-backed structs. No socket, no async —
-             trivially testable against captured fixtures.
+netlink      Sans-IO protocol modules; `netlink` is the framing they
+rtnetlink    share. Requests are plain structs (`GetLink { target }`,
+genetlink    `SplitPort { .. }`) that write themselves into a Vec and
+ethtool      name their reply type via the `Request` trait; parsers read
+devlink      response bytes out of a slice into arena-backed structs.
+             No socket, no async — trivially testable against captured
+             fixtures.
 
 transport/   One type: a blocking AF_NETLINK socket owning its fd and
              its send/receive buffers. All unsafe blocks live here; the

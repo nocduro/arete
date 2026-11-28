@@ -8,8 +8,8 @@ use bumpalo::Bump;
 
 use netlink_arena::attr::attrs;
 use netlink_arena::error::Error;
-use netlink_arena::protocol::netlink::*;
-use netlink_arena::protocol::rtnetlink::link::{
+use netlink_arena::netlink::*;
+use netlink_arena::rtnetlink::link::{
     DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_NEWLINK,
 };
 use netlink_arena::{Netlink, Request};

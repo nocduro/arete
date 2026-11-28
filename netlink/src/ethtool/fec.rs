@@ -18,13 +18,13 @@ use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
-use crate::protocol::ethtool::ETHTOOL_GENL_NAME;
-use crate::protocol::ethtool::bitset::{verbose_bits, write_bitset_verbose_nomask};
-use crate::protocol::ethtool::link_mode::{
+use crate::ethtool::ETHTOOL_GENL_NAME;
+use crate::ethtool::bitset::{verbose_bits, write_bitset_verbose_nomask};
+use crate::ethtool::link_mode::{
     EthtoolHeader, check_ethtool_target, parse_ethtool_header, write_ethtool_header,
 };
-use crate::protocol::genetlink::*;
-use crate::protocol::netlink::*;
+use crate::genetlink::*;
+use crate::netlink::*;
 use crate::sys::{ENODEV, EOPNOTSUPP};
 use crate::types::Target;
 

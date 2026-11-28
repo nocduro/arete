@@ -8,9 +8,9 @@
 
 use bumpalo::Bump;
 
-use netlink_arena::protocol::ethtool::link_mode::{parse_linkmodes_dump, parse_linkmodes_get};
-use netlink_arena::protocol::genetlink::parse_family_id;
-use netlink_arena::protocol::rtnetlink::link::{parse_link_dump, parse_link_get};
+use netlink_arena::ethtool::link_mode::{parse_linkmodes_dump, parse_linkmodes_get};
+use netlink_arena::genetlink::parse_family_id;
+use netlink_arena::rtnetlink::link::{parse_link_dump, parse_link_get};
 use netlink_arena::types::{Duplex, Mac, OperState};
 
 fn fixture(name: &str) -> Option<Vec<u8>> {

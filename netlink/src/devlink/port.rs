@@ -9,10 +9,10 @@
 
 use bumpalo::Bump;
 
+use crate::devlink::*;
 use crate::error::Error;
-use crate::protocol::devlink::*;
-use crate::protocol::genetlink::{GenlCommand, genl_attrs};
-use crate::protocol::netlink::*;
+use crate::genetlink::{GenlCommand, genl_attrs};
+use crate::netlink::*;
 use crate::sys::ENODEV;
 
 // --- Port attributes ---

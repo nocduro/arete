@@ -12,9 +12,7 @@ use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use crate::error::Error;
-use crate::protocol::netlink::{
-    NLM_F_MULTI, NLMSG_DONE, NLMSG_HEADER_SIZE, NlMsgHeader, Request, nl_align,
-};
+use crate::netlink::{NLM_F_MULTI, NLMSG_DONE, NLMSG_HEADER_SIZE, NlMsgHeader, Request, nl_align};
 use crate::sys::*;
 
 pub struct NetlinkSocket {

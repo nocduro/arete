@@ -1,6 +1,6 @@
 use maud::{Markup, html};
 use netlink_arena::Bump;
-use netlink_arena::protocol::rtnetlink::link::GetLink;
+use netlink_arena::rtnetlink::link::GetLink;
 use salvo::prelude::*;
 use serde::Deserialize;
 

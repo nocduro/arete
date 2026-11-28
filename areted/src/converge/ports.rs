@@ -27,9 +27,9 @@ use std::collections::HashMap;
 
 use itertools::{EitherOrBoth, Itertools};
 use netlink_arena::error::Error as NetlinkError;
-use netlink_arena::protocol::ethtool::link_mode::{LinkModesConfig, SetLinkModes};
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
-use netlink_arena::protocol::rtnetlink::link::SetLink;
+use netlink_arena::ethtool::link_mode::{LinkModesConfig, SetLinkModes};
+use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
+use netlink_arena::rtnetlink::link::SetLink;
 use netlink_arena::types::BridgeVlanEntry;
 use netlink_arena::{Bump, Netlink};
 use snafu::prelude::*;

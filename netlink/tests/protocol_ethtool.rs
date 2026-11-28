@@ -1,9 +1,9 @@
 // Tests for ethtool linkmodes request building and parsing.
 
 use netlink_arena::error::Error;
-use netlink_arena::protocol::ethtool::link_mode::*;
-use netlink_arena::protocol::genetlink::*;
-use netlink_arena::protocol::netlink::*;
+use netlink_arena::ethtool::link_mode::*;
+use netlink_arena::genetlink::*;
+use netlink_arena::netlink::*;
 use netlink_arena::sys::EINVAL;
 use netlink_arena::types::{Duplex, Target};
 

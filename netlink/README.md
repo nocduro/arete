@@ -13,7 +13,7 @@ size.
 
 ```rust,no_run
 use netlink_arena::{Bump, Netlink};
-use netlink_arena::protocol::rtnetlink::link::{DumpLinks, SetLink};
+use netlink_arena::rtnetlink::link::{DumpLinks, SetLink};
 
 let mut netlink = Netlink::new()?;
 let arena = Bump::new();

@@ -2,11 +2,9 @@
 //! and bridge VLAN dumps by interface index.
 
 use netlink_arena::error::Error;
-use netlink_arena::protocol::ethtool::link_mode::{
-    DumpLinkModes, EthtoolLinkModeDump, GetLinkModes,
-};
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{BridgeVlanDump, DumpBridgeVlans};
-use netlink_arena::protocol::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, LinkDump};
+use netlink_arena::ethtool::link_mode::{DumpLinkModes, EthtoolLinkModeDump, GetLinkModes};
+use netlink_arena::rtnetlink::bridge_vlan::{BridgeVlanDump, DumpBridgeVlans};
+use netlink_arena::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, LinkDump};
 use netlink_arena::types::{BridgeVlanEntry, Duplex, LinkData, Mac, OperState, Target};
 use netlink_arena::{BVec, Bump, Netlink};
 

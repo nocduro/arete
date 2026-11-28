@@ -10,12 +10,12 @@ use std::hint::black_box;
 
 use bumpalo::Bump;
 use netlink_arena::Request;
-use netlink_arena::protocol::ethtool::link_mode::{
+use netlink_arena::ethtool::link_mode::{
     LinkModesConfig, SetLinkModes, parse_linkmodes_dump, parse_linkmodes_get,
 };
-use netlink_arena::protocol::genetlink::parse_family_id;
-use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, parse_bridge_vlan_dump};
-use netlink_arena::protocol::rtnetlink::link::{DumpLinks, parse_link_dump, parse_link_get};
+use netlink_arena::genetlink::parse_family_id;
+use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, parse_bridge_vlan_dump};
+use netlink_arena::rtnetlink::link::{DumpLinks, parse_link_dump, parse_link_get};
 use netlink_arena::types::BridgeVlanEntry;
 
 pub struct Case {

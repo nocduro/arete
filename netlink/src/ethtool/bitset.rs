@@ -187,7 +187,7 @@ fn parse_bit(bit: Attr<'_>) -> Result<Option<BitEntry<'_>>, Error> {
 /// `nla_type` is the outer attribute (e.g. ETHTOOL_A_FEC_MODES).
 /// `names` is the list of kernel bitset name strings to set.
 pub(crate) fn write_bitset_verbose_nomask(buf: &mut Vec<u8>, nla_type: u16, names: &[&str]) {
-    use crate::protocol::netlink::*;
+    use crate::netlink::*;
 
     nested(buf, nla_type, |buf| {
         // ETHTOOL_A_BITSET_NOMASK — flag attribute, presence means nomask mode
@@ -210,7 +210,7 @@ pub(crate) fn write_bitset_verbose_nomask(buf: &mut Vec<u8>, nla_type: u16, name
 /// uses for `autoneg on` — modify the speed modes, leave flag bits
 /// (Pause, FEC, port types) alone.
 pub(crate) fn write_bitset_verbose_set_indices(buf: &mut Vec<u8>, nla_type: u16, bits: &[u32]) {
-    use crate::protocol::netlink::*;
+    use crate::netlink::*;
 
     nested(buf, nla_type, |buf| {
         nested(buf, ETHTOOL_A_BITSET_BITS, |buf| {

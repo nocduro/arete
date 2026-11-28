@@ -7,7 +7,7 @@ use bumpalo::Bump;
 
 use crate::attr::{Attr, attrs};
 use crate::error::Error;
-use crate::protocol::netlink::*;
+use crate::netlink::*;
 use crate::sys::AF_UNSPEC;
 use crate::sys::ENODEV;
 use crate::types::*;

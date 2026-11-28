@@ -2,12 +2,12 @@
 
 use bumpalo::Bump;
 
+use netlink_arena::devlink::dev::*;
+use netlink_arena::devlink::port::*;
+use netlink_arena::devlink::*;
 use netlink_arena::error::Error;
-use netlink_arena::protocol::devlink::dev::*;
-use netlink_arena::protocol::devlink::port::*;
-use netlink_arena::protocol::devlink::*;
-use netlink_arena::protocol::genetlink::*;
-use netlink_arena::protocol::netlink::*;
+use netlink_arena::genetlink::*;
+use netlink_arena::netlink::*;
 use netlink_arena::sys::{EINVAL, EPERM};
 
 /// Fake devlink family ID for tests.
