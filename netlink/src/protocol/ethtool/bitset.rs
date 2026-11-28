@@ -18,7 +18,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -95,14 +95,12 @@ pub(crate) enum Bitset<'a> {
 // --- Parsing ---
 
 /// Parse an ethtool bitset attribute payload, either form.
-pub(crate) fn parse_bitset<'a>(arena: &'a Bump, data: &[u8]) -> Result<Bitset<'a>, ParseError> {
+pub(crate) fn parse_bitset<'a>(arena: &'a Bump, data: &[u8]) -> Result<Bitset<'a>, Error> {
     let mut top = BitsetTopVisitor::new(arena);
     walk_attributes(data, &mut top)?;
     match top.value {
         Some(value) => Ok(Bitset::Compact(CompactBitset {
-            size: top
-                .size
-                .ok_or(ParseError::MissingAttribute("bitset size"))?,
+            size: top.size.ok_or(Error::MissingAttribute("bitset size"))?,
             value,
             mask: top.mask,
         })),
@@ -117,7 +115,7 @@ pub(crate) fn parse_bitset<'a>(arena: &'a Bump, data: &[u8]) -> Result<Bitset<'a
 pub(crate) fn parse_bitset_verbose<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<BVec<'a, BitEntry<'a>>, ParseError> {
+) -> Result<BVec<'a, BitEntry<'a>>, Error> {
     let mut top = BitsetTopVisitor::new(arena);
     walk_attributes(data, &mut top)?;
     Ok(top.bits)
@@ -146,7 +144,7 @@ impl<'a> BitsetTopVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for BitsetTopVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             ETHTOOL_A_BITSET_BITS => {
                 let mut visitor = BitsetBitsVisitor::new(self.arena);
@@ -188,7 +186,7 @@ impl<'a> BitsetBitsVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for BitsetBitsVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         if attr_type == ETHTOOL_A_BITSET_BITS_BIT {
             let mut visitor = SingleBitVisitor::new(self.arena);
             walk_attributes(data, &mut visitor)?;
@@ -224,7 +222,7 @@ impl<'a> SingleBitVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for SingleBitVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             ETHTOOL_A_BITSET_BIT_INDEX => {
                 self.index = Some(attr_u32(data)?);

@@ -27,7 +27,7 @@
 pub mod dev;
 pub mod port;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 
 /// Generic netlink family name to resolve for devlink requests.
@@ -61,7 +61,7 @@ pub struct DevlinkHandle<'a> {
 impl DevlinkHandle<'_> {
     /// Check that both names are non-empty, fit a string attribute, and
     /// have no NUL.
-    pub fn validate(&self) -> Result<(), ParseError> {
+    pub fn validate(&self) -> Result<(), Error> {
         let what = "devlink bus/dev name must be non-empty with no NUL";
         check_name(self.bus_name, ATTR_STR_MAX, what)?;
         check_name(self.dev_name, ATTR_STR_MAX, what)

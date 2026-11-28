@@ -13,7 +13,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::protocol::rtnetlink::link::{
     IFINFOMSG_SIZE, IfInfoMsg, RTM_DELLINK, RTM_GETLINK, RTM_NEWLINK, RTM_SETLINK,
@@ -86,10 +86,10 @@ impl<'a> AfSpecBridgeVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for AfSpecBridgeVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         if attr_type == IFLA_BRIDGE_VLAN_INFO {
             if data.len() < 4 {
-                return Err(ParseError::TruncatedMessage);
+                return Err(Error::TruncatedMessage);
             }
             let flags = u16::from_ne_bytes([data[0], data[1]]);
             let vid = u16::from_ne_bytes([data[2], data[3]]);
@@ -114,7 +114,7 @@ impl<'a> BridgeVlanAttrVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for BridgeVlanAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         if attr_type == IFLA_AF_SPEC {
             let mut visitor = AfSpecBridgeVisitor::new(self.arena);
             walk_attributes(data, &mut visitor)?;
@@ -154,7 +154,7 @@ impl Request for DumpBridgeVlans {
 pub fn parse_bridge_vlan_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<BridgeVlanDump<'a>, ParseError> {
+) -> Result<BridgeVlanDump<'a>, Error> {
     let mut entries = BVec::new_in(arena);
 
     for_each_message(data, |header, payload| {
@@ -194,11 +194,9 @@ pub fn parse_bridge_vlan_dump<'a>(
 pub const MAX_VLANS_PER_REQUEST: usize = 4094;
 
 /// Check that `n` entries fit in one request.
-fn check_vlan_count(n: usize) -> Result<(), ParseError> {
+fn check_vlan_count(n: usize) -> Result<(), Error> {
     if n > MAX_VLANS_PER_REQUEST {
-        return Err(ParseError::UnsupportedValue(
-            "more than 4094 VLANs in one request",
-        ));
+        return Err(Error::InvalidRequest("more than 4094 VLANs in one request"));
     }
     Ok(())
 }
@@ -250,7 +248,7 @@ impl Request for AddBridgeVlans<'_> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_vlan_count(self.vlans.len())
     }
 }
@@ -288,7 +286,7 @@ impl Request for DelBridgeVlans<'_> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_vlan_count(self.vids.len())
     }
 }

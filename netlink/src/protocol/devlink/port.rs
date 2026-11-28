@@ -10,7 +10,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::devlink::*;
 use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlCommand};
 use crate::protocol::netlink::*;
@@ -162,22 +162,22 @@ impl<'a> PortVisitor<'a> {
         }
     }
 
-    fn finish(self) -> Result<DevlinkPort<'a>, ParseError> {
+    fn finish(self) -> Result<DevlinkPort<'a>, Error> {
         Ok(DevlinkPort {
             handle: DevlinkHandle {
                 bus_name: self
                     .bus_name
-                    .ok_or(ParseError::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?,
+                    .ok_or(Error::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?,
                 dev_name: self
                     .dev_name
-                    .ok_or(ParseError::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?,
+                    .ok_or(Error::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?,
             },
             port_index: self
                 .port_index
-                .ok_or(ParseError::MissingAttribute("DEVLINK_ATTR_PORT_INDEX"))?,
+                .ok_or(Error::MissingAttribute("DEVLINK_ATTR_PORT_INDEX"))?,
             port_type: self
                 .port_type
-                .ok_or(ParseError::MissingAttribute("DEVLINK_ATTR_PORT_TYPE"))?,
+                .ok_or(Error::MissingAttribute("DEVLINK_ATTR_PORT_TYPE"))?,
             netdev_ifindex: self.netdev_ifindex,
             netdev_name: self.netdev_name,
             flavour: self.flavour,
@@ -191,7 +191,7 @@ impl<'a> PortVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for PortVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             DEVLINK_ATTR_BUS_NAME => self.bus_name = Some(attr_str_arena(self.arena, data)?),
             DEVLINK_ATTR_DEV_NAME => self.dev_name = Some(attr_str_arena(self.arena, data)?),
@@ -239,7 +239,7 @@ impl GenlCommand for GetDevlinkPort<'_> {
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         self.handle.validate()
     }
 }
@@ -260,7 +260,7 @@ impl GenlCommand for SplitPort<'_> {
         write_attr_u32(buf, DEVLINK_ATTR_PORT_SPLIT_COUNT, self.count);
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         self.handle.validate()
     }
 }
@@ -280,16 +280,16 @@ impl GenlCommand for UnsplitPort<'_> {
         write_attr_u32(buf, DEVLINK_ATTR_PORT_INDEX, self.port_index);
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         self.handle.validate()
     }
 }
 
 // --- Parsing ---
 
-fn parse_port_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<DevlinkPort<'a>, ParseError> {
+fn parse_port_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<DevlinkPort<'a>, Error> {
     if payload.len() < GENLMSG_HEADER_SIZE {
-        return Err(ParseError::TruncatedMessage);
+        return Err(Error::TruncatedMessage);
     }
     let mut visitor = PortVisitor::new(arena);
     walk_attributes(&payload[GENLMSG_HEADER_SIZE..], &mut visitor)?;
@@ -300,7 +300,7 @@ fn parse_port_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<DevlinkPort
 pub fn parse_port_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<BVec<'a, DevlinkPort<'a>>, ParseError> {
+) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
     let mut ports = BVec::new_in(arena);
     for_each_message(data, |_header, payload| {
         ports.push(parse_port_message(arena, payload)?);
@@ -311,22 +311,19 @@ pub fn parse_port_dump<'a>(
 
 /// Parse a single-port DEVLINK_CMD_PORT_GET response. Returns `Ok(None)`
 /// on ENODEV: no such device or no such port index.
-pub fn parse_port_get<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<Option<DevlinkPort<'a>>, ParseError> {
+pub fn parse_port_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<DevlinkPort<'a>>, Error> {
     let mut result = None;
     match for_each_message(data, |_header, payload| {
         result = Some(parse_port_message(arena, payload)?);
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
+        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
 /// Parse the ACK of a split or unsplit request.
-pub fn parse_port_ack(data: &[u8]) -> Result<(), ParseError> {
+pub fn parse_port_ack(data: &[u8]) -> Result<(), Error> {
     parse_ack(data)
 }

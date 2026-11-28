@@ -3,7 +3,7 @@
 
 use std::mem::size_of;
 
-use crate::error::ParseError;
+use crate::error::Error;
 
 // --- Header structs ---
 
@@ -22,9 +22,9 @@ pub struct NlMsgHeader {
 pub const NLMSG_HEADER_SIZE: usize = size_of::<NlMsgHeader>();
 
 impl NlMsgHeader {
-    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+    pub fn read_from(data: &[u8]) -> Result<Self, Error> {
         if data.len() < NLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         Ok(Self {
             len: u32::from_ne_bytes([data[0], data[1], data[2], data[3]]),
@@ -55,9 +55,9 @@ pub struct NlAttrHeader {
 pub const NL_ATTR_HEADER_SIZE: usize = size_of::<NlAttrHeader>();
 
 impl NlAttrHeader {
-    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+    pub fn read_from(data: &[u8]) -> Result<Self, Error> {
         if data.len() < NL_ATTR_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         Ok(Self {
             len: u16::from_ne_bytes([data[0], data[1]]),
@@ -122,59 +122,59 @@ pub const fn nl_align(len: usize) -> usize {
 // --- Attribute helpers ---
 
 /// Read a u8 from attribute data.
-pub fn attr_u8(data: &[u8]) -> Result<u8, ParseError> {
-    data.first().copied().ok_or(ParseError::TruncatedMessage)
+pub fn attr_u8(data: &[u8]) -> Result<u8, Error> {
+    data.first().copied().ok_or(Error::TruncatedMessage)
 }
 
 /// Read a u16 (native endian) from attribute data.
-pub fn attr_u16(data: &[u8]) -> Result<u16, ParseError> {
+pub fn attr_u16(data: &[u8]) -> Result<u16, Error> {
     if data.len() < 2 {
-        return Err(ParseError::TruncatedMessage);
+        return Err(Error::TruncatedMessage);
     }
     Ok(u16::from_ne_bytes([data[0], data[1]]))
 }
 
 /// Read a u32 (native endian) from attribute data.
-pub fn attr_u32(data: &[u8]) -> Result<u32, ParseError> {
+pub fn attr_u32(data: &[u8]) -> Result<u32, Error> {
     if data.len() < 4 {
-        return Err(ParseError::TruncatedMessage);
+        return Err(Error::TruncatedMessage);
     }
     Ok(u32::from_ne_bytes([data[0], data[1], data[2], data[3]]))
 }
 
 /// Read an i32 (native endian) from attribute data.
-pub fn attr_i32(data: &[u8]) -> Result<i32, ParseError> {
+pub fn attr_i32(data: &[u8]) -> Result<i32, Error> {
     if data.len() < 4 {
-        return Err(ParseError::TruncatedMessage);
+        return Err(Error::TruncatedMessage);
     }
     Ok(i32::from_ne_bytes([data[0], data[1], data[2], data[3]]))
 }
 
 /// Parse a null-terminated string from attribute data (no allocation).
-pub fn attr_str(data: &[u8]) -> Result<&str, ParseError> {
+pub fn attr_str(data: &[u8]) -> Result<&str, Error> {
     let s = if data.last() == Some(&0) {
         &data[..data.len() - 1]
     } else {
         data
     };
-    core::str::from_utf8(s).map_err(|_| ParseError::InvalidUtf8)
+    core::str::from_utf8(s).map_err(|_| Error::InvalidUtf8)
 }
 
 /// Parse a string and allocate it into a bumpalo arena.
-pub fn attr_str_arena<'a>(arena: &'a bumpalo::Bump, data: &[u8]) -> Result<&'a str, ParseError> {
+pub fn attr_str_arena<'a>(arena: &'a bumpalo::Bump, data: &[u8]) -> Result<&'a str, Error> {
     let s = attr_str(data)?;
     Ok(arena.alloc_str(s))
 }
 
 /// Parse an IP address from attribute data, using the address family to
 /// determine whether it's IPv4 (4 bytes) or IPv6 (16 bytes).
-pub fn attr_ip(family: u8, data: &[u8]) -> Result<std::net::IpAddr, ParseError> {
+pub fn attr_ip(family: u8, data: &[u8]) -> Result<std::net::IpAddr, Error> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     match family {
         2 => {
             // AF_INET
             if data.len() < 4 {
-                return Err(ParseError::TruncatedMessage);
+                return Err(Error::TruncatedMessage);
             }
             Ok(IpAddr::V4(Ipv4Addr::new(
                 data[0], data[1], data[2], data[3],
@@ -183,20 +183,20 @@ pub fn attr_ip(family: u8, data: &[u8]) -> Result<std::net::IpAddr, ParseError> 
         10 => {
             // AF_INET6
             if data.len() < 16 {
-                return Err(ParseError::TruncatedMessage);
+                return Err(Error::TruncatedMessage);
             }
             let mut bytes = [0u8; 16];
             bytes.copy_from_slice(&data[..16]);
             Ok(IpAddr::V6(Ipv6Addr::from(bytes)))
         }
-        _ => Err(ParseError::UnsupportedFamily(family)),
+        _ => Err(Error::UnsupportedFamily(family)),
     }
 }
 
 /// Like [`attr_ip`], but returns `Ok(None)` for address families other than
 /// AF_INET/AF_INET6 (e.g. AF_MPLS) instead of an error, so one exotic entry
 /// doesn't abort an entire dump.
-pub fn attr_ip_opt(family: u8, data: &[u8]) -> Result<Option<std::net::IpAddr>, ParseError> {
+pub fn attr_ip_opt(family: u8, data: &[u8]) -> Result<Option<std::net::IpAddr>, Error> {
     match family {
         2 | 10 => attr_ip(family, data).map(Some),
         _ => Ok(None),
@@ -204,9 +204,9 @@ pub fn attr_ip_opt(family: u8, data: &[u8]) -> Result<Option<std::net::IpAddr>, 
 }
 
 /// Read a MAC address (6 bytes) from attribute data.
-pub fn attr_mac(data: &[u8]) -> Result<[u8; 6], ParseError> {
+pub fn attr_mac(data: &[u8]) -> Result<[u8; 6], Error> {
     if data.len() < 6 {
-        return Err(ParseError::TruncatedMessage);
+        return Err(Error::TruncatedMessage);
     }
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&data[..6]);
@@ -220,9 +220,9 @@ pub fn attr_mac(data: &[u8]) -> Result<[u8; 6], ParseError> {
 /// Handles the netlink framing protocol: stops at NLMSG_DONE, returns errors
 /// from NLMSG_ERROR, skips ACKs (error code 0), and validates message lengths.
 /// Any error — from framing or from the callback — aborts immediately.
-pub fn for_each_message<'a, F>(data: &'a [u8], mut f: F) -> Result<(), ParseError>
+pub fn for_each_message<'a, F>(data: &'a [u8], mut f: F) -> Result<(), Error>
 where
-    F: FnMut(NlMsgHeader, &'a [u8]) -> Result<(), ParseError>,
+    F: FnMut(NlMsgHeader, &'a [u8]) -> Result<(), Error>,
 {
     let mut offset = 0;
 
@@ -231,7 +231,7 @@ where
         let msg_len = header.len as usize;
 
         if msg_len < NLMSG_HEADER_SIZE || offset + msg_len > data.len() {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
 
         // Slice to the message boundary so a short nlmsg_len can't read
@@ -265,9 +265,9 @@ where
 
 /// Read the error code at the head of an NLMSG_ERROR / NLMSG_DONE
 /// payload (0 or a negative errno); a non-zero code is
-/// [`ParseError::NetlinkError`], carrying the kernel's extended-ACK
+/// [`Error::Kernel`], carrying the kernel's extended-ACK
 /// message when the reply has one.
-fn check_ack(header: NlMsgHeader, payload: &[u8]) -> Result<(), ParseError> {
+fn check_ack(header: NlMsgHeader, payload: &[u8]) -> Result<(), Error> {
     let code = attr_i32(payload)?;
     if code == 0 {
         return Ok(());
@@ -277,7 +277,7 @@ fn check_ack(header: NlMsgHeader, payload: &[u8]) -> Result<(), ParseError> {
     } else {
         None
     };
-    Err(ParseError::NetlinkError {
+    Err(Error::Kernel {
         errno: code.wrapping_neg(),
         message,
     })
@@ -300,7 +300,7 @@ fn extack_message(header: NlMsgHeader, payload: &[u8]) -> Option<Box<str>> {
     };
     struct MsgVisitor(Option<Box<str>>);
     impl crate::visitor::AttributeVisitor for MsgVisitor {
-        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
             if attr_type == NLMSGERR_ATTR_MSG {
                 self.0 = Some(attr_str(data)?.into());
             }
@@ -316,11 +316,11 @@ fn extack_message(header: NlMsgHeader, payload: &[u8]) -> Option<Box<str>> {
 /// inside [`for_each_message`]).
 ///
 /// Unlike a dump parser, an empty or header-less buffer is
-/// [`ParseError::TruncatedMessage`]: a zero-length recv (or a future
+/// [`Error::TruncatedMessage`]: a zero-length recv (or a future
 /// timeout that returns empty) must not look like a successful ACK.
-pub fn parse_ack(data: &[u8]) -> Result<(), ParseError> {
+pub fn parse_ack(data: &[u8]) -> Result<(), Error> {
     if data.len() < NLMSG_HEADER_SIZE {
-        return Err(ParseError::TruncatedMessage);
+        return Err(Error::TruncatedMessage);
     }
     for_each_message(data, |_header, _payload| Ok(()))
 }
@@ -338,7 +338,7 @@ pub trait Request {
     fn write(&self, buf: &mut Vec<u8>, seq: u32);
 
     /// Check the request's caller input. The default accepts everything.
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -350,16 +350,16 @@ pub const IFNAME_MAX: usize = 15;
 pub const ATTR_STR_MAX: usize = u16::MAX as usize - NL_ATTR_HEADER_SIZE - 1;
 
 /// Check that `s` is non-empty, at most `max` bytes, and has no NUL.
-/// Fails with [`ParseError::UnsupportedValue`] carrying `what`.
-pub fn check_name(s: &str, max: usize, what: &'static str) -> Result<(), ParseError> {
+/// Fails with [`Error::InvalidRequest`] carrying `what`.
+pub fn check_name(s: &str, max: usize, what: &'static str) -> Result<(), Error> {
     if s.is_empty() || s.len() > max || s.contains('\0') {
-        return Err(ParseError::UnsupportedValue(what));
+        return Err(Error::InvalidRequest(what));
     }
     Ok(())
 }
 
 /// Check an interface name: 1 to [`IFNAME_MAX`] bytes, no NUL.
-pub fn check_ifname(name: &str) -> Result<(), ParseError> {
+pub fn check_ifname(name: &str) -> Result<(), Error> {
     check_name(
         name,
         IFNAME_MAX,

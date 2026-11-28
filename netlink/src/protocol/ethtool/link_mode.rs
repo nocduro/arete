@@ -5,7 +5,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
@@ -67,7 +67,7 @@ pub const ETHTOOL_DEV_NAME_MAX: usize = 127;
 
 /// Check a `Name` target for an ethtool header: 1 to
 /// [`ETHTOOL_DEV_NAME_MAX`] bytes, no NUL. `Index` always passes.
-pub fn check_ethtool_target(target: Target<'_>) -> Result<(), ParseError> {
+pub fn check_ethtool_target(target: Target<'_>) -> Result<(), Error> {
     match target {
         Target::Index(_) => Ok(()),
         Target::Name(name) => check_name(
@@ -216,20 +216,13 @@ impl<'a> EthtoolLinkModeBuilder<'a> {
         }
     }
 
-    fn finish(self) -> Result<EthtoolLinkMode<'a>, ParseError> {
+    fn finish(self) -> Result<EthtoolLinkMode<'a>, Error> {
         Ok(EthtoolLinkMode {
-            dev_name: self
-                .dev_name
-                .ok_or(ParseError::MissingAttribute("dev_name"))?,
-            dev_index: self
-                .dev_index
-                .ok_or(ParseError::MissingAttribute("dev_index"))?,
+            dev_name: self.dev_name.ok_or(Error::MissingAttribute("dev_name"))?,
+            dev_index: self.dev_index.ok_or(Error::MissingAttribute("dev_index"))?,
             speed: self.speed.filter(|&s| s != SPEED_UNKNOWN),
-            duplex: Duplex::from(self.duplex.ok_or(ParseError::MissingAttribute("duplex"))?),
-            autoneg: self
-                .autoneg
-                .ok_or(ParseError::MissingAttribute("autoneg"))?
-                != 0,
+            duplex: Duplex::from(self.duplex.ok_or(Error::MissingAttribute("duplex"))?),
+            autoneg: self.autoneg.ok_or(Error::MissingAttribute("autoneg"))? != 0,
             lanes: self.lanes,
             supported_speeds: self.supported_speeds,
             advertised_speeds: self.advertised_speeds,
@@ -254,7 +247,7 @@ impl<'a> LinkModeVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for LinkModeVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             ETHTOOL_A_LINKMODES_HEADER => {
                 let mut hdr_visitor = EthtoolHeaderVisitor::new(self.arena);
@@ -334,7 +327,7 @@ impl<'a> EthtoolHeaderVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for EthtoolHeaderVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             ETHTOOL_A_HEADER_DEV_NAME => {
                 self.dev_name = Some(attr_str_arena(self.arena, data)?);
@@ -385,7 +378,7 @@ impl GenlCommand for GetLinkModes<'_> {
         );
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_ethtool_target(self.target)
     }
 }
@@ -450,11 +443,11 @@ impl GenlCommand for SetLinkModes<'_> {
         }
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         match self.config {
-            LinkModesConfig::Auto { advertise } if advertise.len() > MAX_ADVERTISE_BITS => Err(
-                ParseError::UnsupportedValue("more than 4095 advertise bits"),
-            ),
+            LinkModesConfig::Auto { advertise } if advertise.len() > MAX_ADVERTISE_BITS => {
+                Err(Error::InvalidRequest("more than 4095 advertise bits"))
+            }
             _ => Ok(()),
         }
     }
@@ -462,7 +455,7 @@ impl GenlCommand for SetLinkModes<'_> {
 
 /// Parse a LINKMODES_SET response: an NLMSG_ERROR where code=0 is the
 /// success ACK. Returns `Ok(())` on success.
-pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), ParseError> {
+pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), Error> {
     parse_ack(data)
 }
 
@@ -473,12 +466,12 @@ pub fn parse_linkmodes_set_response(data: &[u8]) -> Result<(), ParseError> {
 pub fn parse_linkmodes_get<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<Option<EthtoolLinkMode<'a>>, ParseError> {
+) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
     let mut result: Option<EthtoolLinkMode<'a>> = None;
 
     match for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
 
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];
@@ -488,8 +481,8 @@ pub fn parse_linkmodes_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
-        Err(ParseError::NetlinkError {
+        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
+        Err(Error::Kernel {
             errno: EOPNOTSUPP, ..
         }) => Ok(None),
         Err(e) => Err(e),
@@ -500,12 +493,12 @@ pub fn parse_linkmodes_get<'a>(
 pub fn parse_linkmodes_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<EthtoolLinkModeDump<'a>, ParseError> {
+) -> Result<EthtoolLinkModeDump<'a>, Error> {
     let mut modes = BVec::new_in(arena);
 
     for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
 
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];

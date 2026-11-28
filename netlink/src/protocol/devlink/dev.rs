@@ -4,7 +4,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::devlink::*;
 use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlCommand};
 use crate::protocol::netlink::*;
@@ -39,20 +39,20 @@ impl<'a> HandleVisitor<'a> {
         }
     }
 
-    fn finish(self) -> Result<DevlinkHandle<'a>, ParseError> {
+    fn finish(self) -> Result<DevlinkHandle<'a>, Error> {
         Ok(DevlinkHandle {
             bus_name: self
                 .bus_name
-                .ok_or(ParseError::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?,
+                .ok_or(Error::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?,
             dev_name: self
                 .dev_name
-                .ok_or(ParseError::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?,
+                .ok_or(Error::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?,
         })
     }
 }
 
 impl<'a> AttributeVisitor for HandleVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             DEVLINK_ATTR_BUS_NAME => self.bus_name = Some(attr_str_arena(self.arena, data)?),
             DEVLINK_ATTR_DEV_NAME => self.dev_name = Some(attr_str_arena(self.arena, data)?),
@@ -66,12 +66,12 @@ impl<'a> AttributeVisitor for HandleVisitor<'a> {
 pub fn parse_dev_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
-) -> Result<BVec<'a, DevlinkHandle<'a>>, ParseError> {
+) -> Result<BVec<'a, DevlinkHandle<'a>>, Error> {
     let mut devices = BVec::new_in(arena);
 
     for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         let mut visitor = HandleVisitor::new(arena);
         walk_attributes(&payload[GENLMSG_HEADER_SIZE..], &mut visitor)?;

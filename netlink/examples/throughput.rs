@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use bumpalo::Bump;
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::{
     DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK,
@@ -55,7 +55,7 @@ struct SampleVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for SampleVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             IFLA_IFNAME => {
                 self.builder.name = Some(attr_str_arena(self.arena, data)?);

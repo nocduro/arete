@@ -1,6 +1,6 @@
 // Tests for ethtool linkmodes request building and parsing.
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::ethtool::link_mode::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
@@ -376,7 +376,7 @@ fn parse_linkmodes_compact_huge_size_is_capped() {
 fn parse_linkmodes_set_empty_is_truncated() {
     assert!(matches!(
         parse_linkmodes_set_response(&[]),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -395,10 +395,7 @@ fn parse_linkmodes_get_other_error_propagates() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_linkmodes_get(&arena, &buf);
-    assert!(matches!(
-        result,
-        Err(ParseError::NetlinkError { errno: EINVAL, .. })
-    ));
+    assert!(matches!(result, Err(Error::Kernel { errno: EINVAL, .. })));
 }
 
 #[test]

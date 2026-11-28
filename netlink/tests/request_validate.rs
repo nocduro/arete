@@ -1,7 +1,7 @@
 // Request::validate: caller input the writers cannot encode is rejected
 // before write, and input at each limit writes without panicking.
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::devlink::DevlinkHandle;
 use netlink_arena::protocol::devlink::port::GetDevlinkPort;
 use netlink_arena::protocol::ethtool::fec::{FecConfig, GetFec, SetFec};
@@ -17,7 +17,7 @@ use netlink_arena::protocol::rtnetlink::link::{GetLink, NewLink};
 use netlink_arena::types::{BridgeVlanEntry, Target};
 
 fn rejected(req: &impl Request) -> bool {
-    matches!(req.validate(), Err(ParseError::UnsupportedValue(_)))
+    matches!(req.validate(), Err(Error::InvalidRequest(_)))
 }
 
 /// Validate `req`, then write it; panics if either step fails.
@@ -132,7 +132,7 @@ fn ethtool_requests_check_names() {
     assert!(SetFec::new(&longest, FecConfig::Auto).is_ok());
     assert!(matches!(
         SetFec::new(&over, FecConfig::Auto),
-        Err(ParseError::UnsupportedValue(_))
+        Err(Error::InvalidRequest(_))
     ));
 }
 

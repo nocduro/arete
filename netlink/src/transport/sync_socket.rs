@@ -11,7 +11,7 @@
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use crate::error::TransportError;
+use crate::error::Error;
 use crate::protocol::netlink::{
     NLM_F_MULTI, NLMSG_DONE, NLMSG_HEADER_SIZE, NlMsgHeader, Request, nl_align,
 };
@@ -39,12 +39,12 @@ pub struct NetlinkSocket {
 impl NetlinkSocket {
     /// Create a new netlink socket for the given protocol
     /// (NETLINK_ROUTE or NETLINK_GENERIC).
-    pub fn new(protocol: i32) -> Result<Self, TransportError> {
+    pub fn new(protocol: i32) -> Result<Self, Error> {
         // SAFETY: socket() is a POSIX syscall. AF_NETLINK + SOCK_RAW creates a
         // netlink datagram socket. Returns a valid fd on success, -1 on error.
         let raw_fd = unsafe { socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, protocol) };
         if raw_fd < 0 {
-            return Err(TransportError::SocketCreate(last_os_error()));
+            return Err(Error::SocketCreate(last_os_error()));
         }
 
         // SAFETY: We just checked raw_fd >= 0, so it's a valid open fd.
@@ -64,7 +64,7 @@ impl NetlinkSocket {
             )
         };
         if ret < 0 {
-            return Err(TransportError::SocketBind(last_os_error()));
+            return Err(Error::SocketBind(last_os_error()));
         }
 
         let one: i32 = 1;
@@ -82,7 +82,7 @@ impl NetlinkSocket {
             )
         };
         if ret < 0 {
-            return Err(TransportError::SocketOption(last_os_error()));
+            return Err(Error::SocketOption(last_os_error()));
         }
 
         // Strict checking (see NETLINK_GET_STRICT_CHK): without it
@@ -101,7 +101,7 @@ impl NetlinkSocket {
                 )
             };
             if ret < 0 {
-                return Err(TransportError::SocketOption(last_os_error()));
+                return Err(Error::SocketOption(last_os_error()));
             }
         }
 
@@ -110,7 +110,7 @@ impl NetlinkSocket {
         let mut addrlen = size_of::<SockaddrNl>() as u32;
         let ret = unsafe { getsockname(fd.as_raw_fd(), &raw mut addr, &raw mut addrlen) };
         if ret < 0 {
-            return Err(TransportError::Io(last_os_error()));
+            return Err(Error::Io(last_os_error()));
         }
 
         Ok(Self {
@@ -126,7 +126,7 @@ impl NetlinkSocket {
 
     /// Set the maximum size `recv_buf` may grow to while accumulating a single
     /// multipart response. A response that would exceed this fails with
-    /// [`TransportError::RecvOverflow`].
+    /// [`Error::RecvOverflow`].
     ///
     /// The default ([`MAX_RECV_BUF_SIZE`], 16 MiB) is ample for link, address,
     /// neighbour, and bridge-VLAN dumps. Raise it before dumping a very large
@@ -145,7 +145,7 @@ impl NetlinkSocket {
     }
 
     /// Send the contents of `send_buf` to the kernel.
-    pub fn send(&mut self) -> Result<(), TransportError> {
+    pub fn send(&mut self) -> Result<(), Error> {
         let len = self.send_buf.len();
         loop {
             // SAFETY: send() on a valid netlink socket fd. send_buf is a valid
@@ -156,7 +156,7 @@ impl NetlinkSocket {
                 if err.raw_os_error() == Some(EINTR) {
                     continue;
                 }
-                return Err(TransportError::Io(err));
+                return Err(Error::Io(err));
             }
             return Ok(());
         }
@@ -170,7 +170,7 @@ impl NetlinkSocket {
     /// when a single skb from the kernel doesn't fit in the remaining
     /// space. This avoids the silent truncation that plain `recv()` hits
     /// on large dumps (e.g. adding thousands of bridge VLANs at once).
-    pub fn receive(&mut self) -> Result<&[u8], TransportError> {
+    pub fn receive(&mut self) -> Result<&[u8], Error> {
         let mut total = 0;
 
         loop {
@@ -199,7 +199,7 @@ impl NetlinkSocket {
                     // datagram recv. Later parts of the same dump, if
                     // any, self-heal via seq/pid below.
                     let _ = self.recvmsg_into(total, 0);
-                    return Err(TransportError::RecvOverflow);
+                    return Err(Error::RecvOverflow);
                 }
                 let mut new_size = self.recv_buf.len();
                 while new_size < needed {
@@ -241,7 +241,7 @@ impl NetlinkSocket {
     ///
     /// The second value is the sender `nl_pid` from `msg_name`. Kernel
     /// unicast replies have `nl_pid == 0`.
-    fn recvmsg_into(&mut self, offset: usize, flags: i32) -> Result<(usize, u32), TransportError> {
+    fn recvmsg_into(&mut self, offset: usize, flags: i32) -> Result<(usize, u32), Error> {
         let mut iov = Iovec {
             // SAFETY: offset <= recv_buf.len() is maintained by the caller
             // (callers only advance offset by the prior return value, which
@@ -276,7 +276,7 @@ impl NetlinkSocket {
                 if err.raw_os_error() == Some(EINTR) {
                     continue;
                 }
-                return Err(TransportError::Io(err));
+                return Err(Error::Io(err));
             }
             return Ok((n as usize, src.pid));
         }
@@ -317,14 +317,14 @@ impl NetlinkSocket {
     }
 
     /// Convenience: send a request and receive the response.
-    pub fn execute(&mut self) -> Result<&[u8], TransportError> {
+    pub fn execute(&mut self) -> Result<&[u8], Error> {
         self.send()?;
         self.receive()
     }
 
     /// Validate `req`, send it with a fresh sequence number, and return the
     /// reply.
-    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], TransportError> {
+    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], Error> {
         req.validate()?;
         let seq = self.next_seq();
         self.send_buf.clear();

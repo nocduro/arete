@@ -6,7 +6,7 @@ use std::mem::size_of;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
 use crate::sys::ENODEV;
@@ -30,9 +30,9 @@ pub struct IfInfoMsg {
 pub const IFINFOMSG_SIZE: usize = size_of::<IfInfoMsg>();
 
 impl IfInfoMsg {
-    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+    pub fn read_from(data: &[u8]) -> Result<Self, Error> {
         if data.len() < IFINFOMSG_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         Ok(Self {
             family: data[0],
@@ -161,18 +161,16 @@ struct LinkInfoBuilder<'a> {
 }
 
 impl<'a> LinkInfoBuilder<'a> {
-    fn finish(self) -> Result<LinkInfo<'a>, ParseError> {
+    fn finish(self) -> Result<LinkInfo<'a>, Error> {
         Ok(LinkInfo {
-            name: self
-                .name
-                .ok_or(ParseError::MissingAttribute("IFLA_IFNAME"))?,
-            index: self.index.ok_or(ParseError::MissingAttribute("ifindex"))?,
+            name: self.name.ok_or(Error::MissingAttribute("IFLA_IFNAME"))?,
+            index: self.index.ok_or(Error::MissingAttribute("ifindex"))?,
             flags: self.flags,
-            mtu: self.mtu.ok_or(ParseError::MissingAttribute("IFLA_MTU"))?,
+            mtu: self.mtu.ok_or(Error::MissingAttribute("IFLA_MTU"))?,
             mac: self.mac.map(Mac),
             oper_state: OperState::from(
                 self.oper_state
-                    .ok_or(ParseError::MissingAttribute("IFLA_OPERSTATE"))?,
+                    .ok_or(Error::MissingAttribute("IFLA_OPERSTATE"))?,
             ),
             carrier: self.carrier,
             master_index: self.master_index,
@@ -200,7 +198,7 @@ impl<'a> LinkAttrVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for LinkAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             IFLA_IFNAME => {
                 self.builder.name = Some(attr_str_arena(self.arena, data)?);
@@ -260,7 +258,7 @@ impl<'a> LinkInfoAttrVisitor<'a> {
         }
     }
 
-    fn parse_info_data(&mut self, kind: &str, data: &[u8]) -> Result<(), ParseError> {
+    fn parse_info_data(&mut self, kind: &str, data: &[u8]) -> Result<(), Error> {
         match kind {
             "bridge" => {
                 let mut v = BridgeDataVisitor::default();
@@ -285,7 +283,7 @@ impl<'a> LinkInfoAttrVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for LinkInfoAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             IFLA_INFO_KIND => {
                 let kind = attr_str_arena(self.arena, data)?;
@@ -316,7 +314,7 @@ struct BridgeDataVisitor {
 }
 
 impl AttributeVisitor for BridgeDataVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             IFLA_BR_VLAN_FILTERING => {
                 self.vlan_filtering = Some(attr_u8(data)? != 0);
@@ -340,7 +338,7 @@ struct VlanDataVisitor {
 }
 
 impl AttributeVisitor for VlanDataVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             IFLA_VLAN_ID => {
                 self.id = Some(attr_u16(data)?);
@@ -430,7 +428,7 @@ impl Request for GetLink<'_> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         match self.target {
             Target::Index(_) => Ok(()),
             Target::Name(name) => check_ifname(name),
@@ -604,7 +602,7 @@ impl Request for NewLink<'_, Bridge> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_ifname(self.name)
     }
 }
@@ -618,7 +616,7 @@ impl Request for NewLink<'_, Dummy> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_ifname(self.name)
     }
 }
@@ -639,7 +637,7 @@ impl Request for NewLink<'_, Vlan> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_ifname(self.name)
     }
 }
@@ -800,7 +798,7 @@ impl Request for DeleteLink {
 }
 
 /// Parse an RTM_NEWLINK/SETLINK/DELLINK response (ACK or error).
-pub fn parse_link_ack(data: &[u8]) -> Result<(), ParseError> {
+pub fn parse_link_ack(data: &[u8]) -> Result<(), Error> {
     parse_ack(data)
 }
 
@@ -808,10 +806,7 @@ pub fn parse_link_ack(data: &[u8]) -> Result<(), ParseError> {
 ///
 /// Returns `Ok(None)` if the kernel responded with ENODEV,
 /// meaning the interface doesn't exist.
-pub fn parse_link_get<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<Option<LinkInfo<'a>>, ParseError> {
+pub fn parse_link_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<LinkInfo<'a>>, Error> {
     let mut result: Option<LinkInfo<'a>> = None;
 
     match for_each_message(data, |header, payload| {
@@ -836,13 +831,13 @@ pub fn parse_link_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
+        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
 /// Parse a link dump response from the receive buffer.
-pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>, ParseError> {
+pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>, Error> {
     let mut interfaces = BVec::new_in(arena);
 
     for_each_message(data, |header, payload| {

@@ -18,7 +18,7 @@ use std::net::IpAddr;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
 use crate::visitor::{AttributeVisitor, walk_attributes};
@@ -39,9 +39,9 @@ pub struct IfAddrMsg {
 pub const IFADDRMSG_SIZE: usize = size_of::<IfAddrMsg>();
 
 impl IfAddrMsg {
-    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+    pub fn read_from(data: &[u8]) -> Result<Self, Error> {
         if data.len() < IFADDRMSG_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         Ok(Self {
             family: data[0],
@@ -146,7 +146,7 @@ impl<'a> AddrAttrVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             IFA_ADDRESS => {
                 self.builder.address = attr_ip_opt(self.family, data)?;
@@ -222,10 +222,7 @@ impl Request for GetAddrs {
 /// Returns a flat list of addresses. Use `iter().filter(|a| a.index == idx)` to
 /// get addresses for a specific interface, or use `build_addr_dump_by_index_request`
 /// to have the kernel filter for you.
-pub fn parse_addr_dump<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, AddrInfo<'a>>, ParseError> {
+pub fn parse_addr_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
     let mut addresses = BVec::new_in(arena);
 
     for_each_message(data, |header, payload| {

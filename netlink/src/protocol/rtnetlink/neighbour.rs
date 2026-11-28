@@ -19,7 +19,7 @@ use std::net::IpAddr;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
 use crate::visitor::{AttributeVisitor, walk_attributes};
@@ -43,9 +43,9 @@ pub struct NdMsg {
 pub const NDMSG_SIZE: usize = size_of::<NdMsg>();
 
 impl NdMsg {
-    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+    pub fn read_from(data: &[u8]) -> Result<Self, Error> {
         if data.len() < NDMSG_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         Ok(Self {
             family: data[0],
@@ -141,7 +141,7 @@ impl NeighAttrVisitor {
 }
 
 impl AttributeVisitor for NeighAttrVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             NDA_DST => {
                 self.builder.dst = attr_ip_opt(self.family, data)?;
@@ -219,10 +219,7 @@ impl Request for GetNeighbours {
 /// - `neigh.family == 2` — IPv4 (ARP) entries only
 /// - `neigh.family == 10` — IPv6 (NDP) entries only
 /// - `neigh.state & NUD_REACHABLE != 0` — currently reachable neighbours
-pub fn parse_neigh_dump<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, NeighInfo>, ParseError> {
+pub fn parse_neigh_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
     let mut neighbours = BVec::new_in(arena);
 
     for_each_message(data, |header, payload| {

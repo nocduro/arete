@@ -13,7 +13,7 @@
 use std::process::Command;
 
 use bumpalo::Bump;
-use netlink_arena::error::{ParseError, TransportError};
+use netlink_arena::error::Error;
 use netlink_arena::protocol::rtnetlink::link::SetLink;
 use netlink_arena::sys::ENETDOWN;
 use netlink_arena::types::{BridgeVlanEntry, LinkData};
@@ -180,7 +180,7 @@ netns_test! {
             .set_link(SetLink::new(vlan.index).up())
             .expect_err("upping a vlan under a down parent must fail");
         match err {
-            TransportError::Parse(ParseError::NetlinkError { errno, .. }) => {
+            Error::Kernel { errno, .. } => {
                 assert_eq!(errno, ENETDOWN);
             }
             other => panic!("expected a netlink errno, got {other:?}"),

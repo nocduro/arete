@@ -40,7 +40,7 @@ Before asking the driver, the kernel rejects with `EINVAL`:
 
 The driver may reject more (mlxsw: the neighbouring port whose lanes a
 split would borrow is still in use). The reason arrives as an
-extended-ACK message and lands in `NetlinkError { message, .. }` —
+extended-ACK message and lands in `Error::Kernel { message, .. }` —
 "Port cannot be split", "Invalid split count", and so on.
 
 ## Kernel version notes

@@ -9,7 +9,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::{
     IFINFOMSG_SIZE, IFLA_IFNAME, IfInfoMsg, RTM_NEWLINK,
@@ -38,12 +38,10 @@ struct IfEntryBuilder<'a> {
 impl<'a> IfEntryBuilder<'a> {
     /// Validate and produce the final struct.
     /// This is where you enforce which fields are required.
-    fn finish(self) -> Result<IfEntry<'a>, ParseError> {
+    fn finish(self) -> Result<IfEntry<'a>, Error> {
         Ok(IfEntry {
-            name: self
-                .name
-                .ok_or(ParseError::MissingAttribute("IFLA_IFNAME"))?,
-            index: self.index.ok_or(ParseError::MissingAttribute("ifindex"))?,
+            name: self.name.ok_or(Error::MissingAttribute("IFLA_IFNAME"))?,
+            index: self.index.ok_or(Error::MissingAttribute("ifindex"))?,
         })
     }
 }
@@ -67,7 +65,7 @@ impl<'a> IfEntryVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for IfEntryVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             // We only care about the interface name — skip everything else.
             // The kernel sends ~20 attributes per interface (MTU, MAC, stats,
@@ -83,7 +81,7 @@ impl<'a> AttributeVisitor for IfEntryVisitor<'a> {
 
 // ---- Step 4: Write a parser that uses for_each_message + your visitor ----
 
-fn parse_if_entries<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, IfEntry<'a>>, ParseError> {
+fn parse_if_entries<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, IfEntry<'a>>, Error> {
     let mut results = BVec::new_in(arena);
 
     // for_each_message handles netlink framing: walks each message,

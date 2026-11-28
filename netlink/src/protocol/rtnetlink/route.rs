@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
 use crate::visitor::{AttributeVisitor, walk_attributes};
@@ -46,9 +46,9 @@ pub struct RtMsg {
 pub const RTMSG_SIZE: usize = size_of::<RtMsg>();
 
 impl RtMsg {
-    pub fn read_from(data: &[u8]) -> Result<Self, ParseError> {
+    pub fn read_from(data: &[u8]) -> Result<Self, Error> {
         if data.len() < RTMSG_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
         Ok(Self {
             family: data[0],
@@ -187,7 +187,7 @@ impl RouteAttrVisitor {
 }
 
 impl AttributeVisitor for RouteAttrVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             RTA_DST => {
                 self.builder.dst = attr_ip_opt(self.family, data)?;
@@ -249,10 +249,7 @@ impl Request for DumpRoutes {
 /// - `route.table == RT_TABLE_MAIN` — the main routing table
 /// - `route.route_type == RTN_UNICAST` — regular forwarding routes
 /// - `route.family == 2` — IPv4 only
-pub fn parse_route_dump<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, RouteInfo>, ParseError> {
+pub fn parse_route_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, RouteInfo>, Error> {
     let mut routes = BVec::new_in(arena);
 
     for_each_message(data, |header, payload| {

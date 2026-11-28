@@ -62,7 +62,7 @@ fn full_dumps_survive_strict_checking() {
 // is the kernel's; only its presence is asserted.
 #[test]
 fn rejected_request_carries_the_kernels_reason() {
-    use netlink_arena::error::ParseError;
+    use netlink_arena::error::Error;
     use netlink_arena::protocol::netlink::*;
     use netlink_arena::protocol::rtnetlink::link::{IfInfoMsg, RTM_GETLINK, parse_link_dump};
     use netlink_arena::sys::EINVAL;
@@ -89,7 +89,7 @@ fn rejected_request_carries_the_kernels_reason() {
     let arena = Bump::new();
     let reply = sock.request(&BogusLinkDump).unwrap();
     match parse_link_dump(&arena, reply) {
-        Err(ParseError::NetlinkError { errno, message }) => {
+        Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, EINVAL);
             let message = message.expect("kernel gave no extended-ACK message");
             eprintln!("kernel said: {message}");
@@ -106,7 +106,7 @@ fn rejected_request_carries_the_kernels_reason() {
 #[test]
 fn ethtool_lookup_of_a_missing_name_carries_the_kernels_reason() {
     use netlink_arena::NetlinkGenericSocket;
-    use netlink_arena::error::ParseError;
+    use netlink_arena::error::Error;
     use netlink_arena::protocol::ethtool::ETHTOOL_GENL_NAME;
     use netlink_arena::protocol::ethtool::link_mode::{GetLinkModes, parse_linkmodes_get};
     use netlink_arena::protocol::netlink::parse_ack;
@@ -125,7 +125,7 @@ fn ethtool_lookup_of_a_missing_name_carries_the_kernels_reason() {
         .unwrap();
 
     match parse_ack(reply) {
-        Err(ParseError::NetlinkError { errno, message }) => {
+        Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, ENODEV);
             let message = message.expect("kernel gave no extended-ACK message");
             eprintln!("kernel said: {message}");

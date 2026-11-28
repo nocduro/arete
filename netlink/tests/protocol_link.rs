@@ -1,6 +1,6 @@
 // Tests for RTM_GETLINK request building and link dump/get parsing.
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::*;
 use netlink_arena::sys::{EEXIST, EINVAL};
@@ -357,7 +357,7 @@ fn parse_missing_ifname_fails() {
     let result = parse_link_dump(&arena, &buf);
     assert!(matches!(
         result,
-        Err(ParseError::MissingAttribute("IFLA_IFNAME"))
+        Err(Error::MissingAttribute("IFLA_IFNAME"))
     ));
 }
 
@@ -401,10 +401,7 @@ fn parse_link_get_other_error_propagates() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_link_get(&arena, &buf);
-    assert!(matches!(
-        result,
-        Err(ParseError::NetlinkError { errno: EINVAL, .. })
-    ));
+    assert!(matches!(result, Err(Error::Kernel { errno: EINVAL, .. })));
 }
 
 #[test]
@@ -451,7 +448,7 @@ fn new_link_bridge_up() {
 fn collect_attrs(data: &[u8]) -> Vec<(u16, Vec<u8>)> {
     struct Collector(Vec<(u16, Vec<u8>)>);
     impl AttributeVisitor for Collector {
-        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
             self.0.push((attr_type, data.to_vec()));
             Ok(())
         }
@@ -646,21 +643,15 @@ fn parse_link_ack_success() {
 fn parse_link_ack_error_propagates() {
     let buf = build_error_response(-17); // EEXIST
     let result = parse_link_ack(&buf);
-    assert!(matches!(
-        result,
-        Err(ParseError::NetlinkError { errno: EEXIST, .. })
-    ));
+    assert!(matches!(result, Err(Error::Kernel { errno: EEXIST, .. })));
 }
 
 #[test]
 fn parse_link_ack_empty_is_truncated() {
-    assert!(matches!(
-        parse_link_ack(&[]),
-        Err(ParseError::TruncatedMessage)
-    ));
+    assert!(matches!(parse_link_ack(&[]), Err(Error::TruncatedMessage)));
     assert!(matches!(
         parse_link_ack(&[0, 1, 2]),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 

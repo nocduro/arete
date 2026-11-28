@@ -24,7 +24,7 @@ pub mod visitor;
 pub use bumpalo::Bump;
 pub use bumpalo::collections::Vec as BVec;
 
-use crate::error::TransportError;
+use crate::error::Error;
 use crate::protocol::devlink::dev::{DumpDevlinkDevices, parse_dev_dump};
 use crate::protocol::devlink::port::{
     DevlinkPort, DumpDevlinkPorts, GetDevlinkPort, SplitPort, UnsplitPort, parse_port_ack,
@@ -167,7 +167,7 @@ pub struct NetlinkRouteSocket(NetlinkSocket);
 
 impl NetlinkRouteSocket {
     /// Open a `NETLINK_ROUTE` socket.
-    pub fn new() -> Result<Self, TransportError> {
+    pub fn new() -> Result<Self, Error> {
         Ok(Self(NetlinkSocket::new(crate::sys::NETLINK_ROUTE)?))
     }
 
@@ -179,14 +179,14 @@ impl NetlinkRouteSocket {
 
     /// Send any rtnetlink [`Request`] and return the reply — the escape
     /// hatch for messages this crate has no method for.
-    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], TransportError> {
+    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], Error> {
         self.0.request(req)
     }
 
     /// Dump all link information from rtnetlink.
-    pub fn dump_links<'a>(&mut self, arena: &'a Bump) -> Result<LinkDump<'a>, TransportError> {
+    pub fn dump_links<'a>(&mut self, arena: &'a Bump) -> Result<LinkDump<'a>, Error> {
         let reply = self.0.request(&DumpLinks)?;
-        Ok(parse_link_dump(arena, reply)?)
+        parse_link_dump(arena, reply)
     }
 
     /// Get a single interface by index. Returns `None` if it doesn't exist.
@@ -194,11 +194,11 @@ impl NetlinkRouteSocket {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<Option<LinkInfo<'a>>, TransportError> {
+    ) -> Result<Option<LinkInfo<'a>>, Error> {
         let reply = self.0.request(&GetLink {
             target: Target::Index(index),
         })?;
-        Ok(parse_link_get(arena, reply)?)
+        parse_link_get(arena, reply)
     }
 
     /// Get a single interface by name. Returns `None` if it doesn't exist.
@@ -206,80 +206,68 @@ impl NetlinkRouteSocket {
         &mut self,
         arena: &'a Bump,
         name: &str,
-    ) -> Result<Option<LinkInfo<'a>>, TransportError> {
+    ) -> Result<Option<LinkInfo<'a>>, Error> {
         let reply = self.0.request(&GetLink {
             target: Target::Name(name),
         })?;
-        Ok(parse_link_get(arena, reply)?)
+        parse_link_get(arena, reply)
     }
 
     /// Create a new bridge link, administratively up. A bridge has no
     /// lower device, so up-at-create cannot fail the way it can for a
     /// vlan — and a bridge that is admin-down forwards nothing, so a
     /// down bridge is never the state a caller wants from "create".
-    pub fn create_bridge(
-        &mut self,
-        name: &str,
-        vlan_filtering: bool,
-    ) -> Result<(), TransportError> {
+    pub fn create_bridge(&mut self, name: &str, vlan_filtering: bool) -> Result<(), Error> {
         let bridge = NewLink::new(name)
             .bridge()
             .vlan_filtering(vlan_filtering)
             .up();
         let reply = self.0.request(&bridge)?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Create a VLAN subinterface over `parent_index`. Created admin-down
     /// on purpose: asking for IFF_UP in the create fails with ENETDOWN
     /// while the parent is down. The caller ups it afterwards (the kernel
     /// also ups every vlan when its lower device transitions to up).
-    pub fn create_vlan(
-        &mut self,
-        name: &str,
-        parent_index: u32,
-        vid: u16,
-    ) -> Result<(), TransportError> {
+    pub fn create_vlan(&mut self, name: &str, parent_index: u32, vid: u16) -> Result<(), Error> {
         let vlan = NewLink::new(name).vlan(parent_index, vid);
         let reply = self.0.request(&vlan)?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Create a dummy link: a software netdev that takes the same
     /// attribute and enslavement operations a physical port does. Its
     /// use here is as a switch-port stand-in for tests running inside a
     /// network namespace, where no real ports exist.
-    pub fn create_dummy(&mut self, name: &str) -> Result<(), TransportError> {
+    pub fn create_dummy(&mut self, name: &str) -> Result<(), Error> {
         let dummy = NewLink::new(name).dummy();
         let reply = self.0.request(&dummy)?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Modify an existing link. Uses the `SetLink` builder.
-    pub fn set_link(&mut self, link: SetLink) -> Result<(), TransportError> {
+    pub fn set_link(&mut self, link: SetLink) -> Result<(), Error> {
         let reply = self.0.request(&link)?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Modify an existing bridge in place. Uses the `SetBridge` builder.
-    pub fn set_bridge(&mut self, bridge: SetBridge) -> Result<(), TransportError> {
+    pub fn set_bridge(&mut self, bridge: SetBridge) -> Result<(), Error> {
         let reply = self.0.request(&bridge)?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Delete a link by interface index.
-    pub fn delete_link(&mut self, index: u32) -> Result<(), TransportError> {
+    pub fn delete_link(&mut self, index: u32) -> Result<(), Error> {
         let reply = self.0.request(&DeleteLink { index })?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Dump bridge VLAN info for all interfaces.
-    pub fn dump_bridge_vlans<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BridgeVlanDump<'a>, TransportError> {
+    pub fn dump_bridge_vlans<'a>(&mut self, arena: &'a Bump) -> Result<BridgeVlanDump<'a>, Error> {
         let reply = self.0.request(&DumpBridgeVlans)?;
-        Ok(parse_bridge_vlan_dump(arena, reply)?)
+        parse_bridge_vlan_dump(arena, reply)
     }
 
     /// Add one or more VLANs to a bridge port in a single kernel message.
@@ -288,17 +276,13 @@ impl NetlinkRouteSocket {
     /// `BridgeVlanEntry::UNTAGGED`, or 0 for a plain tagged VLAN. Applies to
     /// the given interface only; OR in `BridgeVlanEntry::MASTER` to also
     /// apply to the bridge device itself.
-    pub fn add_bridge_vlans(
-        &mut self,
-        index: u32,
-        vlans: &[BridgeVlanEntry],
-    ) -> Result<(), TransportError> {
+    pub fn add_bridge_vlans(&mut self, index: u32, vlans: &[BridgeVlanEntry]) -> Result<(), Error> {
         let reply = self.0.request(&AddBridgeVlans {
             index,
             vlans,
             on_self: false,
         })?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Add one or more VLANs to the addressed device's own entries —
@@ -310,47 +294,40 @@ impl NetlinkRouteSocket {
         &mut self,
         index: u32,
         vlans: &[BridgeVlanEntry],
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         let reply = self.0.request(&AddBridgeVlans {
             index,
             vlans,
             on_self: true,
         })?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Remove one or more VLANs from a bridge port in a single kernel message.
-    pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
+    pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), Error> {
         let reply = self.0.request(&DelBridgeVlans {
             index,
             vids,
             on_self: false,
         })?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Remove one or more VLANs from the addressed device's own entries
     /// (the bridge-device counterpart of [`Self::del_bridge_vlans`]).
-    pub fn del_bridge_vlans_self(
-        &mut self,
-        index: u32,
-        vids: &[u16],
-    ) -> Result<(), TransportError> {
+    pub fn del_bridge_vlans_self(&mut self, index: u32, vids: &[u16]) -> Result<(), Error> {
         let reply = self.0.request(&DelBridgeVlans {
             index,
             vids,
             on_self: true,
         })?;
-        Ok(parse_link_ack(reply)?)
+        parse_link_ack(reply)
     }
 
     /// Dump all IP addresses from all interfaces.
-    pub fn dump_addrs<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, AddrInfo<'a>>, TransportError> {
+    pub fn dump_addrs<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
         let reply = self.0.request(&DumpAddrs)?;
-        Ok(parse_addr_dump(arena, reply)?)
+        parse_addr_dump(arena, reply)
     }
 
     /// Dump IP addresses for a single interface by index.
@@ -360,18 +337,15 @@ impl NetlinkRouteSocket {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<BVec<'a, AddrInfo<'a>>, TransportError> {
+    ) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
         let reply = self.0.request(&GetAddrs { index })?;
-        Ok(parse_addr_dump(arena, reply)?)
+        parse_addr_dump(arena, reply)
     }
 
     /// Dump all neighbour (ARP/NDP) entries from all interfaces.
-    pub fn dump_neighbours<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, NeighInfo>, TransportError> {
+    pub fn dump_neighbours<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, NeighInfo>, Error> {
         let reply = self.0.request(&DumpNeighbours)?;
-        Ok(parse_neigh_dump(arena, reply)?)
+        parse_neigh_dump(arena, reply)
     }
 
     /// Dump neighbour entries for a single interface by index.
@@ -381,18 +355,15 @@ impl NetlinkRouteSocket {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<BVec<'a, NeighInfo>, TransportError> {
+    ) -> Result<BVec<'a, NeighInfo>, Error> {
         let reply = self.0.request(&GetNeighbours { index })?;
-        Ok(parse_neigh_dump(arena, reply)?)
+        parse_neigh_dump(arena, reply)
     }
 
     /// Dump all routes from all routing tables.
-    pub fn dump_routes<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, RouteInfo>, TransportError> {
+    pub fn dump_routes<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, RouteInfo>, Error> {
         let reply = self.0.request(&DumpRoutes)?;
-        Ok(parse_route_dump(arena, reply)?)
+        parse_route_dump(arena, reply)
     }
 }
 
@@ -406,29 +377,25 @@ pub struct NetlinkGenericSocket(NetlinkSocket);
 
 impl NetlinkGenericSocket {
     /// Open a `NETLINK_GENERIC` socket.
-    pub fn new() -> Result<Self, TransportError> {
+    pub fn new() -> Result<Self, Error> {
         Ok(Self(NetlinkSocket::new(crate::sys::NETLINK_GENERIC)?))
     }
 
     /// Send any [`Request`] and return the reply — the escape hatch for
     /// families and messages this crate has no method for.
-    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], TransportError> {
+    pub fn request(&mut self, req: &impl Request) -> Result<&[u8], Error> {
         self.0.request(req)
     }
 
     /// Send `cmd` to `family_id` and return the reply.
-    pub fn genl_request(
-        &mut self,
-        family_id: u16,
-        cmd: &impl GenlCommand,
-    ) -> Result<&[u8], TransportError> {
+    pub fn genl_request(&mut self, family_id: u16, cmd: &impl GenlCommand) -> Result<&[u8], Error> {
         self.0.request(&GenlMessage { family_id, cmd })
     }
 
     /// Resolve a generic-netlink family name to its numeric id.
-    pub fn resolve_family(&mut self, name: &str) -> Result<u16, TransportError> {
+    pub fn resolve_family(&mut self, name: &str) -> Result<u16, Error> {
         let reply = self.0.request(&ResolveFamily { name })?;
-        Ok(parse_family_id(reply)?)
+        parse_family_id(reply)
     }
 
     /// Dump ethtool link mode info for all interfaces.
@@ -436,9 +403,9 @@ impl NetlinkGenericSocket {
         &mut self,
         arena: &'a Bump,
         family_id: u16,
-    ) -> Result<EthtoolLinkModeDump<'a>, TransportError> {
+    ) -> Result<EthtoolLinkModeDump<'a>, Error> {
         let reply = self.genl_request(family_id, &DumpLinkModes)?;
-        Ok(parse_linkmodes_dump(arena, reply)?)
+        parse_linkmodes_dump(arena, reply)
     }
 
     /// Get ethtool link mode info for a single interface by index.
@@ -448,14 +415,14 @@ impl NetlinkGenericSocket {
         arena: &'a Bump,
         family_id: u16,
         index: u32,
-    ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
         let reply = self.genl_request(
             family_id,
             &GetLinkModes {
                 target: Target::Index(index),
             },
         )?;
-        Ok(parse_linkmodes_get(arena, reply)?)
+        parse_linkmodes_get(arena, reply)
     }
 
     /// Get ethtool link mode info for a single interface by name.
@@ -465,14 +432,14 @@ impl NetlinkGenericSocket {
         arena: &'a Bump,
         family_id: u16,
         name: &str,
-    ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
         let reply = self.genl_request(
             family_id,
             &GetLinkModes {
                 target: Target::Name(name),
             },
         )?;
-        Ok(parse_linkmodes_get(arena, reply)?)
+        parse_linkmodes_get(arena, reply)
     }
 
     /// Dump FEC settings for all interfaces.
@@ -480,9 +447,9 @@ impl NetlinkGenericSocket {
         &mut self,
         arena: &'a Bump,
         family_id: u16,
-    ) -> Result<BVec<'a, EthtoolFec<'a>>, TransportError> {
+    ) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
         let reply = self.genl_request(family_id, &DumpFec)?;
-        Ok(parse_fec_dump(arena, reply)?)
+        parse_fec_dump(arena, reply)
     }
 
     /// Get FEC settings for a single interface by index.
@@ -492,14 +459,14 @@ impl NetlinkGenericSocket {
         arena: &'a Bump,
         family_id: u16,
         index: u32,
-    ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolFec<'a>>, Error> {
         let reply = self.genl_request(
             family_id,
             &GetFec {
                 target: Target::Index(index),
             },
         )?;
-        Ok(parse_fec_get(arena, reply)?)
+        parse_fec_get(arena, reply)
     }
 
     /// Get FEC settings for a single interface by name.
@@ -509,14 +476,14 @@ impl NetlinkGenericSocket {
         arena: &'a Bump,
         family_id: u16,
         name: &str,
-    ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolFec<'a>>, Error> {
         let reply = self.genl_request(
             family_id,
             &GetFec {
                 target: Target::Name(name),
             },
         )?;
-        Ok(parse_fec_get(arena, reply)?)
+        parse_fec_get(arena, reply)
     }
 
     /// Set link modes (speed/autoneg) on an interface by index.
@@ -533,7 +500,7 @@ impl NetlinkGenericSocket {
         family_id: u16,
         index: u32,
         config: &LinkModesConfig<'_>,
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         let reply = self.genl_request(
             family_id,
             &SetLinkModes {
@@ -541,22 +508,17 @@ impl NetlinkGenericSocket {
                 config: *config,
             },
         )?;
-        Ok(parse_linkmodes_set_response(reply)?)
+        parse_linkmodes_set_response(reply)
     }
 
     /// Set FEC configuration on an interface by name.
     ///
     /// Use `FecConfig::Manual(FecMode::Rs)` to force a mode, or
     /// `FecConfig::Auto` to let the driver pick based on the SFP module.
-    pub fn set_fec(
-        &mut self,
-        family_id: u16,
-        name: &str,
-        config: FecConfig,
-    ) -> Result<(), TransportError> {
+    pub fn set_fec(&mut self, family_id: u16, name: &str, config: FecConfig) -> Result<(), Error> {
         let set = SetFec::new(name, config)?;
         let reply = self.genl_request(family_id, &set)?;
-        Ok(parse_fec_set_response(reply)?)
+        parse_fec_set_response(reply)
     }
 
     /// Dump the handles of all devlink devices.
@@ -564,9 +526,9 @@ impl NetlinkGenericSocket {
         &mut self,
         arena: &'a Bump,
         family_id: u16,
-    ) -> Result<BVec<'a, DevlinkHandle<'a>>, TransportError> {
+    ) -> Result<BVec<'a, DevlinkHandle<'a>>, Error> {
         let reply = self.genl_request(family_id, &DumpDevlinkDevices)?;
-        Ok(parse_dev_dump(arena, reply)?)
+        parse_dev_dump(arena, reply)
     }
 
     /// Dump all devlink ports of all devices.
@@ -574,9 +536,9 @@ impl NetlinkGenericSocket {
         &mut self,
         arena: &'a Bump,
         family_id: u16,
-    ) -> Result<BVec<'a, DevlinkPort<'a>>, TransportError> {
+    ) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
         let reply = self.genl_request(family_id, &DumpDevlinkPorts)?;
-        Ok(parse_port_dump(arena, reply)?)
+        parse_port_dump(arena, reply)
     }
 
     /// Get one devlink port. Returns `None` if the device or port index
@@ -587,7 +549,7 @@ impl NetlinkGenericSocket {
         family_id: u16,
         handle: &DevlinkHandle<'_>,
         port_index: u32,
-    ) -> Result<Option<DevlinkPort<'a>>, TransportError> {
+    ) -> Result<Option<DevlinkPort<'a>>, Error> {
         let reply = self.genl_request(
             family_id,
             &GetDevlinkPort {
@@ -595,7 +557,7 @@ impl NetlinkGenericSocket {
                 port_index,
             },
         )?;
-        Ok(parse_port_get(arena, reply)?)
+        parse_port_get(arena, reply)
     }
 
     /// Split a devlink port into `count` subports. The kernel rejects a
@@ -607,7 +569,7 @@ impl NetlinkGenericSocket {
         handle: &DevlinkHandle<'_>,
         port_index: u32,
         count: u32,
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         let reply = self.genl_request(
             family_id,
             &SplitPort {
@@ -616,7 +578,7 @@ impl NetlinkGenericSocket {
                 count,
             },
         )?;
-        Ok(parse_port_ack(reply)?)
+        parse_port_ack(reply)
     }
 
     /// Unsplit the split port that `port_index` (any of its subports)
@@ -626,7 +588,7 @@ impl NetlinkGenericSocket {
         family_id: u16,
         handle: &DevlinkHandle<'_>,
         port_index: u32,
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         let reply = self.genl_request(
             family_id,
             &UnsplitPort {
@@ -634,7 +596,7 @@ impl NetlinkGenericSocket {
                 port_index,
             },
         )?;
-        Ok(parse_port_ack(reply)?)
+        parse_port_ack(reply)
     }
 }
 
@@ -655,7 +617,7 @@ pub struct SwitchManager {
 impl SwitchManager {
     /// Create a SwitchManager, resolving the ethtool and devlink family
     /// IDs at startup.
-    pub fn new() -> Result<Self, TransportError> {
+    pub fn new() -> Result<Self, Error> {
         let route = NetlinkRouteSocket::new()?;
         let mut genl = NetlinkGenericSocket::new()?;
         let ethtool_family_id = genl.resolve_family(ETHTOOL_GENL_NAME)?;
@@ -669,7 +631,7 @@ impl SwitchManager {
     }
 
     /// Dump all link information from rtnetlink.
-    pub fn dump_links<'a>(&mut self, arena: &'a Bump) -> Result<LinkDump<'a>, TransportError> {
+    pub fn dump_links<'a>(&mut self, arena: &'a Bump) -> Result<LinkDump<'a>, Error> {
         self.route.dump_links(arena)
     }
 
@@ -678,7 +640,7 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<Option<LinkInfo<'a>>, TransportError> {
+    ) -> Result<Option<LinkInfo<'a>>, Error> {
         self.route.get_link(arena, index)
     }
 
@@ -687,65 +649,49 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         name: &str,
-    ) -> Result<Option<LinkInfo<'a>>, TransportError> {
+    ) -> Result<Option<LinkInfo<'a>>, Error> {
         self.route.get_link_by_name(arena, name)
     }
 
     /// Create a new bridge link.
-    pub fn create_bridge(
-        &mut self,
-        name: &str,
-        vlan_filtering: bool,
-    ) -> Result<(), TransportError> {
+    pub fn create_bridge(&mut self, name: &str, vlan_filtering: bool) -> Result<(), Error> {
         self.route.create_bridge(name, vlan_filtering)
     }
 
     /// Create a VLAN subinterface over `parent_index`, admin-down.
     /// See [`NetlinkRouteSocket::create_vlan`].
-    pub fn create_vlan(
-        &mut self,
-        name: &str,
-        parent_index: u32,
-        vid: u16,
-    ) -> Result<(), TransportError> {
+    pub fn create_vlan(&mut self, name: &str, parent_index: u32, vid: u16) -> Result<(), Error> {
         self.route.create_vlan(name, parent_index, vid)
     }
 
     /// Create a dummy link — a switch-port stand-in for netns tests.
     /// See [`NetlinkRouteSocket::create_dummy`].
-    pub fn create_dummy(&mut self, name: &str) -> Result<(), TransportError> {
+    pub fn create_dummy(&mut self, name: &str) -> Result<(), Error> {
         self.route.create_dummy(name)
     }
 
     /// Modify an existing link. Uses the `SetLink` builder.
-    pub fn set_link(&mut self, link: SetLink) -> Result<(), TransportError> {
+    pub fn set_link(&mut self, link: SetLink) -> Result<(), Error> {
         self.route.set_link(link)
     }
 
     /// Modify an existing bridge in place. Uses the `SetBridge` builder.
-    pub fn set_bridge(&mut self, bridge: SetBridge) -> Result<(), TransportError> {
+    pub fn set_bridge(&mut self, bridge: SetBridge) -> Result<(), Error> {
         self.route.set_bridge(bridge)
     }
 
     /// Delete a link by interface index.
-    pub fn delete_link(&mut self, index: u32) -> Result<(), TransportError> {
+    pub fn delete_link(&mut self, index: u32) -> Result<(), Error> {
         self.route.delete_link(index)
     }
 
     /// Dump bridge VLAN info for all interfaces.
-    pub fn dump_bridge_vlans<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BridgeVlanDump<'a>, TransportError> {
+    pub fn dump_bridge_vlans<'a>(&mut self, arena: &'a Bump) -> Result<BridgeVlanDump<'a>, Error> {
         self.route.dump_bridge_vlans(arena)
     }
 
     /// Add one or more VLANs to a bridge port in a single kernel message.
-    pub fn add_bridge_vlans(
-        &mut self,
-        index: u32,
-        vlans: &[BridgeVlanEntry],
-    ) -> Result<(), TransportError> {
+    pub fn add_bridge_vlans(&mut self, index: u32, vlans: &[BridgeVlanEntry]) -> Result<(), Error> {
         self.route.add_bridge_vlans(index, vlans)
     }
 
@@ -755,29 +701,22 @@ impl SwitchManager {
         &mut self,
         index: u32,
         vlans: &[BridgeVlanEntry],
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         self.route.add_bridge_vlans_self(index, vlans)
     }
 
     /// Remove one or more VLANs from a bridge port in a single kernel message.
-    pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), TransportError> {
+    pub fn del_bridge_vlans(&mut self, index: u32, vids: &[u16]) -> Result<(), Error> {
         self.route.del_bridge_vlans(index, vids)
     }
 
     /// Remove one or more VLANs from the bridge device's own entries.
-    pub fn del_bridge_vlans_self(
-        &mut self,
-        index: u32,
-        vids: &[u16],
-    ) -> Result<(), TransportError> {
+    pub fn del_bridge_vlans_self(&mut self, index: u32, vids: &[u16]) -> Result<(), Error> {
         self.route.del_bridge_vlans_self(index, vids)
     }
 
     /// Dump all IP addresses from all interfaces.
-    pub fn dump_addrs<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, AddrInfo<'a>>, TransportError> {
+    pub fn dump_addrs<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
         self.route.dump_addrs(arena)
     }
 
@@ -786,15 +725,12 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<BVec<'a, AddrInfo<'a>>, TransportError> {
+    ) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
         self.route.get_addrs(arena, index)
     }
 
     /// Dump all neighbour (ARP/NDP) entries from all interfaces.
-    pub fn dump_neighbours<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, NeighInfo>, TransportError> {
+    pub fn dump_neighbours<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, NeighInfo>, Error> {
         self.route.dump_neighbours(arena)
     }
 
@@ -803,15 +739,12 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<BVec<'a, NeighInfo>, TransportError> {
+    ) -> Result<BVec<'a, NeighInfo>, Error> {
         self.route.get_neighbours(arena, index)
     }
 
     /// Dump all routes from all routing tables.
-    pub fn dump_routes<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, RouteInfo>, TransportError> {
+    pub fn dump_routes<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, RouteInfo>, Error> {
         self.route.dump_routes(arena)
     }
 
@@ -819,7 +752,7 @@ impl SwitchManager {
     pub fn dump_ethtool_linkmodes<'a>(
         &mut self,
         arena: &'a Bump,
-    ) -> Result<EthtoolLinkModeDump<'a>, TransportError> {
+    ) -> Result<EthtoolLinkModeDump<'a>, Error> {
         self.genl
             .dump_ethtool_linkmodes(arena, self.ethtool_family_id)
     }
@@ -829,7 +762,7 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
         self.genl
             .get_ethtool_linkmodes(arena, self.ethtool_family_id, index)
     }
@@ -839,16 +772,13 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         name: &str,
-    ) -> Result<Option<EthtoolLinkMode<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
         self.genl
             .get_ethtool_linkmodes_by_name(arena, self.ethtool_family_id, name)
     }
 
     /// Dump FEC settings for all interfaces.
-    pub fn dump_fec<'a>(
-        &mut self,
-        arena: &'a Bump,
-    ) -> Result<BVec<'a, EthtoolFec<'a>>, TransportError> {
+    pub fn dump_fec<'a>(&mut self, arena: &'a Bump) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
         self.genl.dump_fec(arena, self.ethtool_family_id)
     }
 
@@ -857,7 +787,7 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         index: u32,
-    ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolFec<'a>>, Error> {
         self.genl.get_fec(arena, self.ethtool_family_id, index)
     }
 
@@ -866,23 +796,19 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         name: &str,
-    ) -> Result<Option<EthtoolFec<'a>>, TransportError> {
+    ) -> Result<Option<EthtoolFec<'a>>, Error> {
         self.genl
             .get_fec_by_name(arena, self.ethtool_family_id, name)
     }
 
     /// Set link modes (speed/autoneg) on an interface by index.
-    pub fn set_linkmodes(
-        &mut self,
-        index: u32,
-        config: &LinkModesConfig<'_>,
-    ) -> Result<(), TransportError> {
+    pub fn set_linkmodes(&mut self, index: u32, config: &LinkModesConfig<'_>) -> Result<(), Error> {
         self.genl
             .set_linkmodes(self.ethtool_family_id, index, config)
     }
 
     /// Set FEC configuration on an interface by name.
-    pub fn set_fec(&mut self, name: &str, config: FecConfig) -> Result<(), TransportError> {
+    pub fn set_fec(&mut self, name: &str, config: FecConfig) -> Result<(), Error> {
         self.genl.set_fec(self.ethtool_family_id, name, config)
     }
 
@@ -890,7 +816,7 @@ impl SwitchManager {
     pub fn dump_devlink_devices<'a>(
         &mut self,
         arena: &'a Bump,
-    ) -> Result<BVec<'a, DevlinkHandle<'a>>, TransportError> {
+    ) -> Result<BVec<'a, DevlinkHandle<'a>>, Error> {
         self.genl
             .dump_devlink_devices(arena, self.devlink_family_id)
     }
@@ -899,7 +825,7 @@ impl SwitchManager {
     pub fn dump_devlink_ports<'a>(
         &mut self,
         arena: &'a Bump,
-    ) -> Result<BVec<'a, DevlinkPort<'a>>, TransportError> {
+    ) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
         self.genl.dump_devlink_ports(arena, self.devlink_family_id)
     }
 
@@ -910,7 +836,7 @@ impl SwitchManager {
         arena: &'a Bump,
         handle: &DevlinkHandle<'_>,
         port_index: u32,
-    ) -> Result<Option<DevlinkPort<'a>>, TransportError> {
+    ) -> Result<Option<DevlinkPort<'a>>, Error> {
         self.genl
             .get_devlink_port(arena, self.devlink_family_id, handle, port_index)
     }
@@ -922,7 +848,7 @@ impl SwitchManager {
         handle: &DevlinkHandle<'_>,
         port_index: u32,
         count: u32,
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         self.genl
             .split_devlink_port(self.devlink_family_id, handle, port_index, count)
     }
@@ -933,7 +859,7 @@ impl SwitchManager {
         &mut self,
         handle: &DevlinkHandle<'_>,
         port_index: u32,
-    ) -> Result<(), TransportError> {
+    ) -> Result<(), Error> {
         self.genl
             .unsplit_devlink_port(self.devlink_family_id, handle, port_index)
     }
@@ -942,7 +868,7 @@ impl SwitchManager {
     pub fn dump_interfaces<'a>(
         &mut self,
         arena: &'a Bump,
-    ) -> Result<BVec<'a, FullInterface<'a>>, TransportError> {
+    ) -> Result<BVec<'a, FullInterface<'a>>, Error> {
         let links = self.dump_links(arena)?;
         let ethtool = self.dump_ethtool_linkmodes(arena)?;
         let bridge_vlans = self.dump_bridge_vlans(arena)?;
@@ -954,7 +880,7 @@ impl SwitchManager {
         &mut self,
         arena: &'a Bump,
         name: &str,
-    ) -> Result<Option<FullInterface<'a>>, TransportError> {
+    ) -> Result<Option<FullInterface<'a>>, Error> {
         let link = match self.get_link_by_name(arena, name)? {
             Some(l) => l,
             None => return Ok(None),

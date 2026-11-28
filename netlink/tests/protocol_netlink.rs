@@ -1,6 +1,6 @@
 // Tests for netlink message framing: headers, attributes, alignment, visitors.
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::*;
 use netlink_arena::sys::{EINVAL, ENODEV, ENOENT};
@@ -86,7 +86,7 @@ fn nlmsg_header_truncated() {
     let buf = [0u8; 8]; // need 16
     assert!(matches!(
         NlMsgHeader::read_from(&buf),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -95,7 +95,7 @@ fn nlattr_header_truncated() {
     let buf = [0u8; 2]; // need 4
     assert!(matches!(
         NlAttrHeader::read_from(&buf),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -104,7 +104,7 @@ fn ifinfomsg_truncated() {
     let buf = [0u8; 10]; // need 16
     assert!(matches!(
         IfInfoMsg::read_from(&buf),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -117,7 +117,7 @@ fn attr_u8_ok() {
 
 #[test]
 fn attr_u8_empty() {
-    assert!(matches!(attr_u8(&[]), Err(ParseError::TruncatedMessage)));
+    assert!(matches!(attr_u8(&[]), Err(Error::TruncatedMessage)));
 }
 
 #[test]
@@ -129,10 +129,7 @@ fn attr_u32_ok() {
 
 #[test]
 fn attr_u32_truncated() {
-    assert!(matches!(
-        attr_u32(&[1, 2]),
-        Err(ParseError::TruncatedMessage)
-    ));
+    assert!(matches!(attr_u32(&[1, 2]), Err(Error::TruncatedMessage)));
 }
 
 #[test]
@@ -147,10 +144,7 @@ fn attr_str_no_null() {
 
 #[test]
 fn attr_str_invalid_utf8() {
-    assert!(matches!(
-        attr_str(&[0xFF, 0xFE]),
-        Err(ParseError::InvalidUtf8)
-    ));
+    assert!(matches!(attr_str(&[0xFF, 0xFE]), Err(Error::InvalidUtf8)));
 }
 
 #[test]
@@ -161,10 +155,7 @@ fn attr_mac_ok() {
 
 #[test]
 fn attr_mac_truncated() {
-    assert!(matches!(
-        attr_mac(&[1, 2, 3]),
-        Err(ParseError::TruncatedMessage)
-    ));
+    assert!(matches!(attr_mac(&[1, 2, 3]), Err(Error::TruncatedMessage)));
 }
 
 // ---- Alignment ----
@@ -252,7 +243,7 @@ struct CollectingVisitor {
 }
 
 impl AttributeVisitor for CollectingVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         self.attrs.push((attr_type, data.to_vec()));
         Ok(())
     }
@@ -320,11 +311,8 @@ fn parse_empty_buffer() {
 
 #[test]
 fn parse_ack_empty_is_truncated() {
-    assert!(matches!(parse_ack(&[]), Err(ParseError::TruncatedMessage)));
-    assert!(matches!(
-        parse_ack(&[0u8; 8]),
-        Err(ParseError::TruncatedMessage)
-    ));
+    assert!(matches!(parse_ack(&[]), Err(Error::TruncatedMessage)));
+    assert!(matches!(parse_ack(&[0u8; 8]), Err(Error::TruncatedMessage)));
 }
 
 #[test]
@@ -357,7 +345,7 @@ fn parse_nlmsg_error_nonzero() {
     let arena = bumpalo::Bump::new();
     assert!(matches!(
         parse_link_dump(&arena, &buf),
-        Err(ParseError::NetlinkError { errno: ENOENT, .. })
+        Err(Error::Kernel { errno: ENOENT, .. })
     ));
 }
 
@@ -370,7 +358,7 @@ fn parse_nlmsg_error_i32_min_does_not_panic() {
 
     assert!(matches!(
         parse_ack(&buf),
-        Err(ParseError::NetlinkError {
+        Err(Error::Kernel {
             errno: i32::MIN,
             ..
         })
@@ -398,7 +386,7 @@ fn parse_nlmsg_error_short_payload_does_not_read_next_message() {
     let arena = bumpalo::Bump::new();
     assert!(matches!(
         parse_link_dump(&arena, &buf),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -434,7 +422,7 @@ fn parse_truncated_message_length() {
     let arena = bumpalo::Bump::new();
     assert!(matches!(
         parse_link_dump(&arena, &buf),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -472,7 +460,7 @@ fn error_with_extack(code: i32, capped: bool, echoed: &[u8], msg: &str) -> Vec<u
 fn extack_message_capped_error() {
     let buf = error_with_extack(-22, true, &echoed_request(20), "Port cannot be split");
     match parse_ack(&buf) {
-        Err(ParseError::NetlinkError { errno, message }) => {
+        Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, EINVAL);
             assert_eq!(message.as_deref(), Some("Port cannot be split"));
         }
@@ -486,7 +474,7 @@ fn extack_message_uncapped_error_skips_the_echoed_request() {
     // the 4-byte boundary after the echoed message.
     let buf = error_with_extack(-22, false, &echoed_request(18), "Invalid split count");
     match parse_ack(&buf) {
-        Err(ParseError::NetlinkError { errno, message }) => {
+        Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, EINVAL);
             assert_eq!(message.as_deref(), Some("Invalid split count"));
         }
@@ -504,7 +492,7 @@ fn extack_message_on_dump_done() {
 
     let arena = bumpalo::Bump::new();
     match parse_link_dump(&arena, &buf) {
-        Err(ParseError::NetlinkError { errno, message }) => {
+        Err(Error::Kernel { errno, message }) => {
             assert_eq!(errno, ENODEV);
             assert_eq!(message.as_deref(), Some("no such device"));
         }
@@ -520,7 +508,7 @@ fn error_without_ack_tlvs_flag_has_no_message() {
     let mut buf = error_with_extack(-22, true, &echoed_request(0), "ignored");
     buf[6..8].copy_from_slice(&0u16.to_ne_bytes());
     match parse_ack(&buf) {
-        Err(ParseError::NetlinkError {
+        Err(Error::Kernel {
             errno: EINVAL,
             message,
         }) => assert!(message.is_none()),
@@ -538,7 +526,7 @@ fn malformed_extack_tail_keeps_the_error_code() {
     buf.extend_from_slice(&[0u8; 8]);
     patch_length(&mut buf, off);
     match parse_ack(&buf) {
-        Err(ParseError::NetlinkError {
+        Err(Error::Kernel {
             errno: EINVAL,
             message,
         }) => assert!(message.is_none()),

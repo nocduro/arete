@@ -1,6 +1,6 @@
 // Tests for ethtool FEC request building and parsing.
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::ethtool::fec::*;
 use netlink_arena::protocol::genetlink::*;
 use netlink_arena::protocol::netlink::*;
@@ -328,10 +328,7 @@ fn parse_fec_other_error_propagates() {
 
     let arena = bumpalo::Bump::new();
     let result = parse_fec_get(&arena, &buf);
-    assert!(matches!(
-        result,
-        Err(ParseError::NetlinkError { errno: EINVAL, .. })
-    ));
+    assert!(matches!(result, Err(Error::Kernel { errno: EINVAL, .. })));
 }
 
 #[test]
@@ -472,7 +469,7 @@ fn set_fec_manual_unknown_is_an_error() {
     let result = SetFec::new("swp1", FecConfig::Manual(FecMode::Unknown(99)));
     assert!(matches!(
         result,
-        Err(ParseError::UnsupportedValue("unknown FEC mode"))
+        Err(Error::InvalidRequest("unknown FEC mode"))
     ));
 }
 
@@ -486,10 +483,7 @@ fn parse_fec_set_ack_success() {
 fn parse_fec_set_einval() {
     let buf = build_error_response(-22);
     let result = parse_fec_set_response(&buf);
-    assert!(matches!(
-        result,
-        Err(ParseError::NetlinkError { errno: EINVAL, .. })
-    ));
+    assert!(matches!(result, Err(Error::Kernel { errno: EINVAL, .. })));
 }
 
 #[test]
@@ -498,7 +492,7 @@ fn parse_fec_set_eopnotsupp() {
     let result = parse_fec_set_response(&buf);
     assert!(matches!(
         result,
-        Err(ParseError::NetlinkError {
+        Err(Error::Kernel {
             errno: EOPNOTSUPP,
             ..
         })
@@ -509,6 +503,6 @@ fn parse_fec_set_eopnotsupp() {
 fn parse_fec_set_empty_is_truncated() {
     assert!(matches!(
         parse_fec_set_response(&[]),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }

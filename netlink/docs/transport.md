@@ -103,7 +103,7 @@ datagrams and self-heal as above. Recovery from overflow itself is
   `set_max_recv_buf` for genuinely huge dumps.
 - Kernel-reported failures arrive as `NLMSG_ERROR` messages (or, for a
   dump that fails part-way, in the `NLMSG_DONE` payload) with a negative
-  errno; parsing surfaces them as `ParseError::NetlinkError { errno, message }`
+  errno; parsing surfaces them as `Error::Kernel { errno, message }`
   with `errno` positive, matching the constants in `sys` (`ENODEV`, ...).
   Every socket enables `NETLINK_EXT_ACK`, so when the kernel has a reason
   ("Port cannot be split", "Unknown attribute type") it rides along as an

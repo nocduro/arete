@@ -17,7 +17,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_nomask};
 use crate::protocol::ethtool::link_mode::{
     ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME, check_ethtool_target,
@@ -172,7 +172,7 @@ impl<'a> FecVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for FecVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             ETHTOOL_A_FEC_HEADER => {
                 let mut hdr = FecHeaderVisitor::new(self.arena);
@@ -219,7 +219,7 @@ impl<'a> FecHeaderVisitor<'a> {
 }
 
 impl<'a> AttributeVisitor for FecHeaderVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         match attr_type {
             ETHTOOL_A_HEADER_DEV_NAME => {
                 self.dev_name = Some(attr_str_arena(self.arena, data)?);
@@ -258,7 +258,7 @@ impl GenlCommand for GetFec<'_> {
         write_ethtool_header(buf, ETHTOOL_A_FEC_HEADER, Some(self.target), 0);
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_ethtool_target(self.target)
     }
 }
@@ -290,14 +290,14 @@ pub struct SetFec<'a> {
 
 impl<'a> SetFec<'a> {
     /// `FecConfig::Manual(FecMode::Unknown(_))` is
-    /// [`ParseError::UnsupportedValue`]: Unknown has no kernel name, so
+    /// [`Error::InvalidRequest`]: Unknown has no kernel name, so
     /// encoding it would send only `AUTO=0`.
-    pub fn new(name: &'a str, config: FecConfig) -> Result<Self, ParseError> {
+    pub fn new(name: &'a str, config: FecConfig) -> Result<Self, Error> {
         check_ethtool_target(Target::Name(name))?;
         let manual = match config {
             FecConfig::Manual(mode) => Some(
                 mode.kernel_name()
-                    .ok_or(ParseError::UnsupportedValue("unknown FEC mode"))?,
+                    .ok_or(Error::InvalidRequest("unknown FEC mode"))?,
             ),
             FecConfig::Auto => None,
         };
@@ -326,7 +326,7 @@ impl GenlCommand for SetFec<'_> {
 /// Parse a FEC SET response. The kernel responds with NLMSG_ERROR where
 /// code=0 means success (ACK). Returns `Ok(())` on success, or the
 /// appropriate error.
-pub fn parse_fec_set_response(data: &[u8]) -> Result<(), ParseError> {
+pub fn parse_fec_set_response(data: &[u8]) -> Result<(), Error> {
     parse_ack(data)
 }
 
@@ -337,15 +337,12 @@ pub fn parse_fec_set_response(data: &[u8]) -> Result<(), ParseError> {
 /// Returns `Ok(None)` if the kernel responded with ENODEV or
 /// EOPNOTSUPP, meaning the interface doesn't exist or doesn't
 /// support FEC (e.g. loopback).
-pub fn parse_fec_get<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<Option<EthtoolFec<'a>>, ParseError> {
+pub fn parse_fec_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<EthtoolFec<'a>>, Error> {
     let mut result: Option<EthtoolFec<'a>> = None;
 
     match for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
 
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];
@@ -355,8 +352,8 @@ pub fn parse_fec_get<'a>(
         Ok(())
     }) {
         Ok(()) => Ok(result),
-        Err(ParseError::NetlinkError { errno: ENODEV, .. }) => Ok(None),
-        Err(ParseError::NetlinkError {
+        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
+        Err(Error::Kernel {
             errno: EOPNOTSUPP, ..
         }) => Ok(None),
         Err(e) => Err(e),
@@ -364,15 +361,12 @@ pub fn parse_fec_get<'a>(
 }
 
 /// Parse an FEC dump response for all interfaces.
-pub fn parse_fec_dump<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, EthtoolFec<'a>>, ParseError> {
+pub fn parse_fec_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
     let mut results = BVec::new_in(arena);
 
     for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
 
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];

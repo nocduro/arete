@@ -2,7 +2,7 @@
 
 use bumpalo::Bump;
 
-use netlink_arena::error::ParseError;
+use netlink_arena::error::Error;
 use netlink_arena::protocol::devlink::dev::*;
 use netlink_arena::protocol::devlink::port::*;
 use netlink_arena::protocol::devlink::*;
@@ -132,7 +132,7 @@ fn split_request(buf: &[u8]) -> (NlMsgHeader, u8, &[u8]) {
 fn collect_attrs(data: &[u8]) -> Vec<(u16, Vec<u8>)> {
     struct Collector(Vec<(u16, Vec<u8>)>);
     impl netlink_arena::visitor::AttributeVisitor for Collector {
-        fn visit_attr(&mut self, t: u16, d: &[u8]) -> Result<(), ParseError> {
+        fn visit_attr(&mut self, t: u16, d: &[u8]) -> Result<(), Error> {
             self.0.push((t, d.to_vec()));
             Ok(())
         }
@@ -341,7 +341,7 @@ fn port_missing_index_is_error() {
     let arena = Bump::new();
     assert!(matches!(
         parse_port_get(&arena, &buf),
-        Err(ParseError::MissingAttribute("DEVLINK_ATTR_PORT_INDEX"))
+        Err(Error::MissingAttribute("DEVLINK_ATTR_PORT_INDEX"))
     ));
 }
 
@@ -360,7 +360,7 @@ fn port_get_other_error_propagates() {
     let arena = Bump::new();
     assert!(matches!(
         parse_port_get(&arena, &buf),
-        Err(ParseError::NetlinkError { errno: EPERM, .. })
+        Err(Error::Kernel { errno: EPERM, .. })
     ));
 }
 
@@ -381,7 +381,7 @@ fn port_dump_truncated_genl_header_is_error() {
     let arena = Bump::new();
     assert!(matches!(
         parse_port_dump(&arena, &buf),
-        Err(ParseError::TruncatedMessage)
+        Err(Error::TruncatedMessage)
     ));
 }
 
@@ -395,13 +395,10 @@ fn split_ack_ok_and_einval() {
     write_error(&mut einval, 1, -22);
     assert!(matches!(
         parse_port_ack(&einval),
-        Err(ParseError::NetlinkError { errno: EINVAL, .. })
+        Err(Error::Kernel { errno: EINVAL, .. })
     ));
 
-    assert!(matches!(
-        parse_port_ack(&[]),
-        Err(ParseError::TruncatedMessage)
-    ));
+    assert!(matches!(parse_port_ack(&[]), Err(Error::TruncatedMessage)));
 }
 
 #[test]
@@ -444,6 +441,6 @@ fn dev_missing_bus_name_is_error() {
     let arena = Bump::new();
     assert!(matches!(
         parse_dev_dump(&arena, &buf),
-        Err(ParseError::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))
+        Err(Error::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))
     ));
 }

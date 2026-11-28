@@ -3,7 +3,7 @@
 
 use std::mem::size_of;
 
-use crate::error::ParseError;
+use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::visitor::{AttributeVisitor, walk_attributes};
 
@@ -52,7 +52,7 @@ pub trait GenlCommand {
     fn attrs(&self, buf: &mut Vec<u8>);
 
     /// Check the command's caller input, as [`Request::validate`] does.
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -70,7 +70,7 @@ impl<C: GenlCommand> Request for GenlMessage<'_, C> {
         });
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         self.cmd.validate()
     }
 }
@@ -116,7 +116,7 @@ impl Request for ResolveFamily<'_> {
         );
     }
 
-    fn validate(&self) -> Result<(), ParseError> {
+    fn validate(&self) -> Result<(), Error> {
         check_name(
             self.name,
             GENL_NAME_MAX,
@@ -126,12 +126,12 @@ impl Request for ResolveFamily<'_> {
 }
 
 /// Parse a CTRL_CMD_GETFAMILY response to extract the family ID.
-pub fn parse_family_id(data: &[u8]) -> Result<u16, ParseError> {
+pub fn parse_family_id(data: &[u8]) -> Result<u16, Error> {
     let mut family_id: Option<u16> = None;
 
     for_each_message(data, |_header, payload| {
         if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(ParseError::TruncatedMessage);
+            return Err(Error::TruncatedMessage);
         }
 
         let attr_data = &payload[GENLMSG_HEADER_SIZE..];
@@ -145,7 +145,7 @@ pub fn parse_family_id(data: &[u8]) -> Result<u16, ParseError> {
         Ok(())
     })?;
 
-    family_id.ok_or(ParseError::MissingAttribute("CTRL_ATTR_FAMILY_ID"))
+    family_id.ok_or(Error::MissingAttribute("CTRL_ATTR_FAMILY_ID"))
 }
 
 struct FamilyIdVisitor {
@@ -153,7 +153,7 @@ struct FamilyIdVisitor {
 }
 
 impl AttributeVisitor for FamilyIdVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), ParseError> {
+    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
         if attr_type == CTRL_ATTR_FAMILY_ID {
             self.family_id = Some(attr_u16(data)?);
         }
