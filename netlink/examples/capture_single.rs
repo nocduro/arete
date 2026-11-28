@@ -57,11 +57,7 @@ fn main() {
 
     match &link {
         Some(info) => {
-            let admin = if info.flags & IFF_UP != 0 {
-                "up"
-            } else {
-                "down"
-            };
+            let admin = if info.is_admin_up() { "up" } else { "down" };
             let mac = info.mac.map(|m| m.to_string());
             eprintln!(
                 "  {} (index={}) admin={} mtu={} mac={} oper={:?} kind={:?}",

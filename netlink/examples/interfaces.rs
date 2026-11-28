@@ -8,7 +8,7 @@
 // Run with: cargo run --example interfaces
 // Needs no privileges.
 
-use netlink_arena::rtnetlink::link::{DumpLinks, IFF_UP, LinkDump, LinkInfo};
+use netlink_arena::rtnetlink::link::{DumpLinks, LinkDump, LinkInfo};
 use netlink_arena::{Bump, Netlink};
 
 fn main() -> Result<(), netlink_arena::error::Error> {
@@ -30,11 +30,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     for link in interfaces {
         // Admin state is what you set (`ip link set up`); operational
         // state is what the link is actually doing (e.g. no cable: Down).
-        let admin = if link.flags & IFF_UP != 0 {
-            "up"
-        } else {
-            "down"
-        };
+        let admin = if link.is_admin_up() { "up" } else { "down" };
         let mac: String = link.mac.map_or("-".to_string(), |m| m.to_string());
         println!(
             "{:>3} {:<16} admin={:<4} oper={:<14} mtu={:<5} mac={}",

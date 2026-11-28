@@ -3,7 +3,7 @@
 // Run with: cargo run --example link_by_name -- eth0
 // Needs no privileges.
 
-use netlink_arena::rtnetlink::link::{GetLink, IFF_UP, LinkInfo};
+use netlink_arena::rtnetlink::link::{GetLink, LinkInfo};
 use netlink_arena::{Bump, Netlink};
 
 fn main() -> Result<(), netlink_arena::error::Error> {
@@ -12,7 +12,6 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     let mut netlink = Netlink::new()?;
     let arena = Bump::new();
 
-    // A single-interface get returns None when no interface has that name.
     let link: Option<LinkInfo> = netlink.get(&arena, &GetLink::by_name(&name))?;
     let Some(link) = link else {
         println!("no interface named {name}");
@@ -21,14 +20,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
 
     println!("name:   {}", link.name);
     println!("index:  {}", link.index);
-    println!(
-        "admin:  {}",
-        if link.flags & IFF_UP != 0 {
-            "up"
-        } else {
-            "down"
-        }
-    );
+    println!("admin:  {}", if link.is_admin_up() { "up" } else { "down" });
     println!("oper:   {}", link.oper_state);
     println!("mtu:    {}", link.mtu);
     if let Some(mac) = link.mac {

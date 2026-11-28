@@ -1,6 +1,6 @@
 // interfaces.rs without the explanations. See interfaces.rs for detail.
 
-use netlink_arena::rtnetlink::link::{DumpLinks, IFF_UP};
+use netlink_arena::rtnetlink::link::DumpLinks;
 use netlink_arena::{Bump, Netlink};
 
 fn main() -> Result<(), netlink_arena::error::Error> {
@@ -9,11 +9,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     let links = netlink.get(&arena, &DumpLinks)?;
 
     for link in &links {
-        let admin = if link.flags & IFF_UP != 0 {
-            "up"
-        } else {
-            "down"
-        };
+        let admin = if link.is_admin_up() { "up" } else { "down" };
         let mac = link.mac.map_or("-".to_string(), |m| m.to_string());
         println!(
             "{:>3} {:<16} admin={:<4} oper={:<14} mtu={:<5} mac={}",

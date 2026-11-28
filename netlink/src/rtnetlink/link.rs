@@ -128,6 +128,14 @@ pub struct LinkInfo<'a> {
     pub stats: Option<LinkStats>,
 }
 
+impl LinkInfo<'_> {
+    /// Whether the interface is administratively up (IFF_UP): someone set
+    /// it up. Whether it can pass traffic is `oper_state`.
+    pub fn is_admin_up(&self) -> bool {
+        self.flags & IFF_UP != 0
+    }
+}
+
 /// Result of a full link dump, sorted by interface index, so
 /// [`by_index`](LinkDump::by_index) is an O(log n) binary search.
 pub struct LinkDump<'a> {
