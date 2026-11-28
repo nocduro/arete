@@ -13,6 +13,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
+use crate::attr::attrs;
 use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::protocol::rtnetlink::link::{
@@ -20,7 +21,6 @@ use crate::protocol::rtnetlink::link::{
 };
 use crate::sys::AF_BRIDGE;
 use crate::types::BridgeVlanEntry;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Constants ---
 
@@ -71,59 +71,6 @@ impl<'a> BridgeVlanDump<'a> {
     }
 }
 
-// --- Visitors ---
-
-struct AfSpecBridgeVisitor<'a> {
-    vlans: BVec<'a, BridgeVlanEntry>,
-}
-
-impl<'a> AfSpecBridgeVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            vlans: BVec::new_in(arena),
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for AfSpecBridgeVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        if attr_type == IFLA_BRIDGE_VLAN_INFO {
-            if data.len() < 4 {
-                return Err(Error::TruncatedMessage);
-            }
-            let flags = u16::from_ne_bytes([data[0], data[1]]);
-            let vid = u16::from_ne_bytes([data[2], data[3]]);
-            self.vlans.push(BridgeVlanEntry { vid, flags });
-        }
-        Ok(())
-    }
-}
-
-struct BridgeVlanAttrVisitor<'a> {
-    arena: &'a Bump,
-    vlans: BVec<'a, BridgeVlanEntry>,
-}
-
-impl<'a> BridgeVlanAttrVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            vlans: BVec::new_in(arena),
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for BridgeVlanAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        if attr_type == IFLA_AF_SPEC {
-            let mut visitor = AfSpecBridgeVisitor::new(self.arena);
-            walk_attributes(data, &mut visitor)?;
-            self.vlans.append(&mut visitor.vlans);
-        }
-        Ok(())
-    }
-}
-
 // --- Request building ---
 
 /// RTM_GETLINK dump with AF_BRIDGE and the BRVLAN filter: every port's VLANs.
@@ -156,36 +103,45 @@ impl Request for DumpBridgeVlans {
 
 // --- Parsing ---
 
-/// Parse a bridge VLAN dump response.
+/// Parse a bridge VLAN dump response. Ports with no VLANs are left out.
 pub fn parse_bridge_vlan_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
 ) -> Result<BridgeVlanDump<'a>, Error> {
-    let mut entries = BVec::new_in(arena);
-
-    for_each_message(data, |header, payload| {
+    let mut entries = collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWLINK {
-            return Ok(());
+            return Ok(None);
         }
-
         let ifinfo = IfInfoMsg::read_from(payload)?;
         if ifinfo.index <= 0 {
-            return Ok(());
+            return Ok(None);
         }
-        let index = ifinfo.index as u32;
-
-        let attr_data = &payload[IFINFOMSG_SIZE..];
-        let mut visitor = BridgeVlanAttrVisitor::new(arena);
-        walk_attributes(attr_data, &mut visitor)?;
-
-        if !visitor.vlans.is_empty() {
-            visitor.vlans.sort_unstable_by_key(|v| v.vid);
-            entries.push(BridgeVlanDumpEntry {
-                index,
-                vlans: visitor.vlans,
-            });
+        let mut vlans = BVec::new_in(arena);
+        for a in attrs(&payload[IFINFOMSG_SIZE..]) {
+            let a = a?;
+            if a.ty != IFLA_AF_SPEC {
+                continue;
+            }
+            for info in a.nested() {
+                let info = info?;
+                if info.ty == IFLA_BRIDGE_VLAN_INFO {
+                    if info.data.len() < 4 {
+                        return Err(Error::TruncatedMessage);
+                    }
+                    let flags = u16::from_ne_bytes([info.data[0], info.data[1]]);
+                    let vid = u16::from_ne_bytes([info.data[2], info.data[3]]);
+                    vlans.push(BridgeVlanEntry { vid, flags });
+                }
+            }
         }
-        Ok(())
+        if vlans.is_empty() {
+            return Ok(None);
+        }
+        vlans.sort_unstable_by_key(|v| v.vid);
+        Ok(Some(BridgeVlanDumpEntry {
+            index: ifinfo.index as u32,
+            vlans,
+        }))
     })?;
 
     // Sort by index so by_index can binary-search.

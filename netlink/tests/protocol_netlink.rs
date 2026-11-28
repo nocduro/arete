@@ -236,68 +236,69 @@ fn nested_attr_roundtrip() {
 
 // ---- Visitor / walk_attributes ----
 
-use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
+use netlink_arena::attr::attrs;
 
-struct CollectingVisitor {
-    attrs: Vec<(u16, Vec<u8>)>,
-}
-
-impl AttributeVisitor for CollectingVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        self.attrs.push((attr_type, data.to_vec()));
-        Ok(())
-    }
+/// Every attribute of `buf` as (type, payload).
+fn collect(buf: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    attrs(buf)
+        .map(|a| a.map(|a| (a.ty, a.data.to_vec())))
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 #[test]
-fn walk_attributes_multiple() {
+fn attrs_multiple() {
     let mut buf = Vec::new();
     write_attr_u32(&mut buf, 4, 1500); // MTU
     write_attr_u8(&mut buf, 16, 6); // OperState
     write_attr_str(&mut buf, 3, "eth0"); // IfName
 
-    let mut visitor = CollectingVisitor { attrs: vec![] };
-    walk_attributes(&buf, &mut visitor).unwrap();
-
-    assert_eq!(visitor.attrs.len(), 3);
-    assert_eq!(visitor.attrs[0].0, 4);
-    assert_eq!(attr_u32(&visitor.attrs[0].1).unwrap(), 1500);
-    assert_eq!(visitor.attrs[1].0, 16);
-    assert_eq!(attr_u8(&visitor.attrs[1].1).unwrap(), 6);
-    assert_eq!(visitor.attrs[2].0, 3);
-    assert_eq!(attr_str(&visitor.attrs[2].1).unwrap(), "eth0");
+    let got = collect(&buf);
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].0, 4);
+    assert_eq!(attr_u32(&got[0].1).unwrap(), 1500);
+    assert_eq!(got[1].0, 16);
+    assert_eq!(attr_u8(&got[1].1).unwrap(), 6);
+    assert_eq!(got[2].0, 3);
+    assert_eq!(attr_str(&got[2].1).unwrap(), "eth0");
 }
 
 #[test]
-fn walk_attributes_strips_nested_flag() {
+fn attrs_strips_nested_flag() {
     let mut buf = Vec::new();
     let nested_start = begin_nested(&mut buf, 18);
     write_attr_str(&mut buf, 1, "bridge");
     finish_nested(&mut buf, nested_start);
 
-    let mut visitor = CollectingVisitor { attrs: vec![] };
-    walk_attributes(&buf, &mut visitor).unwrap();
-
     // The NLA_F_NESTED flag should be stripped
-    assert_eq!(visitor.attrs[0].0, 18);
+    assert_eq!(collect(&buf)[0].0, 18);
 }
 
 #[test]
-fn walk_attributes_strips_net_byteorder_flag() {
+fn attrs_strips_net_byteorder_flag() {
     let mut buf = Vec::new();
     write_attr_u16(&mut buf, 5 | NLA_F_NET_BYTEORDER, 0x8100);
-
-    let mut visitor = CollectingVisitor { attrs: vec![] };
-    walk_attributes(&buf, &mut visitor).unwrap();
-
-    assert_eq!(visitor.attrs[0].0, 5);
+    assert_eq!(collect(&buf)[0].0, 5);
 }
 
 #[test]
-fn walk_attributes_empty() {
-    let mut visitor = CollectingVisitor { attrs: vec![] };
-    walk_attributes(&[], &mut visitor).unwrap();
-    assert_eq!(visitor.attrs.len(), 0);
+fn attrs_empty() {
+    assert_eq!(attrs(&[]).count(), 0);
+}
+
+#[test]
+fn attrs_malformed_yields_one_error_then_stops() {
+    let mut buf = Vec::new();
+    write_attr_u32(&mut buf, 4, 1500);
+    // An attribute claiming 64 bytes with 4 present.
+    buf.extend_from_slice(&64u16.to_ne_bytes());
+    buf.extend_from_slice(&3u16.to_ne_bytes());
+    write_attr_u32(&mut buf, 5, 1);
+
+    let mut it = attrs(&buf);
+    assert_eq!(it.next().unwrap().unwrap().ty, 4);
+    assert!(matches!(it.next(), Some(Err(Error::TruncatedMessage))));
+    assert!(it.next().is_none());
 }
 
 // ---- Message-level error handling ----

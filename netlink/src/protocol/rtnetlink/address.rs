@@ -18,10 +18,10 @@ use std::net::IpAddr;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
+use crate::attr::attrs;
 use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Kernel struct ---
 
@@ -117,58 +117,6 @@ pub struct AddrInfo<'a> {
     pub label: Option<&'a str>,
 }
 
-// --- Builder ---
-
-#[derive(Default)]
-struct AddrInfoBuilder<'a> {
-    address: Option<IpAddr>,
-    local: Option<IpAddr>,
-    broadcast: Option<IpAddr>,
-    label: Option<&'a str>,
-    flags_ext: Option<u32>,
-}
-
-/// Top-level attribute visitor for a single address message.
-struct AddrAttrVisitor<'a> {
-    arena: &'a Bump,
-    family: u8,
-    builder: AddrInfoBuilder<'a>,
-}
-
-impl<'a> AddrAttrVisitor<'a> {
-    fn new(arena: &'a Bump, family: u8) -> Self {
-        Self {
-            arena,
-            family,
-            builder: AddrInfoBuilder::default(),
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for AddrAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            IFA_ADDRESS => {
-                self.builder.address = attr_ip_opt(self.family, data)?;
-            }
-            IFA_LOCAL => {
-                self.builder.local = attr_ip_opt(self.family, data)?;
-            }
-            IFA_BROADCAST => {
-                self.builder.broadcast = attr_ip_opt(self.family, data)?;
-            }
-            IFA_LABEL => {
-                self.builder.label = Some(attr_str_arena(self.arena, data)?);
-            }
-            IFA_FLAGS => {
-                self.builder.flags_ext = Some(attr_u32(data)?);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
 // --- Request building ---
 
 /// RTM_GETADDR dump: every address on every interface, both families.
@@ -235,32 +183,35 @@ impl Request for GetAddrs {
 /// get addresses for a specific interface, or use `build_addr_dump_by_index_request`
 /// to have the kernel filter for you.
 pub fn parse_addr_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, AddrInfo<'a>>, Error> {
-    let mut addresses = BVec::new_in(arena);
-
-    for_each_message(data, |header, payload| {
+    collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWADDR {
-            return Ok(());
+            return Ok(None);
         }
-
         let msg = IfAddrMsg::read_from(payload)?;
-        let attr_data = &payload[IFADDRMSG_SIZE..];
-
-        let mut visitor = AddrAttrVisitor::new(arena, msg.family);
-        walk_attributes(attr_data, &mut visitor)?;
-
-        addresses.push(AddrInfo {
-            family: msg.family,
+        let family = msg.family;
+        let mut addr = AddrInfo {
+            family,
             prefix_len: msg.prefix_len,
-            flags: visitor.builder.flags_ext.unwrap_or(msg.flags as u32),
+            flags: msg.flags as u32,
             scope: msg.scope,
             index: msg.index,
-            address: visitor.builder.address,
-            local: visitor.builder.local,
-            broadcast: visitor.builder.broadcast,
-            label: visitor.builder.label,
-        });
-        Ok(())
-    })?;
-
-    Ok(addresses)
+            address: None,
+            local: None,
+            broadcast: None,
+            label: None,
+        };
+        for a in attrs(&payload[IFADDRMSG_SIZE..]) {
+            let a = a?;
+            match a.ty {
+                IFA_ADDRESS => addr.address = attr_ip_opt(family, a.data)?,
+                IFA_LOCAL => addr.local = attr_ip_opt(family, a.data)?,
+                IFA_BROADCAST => addr.broadcast = attr_ip_opt(family, a.data)?,
+                IFA_LABEL => addr.label = Some(a.str_in(arena)?),
+                // The 32-bit flags; the header's u8 holds only the low bits.
+                IFA_FLAGS => addr.flags = a.u32()?,
+                _ => {}
+            }
+        }
+        Ok(Some(addr))
+    })
 }

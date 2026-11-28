@@ -15,12 +15,8 @@
 // FEC uses verbose form (it maps bit names to typed enums); link modes
 // request compact form (speed mapping is by bit index).
 
-use bumpalo::Bump;
-use bumpalo::collections::Vec as BVec;
-
+use crate::attr::{Attr, Attrs, attrs};
 use crate::error::Error;
-use crate::protocol::netlink::*;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Bitset attribute constants (from <linux/ethtool_netlink.h>) ---
 
@@ -39,22 +35,23 @@ const ETHTOOL_A_BITSET_BIT_VALUE: u16 = 3;
 // --- Output type ---
 
 /// A single bit entry parsed from a verbose-form ethtool bitset.
-pub(crate) struct BitEntry<'a> {
+pub(crate) struct BitEntry<'d> {
     /// Bit index in the kernel's link mode enum.
     pub index: u32,
     /// Human-readable bit name from the kernel.
-    pub name: &'a str,
+    pub name: &'d str,
     /// Whether the bit is set.
     pub value: bool,
 }
 
-/// A compact-form ethtool bitset: packed u32-word bitmaps. In GET replies
-/// the mask is the supported set and the value the active/advertised set.
-pub(crate) struct CompactBitset<'a> {
+/// A compact-form ethtool bitset: packed u32-word bitmaps borrowed from
+/// the reply. In GET replies the mask is the supported set and the value
+/// the active/advertised set.
+pub(crate) struct CompactBitset<'d> {
     /// Number of meaningful bits.
     pub size: u32,
-    value: &'a [u8],
-    mask: Option<&'a [u8]>,
+    value: &'d [u8],
+    mask: Option<&'d [u8]>,
 }
 
 impl CompactBitset<'_> {
@@ -86,158 +83,98 @@ impl CompactBitset<'_> {
     }
 }
 
+/// The bit entries of a verbose-form bitset, read lazily from the reply.
+/// Entries without an index or a name are skipped.
+pub(crate) struct VerboseBits<'d> {
+    bits: Attrs<'d>,
+}
+
+impl<'d> Iterator for VerboseBits<'d> {
+    type Item = Result<BitEntry<'d>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let bit = match self.bits.next()? {
+                Ok(a) if a.ty == ETHTOOL_A_BITSET_BITS_BIT => a,
+                Ok(_) => continue,
+                Err(e) => return Some(Err(e)),
+            };
+            match parse_bit(bit) {
+                Ok(Some(entry)) => return Some(Ok(entry)),
+                Ok(None) => continue,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+}
+
 /// An ethtool bitset in whichever form the kernel sent.
-pub(crate) enum Bitset<'a> {
-    Verbose(BVec<'a, BitEntry<'a>>),
-    Compact(CompactBitset<'a>),
+pub(crate) enum Bitset<'d> {
+    Verbose(VerboseBits<'d>),
+    Compact(CompactBitset<'d>),
 }
 
 // --- Parsing ---
 
-/// Parse an ethtool bitset attribute payload, either form.
-pub(crate) fn parse_bitset<'a>(arena: &'a Bump, data: &[u8]) -> Result<Bitset<'a>, Error> {
-    let mut top = BitsetTopVisitor::new(arena);
-    walk_attributes(data, &mut top)?;
-    match top.value {
+/// Parse an ethtool bitset attribute payload, either form. A VALUE
+/// bitmap means compact form; otherwise the bits are verbose entries.
+pub(crate) fn parse_bitset(data: &[u8]) -> Result<Bitset<'_>, Error> {
+    let mut size = None;
+    let mut value = None;
+    let mut mask = None;
+    let mut bits = attrs(&[]);
+    for a in attrs(data) {
+        let a = a?;
+        match a.ty {
+            ETHTOOL_A_BITSET_SIZE => size = Some(a.u32()?),
+            ETHTOOL_A_BITSET_VALUE => value = Some(a.data),
+            ETHTOOL_A_BITSET_MASK => mask = Some(a.data),
+            ETHTOOL_A_BITSET_BITS => bits = a.nested(),
+            _ => {}
+        }
+    }
+    match value {
         Some(value) => Ok(Bitset::Compact(CompactBitset {
-            size: top.size.ok_or(Error::MissingAttribute("bitset size"))?,
+            size: size.ok_or(Error::MissingAttribute("bitset size"))?,
             value,
-            mask: top.mask,
+            mask,
         })),
-        None => Ok(Bitset::Verbose(top.bits)),
+        None => Ok(Bitset::Verbose(VerboseBits { bits })),
     }
 }
 
-/// Parse a verbose-form ethtool bitset attribute payload.
-///
-/// Returns the list of bit entries with their index, name, and value.
-/// Only meaningful for verbose form (the default for GET replies).
-pub(crate) fn parse_bitset_verbose<'a>(
-    arena: &'a Bump,
-    data: &[u8],
-) -> Result<BVec<'a, BitEntry<'a>>, Error> {
-    let mut top = BitsetTopVisitor::new(arena);
-    walk_attributes(data, &mut top)?;
-    Ok(top.bits)
-}
-
-// --- Visitors ---
-
-struct BitsetTopVisitor<'a> {
-    arena: &'a Bump,
-    bits: BVec<'a, BitEntry<'a>>,
-    size: Option<u32>,
-    value: Option<&'a [u8]>,
-    mask: Option<&'a [u8]>,
-}
-
-impl<'a> BitsetTopVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            bits: BVec::new_in(arena),
-            size: None,
-            value: None,
-            mask: None,
+/// The verbose bit entries of a bitset attribute payload, whatever else
+/// it carries.
+pub(crate) fn verbose_bits(data: &[u8]) -> Result<VerboseBits<'_>, Error> {
+    let mut bits = attrs(&[]);
+    for a in attrs(data) {
+        let a = a?;
+        if a.ty == ETHTOOL_A_BITSET_BITS {
+            bits = a.nested();
         }
     }
+    Ok(VerboseBits { bits })
 }
 
-impl<'a> AttributeVisitor for BitsetTopVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            ETHTOOL_A_BITSET_BITS => {
-                let mut visitor = BitsetBitsVisitor::new(self.arena);
-                walk_attributes(data, &mut visitor)?;
-                self.bits = visitor.bits;
-            }
-            ETHTOOL_A_BITSET_SIZE => {
-                self.size = Some(attr_u32(data)?);
-            }
-            // The bitmaps must outlive this call, so copy them into the
-            // arena. Size is not bounded here: a huge attr is copied in
-            // full. Link-mode bitmaps are typically ≤32 bytes, but that
-            // is not enforced.
-            ETHTOOL_A_BITSET_VALUE => {
-                self.value = Some(self.arena.alloc_slice_copy(data));
-            }
-            ETHTOOL_A_BITSET_MASK => {
-                self.mask = Some(self.arena.alloc_slice_copy(data));
-            }
+/// Parse one ETHTOOL_A_BITSET_BITS_BIT entry. `None` when it lacks an
+/// index or a name.
+fn parse_bit(bit: Attr<'_>) -> Result<Option<BitEntry<'_>>, Error> {
+    let mut index = None;
+    let mut name = None;
+    let mut value = false;
+    for a in bit.nested() {
+        let a = a?;
+        match a.ty {
+            ETHTOOL_A_BITSET_BIT_INDEX => index = Some(a.u32()?),
+            ETHTOOL_A_BITSET_BIT_NAME => name = Some(a.str()?),
+            // Flag attribute: presence means the bit is set.
+            ETHTOOL_A_BITSET_BIT_VALUE => value = true,
             _ => {}
         }
-        Ok(())
     }
-}
-
-/// Visitor for the ETHTOOL_A_BITSET_BITS nested array.
-struct BitsetBitsVisitor<'a> {
-    arena: &'a Bump,
-    bits: BVec<'a, BitEntry<'a>>,
-}
-
-impl<'a> BitsetBitsVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            bits: BVec::new_in(arena),
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for BitsetBitsVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        if attr_type == ETHTOOL_A_BITSET_BITS_BIT {
-            let mut visitor = SingleBitVisitor::new(self.arena);
-            walk_attributes(data, &mut visitor)?;
-            if let (Some(index), Some(name)) = (visitor.index, visitor.name) {
-                self.bits.push(BitEntry {
-                    index,
-                    name,
-                    value: visitor.value,
-                });
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Visitor for a single ETHTOOL_A_BITSET_BITS_BIT entry.
-struct SingleBitVisitor<'a> {
-    arena: &'a Bump,
-    index: Option<u32>,
-    name: Option<&'a str>,
-    value: bool,
-}
-
-impl<'a> SingleBitVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            index: None,
-            name: None,
-            value: false,
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for SingleBitVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            ETHTOOL_A_BITSET_BIT_INDEX => {
-                self.index = Some(attr_u32(data)?);
-            }
-            ETHTOOL_A_BITSET_BIT_NAME => {
-                self.name = Some(attr_str_arena(self.arena, data)?);
-            }
-            ETHTOOL_A_BITSET_BIT_VALUE => {
-                // Flag type: presence means the bit is set, no payload needed.
-                self.value = true;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
+    Ok(index
+        .zip(name)
+        .map(|(index, name)| BitEntry { index, name, value }))
 }
 
 // --- Writing ---

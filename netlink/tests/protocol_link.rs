@@ -5,7 +5,6 @@ use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::*;
 use netlink_arena::sys::{EEXIST, EINVAL};
 use netlink_arena::types::{Mac, Target};
-use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 // ---- Helper to build a single RTM_NEWLINK message ----
 
@@ -446,16 +445,10 @@ fn new_link_bridge_up() {
 /// just the message header, which is where a nested-attribute length bug
 /// would hide.
 fn collect_attrs(data: &[u8]) -> Vec<(u16, Vec<u8>)> {
-    struct Collector(Vec<(u16, Vec<u8>)>);
-    impl AttributeVisitor for Collector {
-        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-            self.0.push((attr_type, data.to_vec()));
-            Ok(())
-        }
-    }
-    let mut c = Collector(Vec::new());
-    walk_attributes(data, &mut c).unwrap();
-    c.0
+    netlink_arena::attr::attrs(data)
+        .map(|a| a.map(|a| (a.ty, a.data.to_vec())))
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 fn find_attr(attrs: &[(u16, Vec<u8>)], want: u16) -> &[u8] {

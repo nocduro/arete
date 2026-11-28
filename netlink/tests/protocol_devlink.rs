@@ -126,16 +126,10 @@ fn split_request(buf: &[u8]) -> (NlMsgHeader, u8, &[u8]) {
 
 /// Collect (type, data) pairs from an attribute run.
 fn collect_attrs(data: &[u8]) -> Vec<(u16, Vec<u8>)> {
-    struct Collector(Vec<(u16, Vec<u8>)>);
-    impl netlink_arena::visitor::AttributeVisitor for Collector {
-        fn visit_attr(&mut self, t: u16, d: &[u8]) -> Result<(), Error> {
-            self.0.push((t, d.to_vec()));
-            Ok(())
-        }
-    }
-    let mut c = Collector(Vec::new());
-    netlink_arena::visitor::walk_attributes(data, &mut c).unwrap();
-    c.0
+    netlink_arena::attr::attrs(data)
+        .map(|a| a.map(|a| (a.ty, a.data.to_vec())))
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 // ---- Request building ----

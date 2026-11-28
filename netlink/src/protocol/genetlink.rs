@@ -5,9 +5,9 @@ use std::mem::size_of;
 
 use bumpalo::Bump;
 
+use crate::attr::{Attrs, attrs};
 use crate::error::Error;
 use crate::protocol::netlink::*;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Header ---
 
@@ -137,38 +137,26 @@ impl GenlCommand for ResolveFamily<'_> {
     }
 }
 
+/// Iterate the attributes of a generic-netlink message payload, after
+/// its genl header.
+pub fn genl_attrs(payload: &[u8]) -> Result<Attrs<'_>, Error> {
+    payload
+        .get(GENLMSG_HEADER_SIZE..)
+        .map(attrs)
+        .ok_or(Error::TruncatedMessage)
+}
+
 /// Parse a CTRL_CMD_GETFAMILY response to extract the family ID.
 pub fn parse_family_id(data: &[u8]) -> Result<u16, Error> {
-    let mut family_id: Option<u16> = None;
-
+    let mut family_id = None;
     for_each_message(data, |_header, payload| {
-        if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(Error::TruncatedMessage);
-        }
-
-        let attr_data = &payload[GENLMSG_HEADER_SIZE..];
-        let mut visitor = FamilyIdVisitor { family_id: None };
-        walk_attributes(attr_data, &mut visitor)?;
-
-        // Last non-empty wins across a multi-message reply.
-        if visitor.family_id.is_some() {
-            family_id = visitor.family_id;
+        for a in genl_attrs(payload)? {
+            let a = a?;
+            if a.ty == CTRL_ATTR_FAMILY_ID {
+                family_id = Some(a.u16()?);
+            }
         }
         Ok(())
     })?;
-
     family_id.ok_or(Error::MissingAttribute("CTRL_ATTR_FAMILY_ID"))
-}
-
-struct FamilyIdVisitor {
-    family_id: Option<u16>,
-}
-
-impl AttributeVisitor for FamilyIdVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        if attr_type == CTRL_ATTR_FAMILY_ID {
-            self.family_id = Some(attr_u16(data)?);
-        }
-        Ok(())
-    }
 }

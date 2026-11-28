@@ -6,12 +6,12 @@ use std::mem::size_of;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
+use crate::attr::{Attr, attrs};
 use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
 use crate::sys::ENODEV;
 use crate::types::*;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Kernel structs ---
 
@@ -142,216 +142,114 @@ impl<'a> LinkDump<'a> {
     }
 }
 
-// --- Builders ---
+// --- Parsing ---
 
-#[derive(Default)]
-struct LinkInfoBuilder<'a> {
-    name: Option<&'a str>,
-    index: Option<u32>,
-    flags: u32,
-    mtu: Option<u32>,
-    mac: Option<[u8; 6]>,
-    oper_state: Option<u8>,
-    carrier: Option<u8>,
-    master_index: Option<u32>,
-    link_index: Option<u32>,
-    link_kind: Option<&'a str>,
-    link_data: Option<LinkData>,
-    stats: Option<LinkStats>,
-}
-
-impl<'a> LinkInfoBuilder<'a> {
-    fn finish(self) -> Result<LinkInfo<'a>, Error> {
-        Ok(LinkInfo {
-            name: self.name.ok_or(Error::MissingAttribute("IFLA_IFNAME"))?,
-            index: self.index.ok_or(Error::MissingAttribute("ifindex"))?,
-            flags: self.flags,
-            mtu: self.mtu.ok_or(Error::MissingAttribute("IFLA_MTU"))?,
-            mac: self.mac.map(Mac),
-            oper_state: OperState::from(
-                self.oper_state
-                    .ok_or(Error::MissingAttribute("IFLA_OPERSTATE"))?,
-            ),
-            carrier: self.carrier,
-            master_index: self.master_index,
-            link_index: self.link_index,
-            link_kind: self.link_kind,
-            link_data: self.link_data,
-            stats: self.stats,
-        })
-    }
-}
-
-/// Top-level attribute visitor for a single link message.
-struct LinkAttrVisitor<'a> {
+/// Parse one RTM_NEWLINK message. `None` for another message type, or a
+/// non-positive ifindex: the wire field is i32 but valid indices are
+/// positive, and a negative one would wrap to a huge u32.
+fn parse_link_message<'a>(
     arena: &'a Bump,
-    builder: LinkInfoBuilder<'a>,
-}
-
-impl<'a> LinkAttrVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            builder: LinkInfoBuilder::default(),
-        }
+    header: NlMsgHeader,
+    payload: &[u8],
+) -> Result<Option<LinkInfo<'a>>, Error> {
+    if header.r#type != RTM_NEWLINK {
+        return Ok(None);
     }
-}
+    let ifinfo = IfInfoMsg::read_from(payload)?;
+    if ifinfo.index <= 0 {
+        return Ok(None);
+    }
 
-impl<'a> AttributeVisitor for LinkAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            IFLA_IFNAME => {
-                self.builder.name = Some(attr_str_arena(self.arena, data)?);
-            }
-            IFLA_MTU => {
-                self.builder.mtu = Some(attr_u32(data)?);
-            }
-            IFLA_ADDRESS => {
-                if data.len() >= 6 {
-                    self.builder.mac = Some(attr_mac(data)?);
-                }
-            }
-            IFLA_OPERSTATE => {
-                self.builder.oper_state = Some(attr_u8(data)?);
-            }
-            IFLA_CARRIER => {
-                self.builder.carrier = Some(attr_u8(data)?);
-            }
-            IFLA_MASTER => {
-                self.builder.master_index = Some(attr_u32(data)?);
-            }
-            IFLA_LINK => {
-                self.builder.link_index = Some(attr_u32(data)?);
-            }
-            IFLA_STATS64 => {
-                self.builder.stats = parse_link_stats64(data);
-            }
+    let mut name = None;
+    let mut mtu = None;
+    let mut oper_state = None;
+    let mut link = LinkInfo {
+        name: "",
+        index: ifinfo.index as u32,
+        flags: ifinfo.flags,
+        mtu: 0,
+        mac: None,
+        oper_state: OperState::Unknown,
+        carrier: None,
+        master_index: None,
+        link_index: None,
+        link_kind: None,
+        link_data: None,
+        stats: None,
+    };
+    for a in attrs(&payload[IFINFOMSG_SIZE..]) {
+        let a = a?;
+        match a.ty {
+            IFLA_IFNAME => name = Some(a.str_in(arena)?),
+            IFLA_MTU => mtu = Some(a.u32()?),
+            IFLA_ADDRESS if a.data.len() >= 6 => link.mac = Some(Mac(a.mac()?)),
+            IFLA_OPERSTATE => oper_state = Some(a.u8()?),
+            IFLA_CARRIER => link.carrier = Some(a.u8()?),
+            IFLA_MASTER => link.master_index = Some(a.u32()?),
+            IFLA_LINK => link.link_index = Some(a.u32()?),
+            IFLA_STATS64 => link.stats = parse_link_stats64(a.data),
             IFLA_LINKINFO => {
-                let mut visitor = LinkInfoAttrVisitor::new(self.arena);
-                walk_attributes(data, &mut visitor)?;
-                self.builder.link_kind = visitor.kind;
-                self.builder.link_data = visitor.link_data;
-            }
-            _ => {} // skip unknown attributes
-        }
-        Ok(())
-    }
-}
-
-/// Visitor for IFLA_LINKINFO nested attributes.
-struct LinkInfoAttrVisitor<'a> {
-    arena: &'a Bump,
-    kind: Option<&'a str>,
-    link_data: Option<LinkData>,
-    // We need kind before we can parse IFLA_INFO_DATA, but they may arrive
-    // in either order. If DATA arrives first, stash the raw bytes.
-    pending_data: Option<&'a [u8]>,
-}
-
-impl<'a> LinkInfoAttrVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            kind: None,
-            link_data: None,
-            pending_data: None,
-        }
-    }
-
-    fn parse_info_data(&mut self, kind: &str, data: &[u8]) -> Result<(), Error> {
-        match kind {
-            "bridge" => {
-                let mut v = BridgeDataVisitor::default();
-                walk_attributes(data, &mut v)?;
-                self.link_data = Some(LinkData::Bridge(BridgeData {
-                    vlan_filtering: v.vlan_filtering.unwrap_or(false),
-                    vlan_protocol: v.vlan_protocol.unwrap_or(0),
-                }));
-            }
-            "vlan" => {
-                let mut v = VlanDataVisitor::default();
-                walk_attributes(data, &mut v)?;
-                self.link_data = Some(LinkData::Vlan(VlanData {
-                    id: v.id.unwrap_or(0),
-                    protocol: v.protocol.unwrap_or(0),
-                }));
-            }
-            _ => {} // skip unknown link kinds
-        }
-        Ok(())
-    }
-}
-
-impl<'a> AttributeVisitor for LinkInfoAttrVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            IFLA_INFO_KIND => {
-                let kind = attr_str_arena(self.arena, data)?;
-                self.kind = Some(kind);
-                if let Some(pending) = self.pending_data.take() {
-                    self.parse_info_data(kind, pending)?;
-                }
-            }
-            IFLA_INFO_DATA => {
-                if let Some(kind) = self.kind {
-                    self.parse_info_data(kind, data)?;
-                } else {
-                    // Copy into arena since `data` borrows the recv buf.
-                    let buf = self.arena.alloc_slice_copy(data);
-                    self.pending_data = Some(buf);
-                }
+                let (kind, data) = parse_linkinfo(a)?;
+                link.link_kind = kind.map(|k| &*arena.alloc_str(k));
+                link.link_data = data;
             }
             _ => {}
         }
-        Ok(())
     }
+    link.name = name.ok_or(Error::MissingAttribute("IFLA_IFNAME"))?;
+    link.mtu = mtu.ok_or(Error::MissingAttribute("IFLA_MTU"))?;
+    link.oper_state = OperState::from(oper_state.ok_or(Error::MissingAttribute("IFLA_OPERSTATE"))?);
+    Ok(Some(link))
 }
 
-#[derive(Default)]
-struct BridgeDataVisitor {
-    vlan_filtering: Option<bool>,
-    vlan_protocol: Option<u16>,
-}
-
-impl AttributeVisitor for BridgeDataVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            IFLA_BR_VLAN_FILTERING => {
-                self.vlan_filtering = Some(attr_u8(data)? != 0);
-            }
-            IFLA_BR_VLAN_PROTOCOL => {
-                // Stored as big-endian (network byte order) in the kernel
-                if data.len() >= 2 {
-                    self.vlan_protocol = Some(u16::from_be_bytes([data[0], data[1]]));
-                }
-            }
+/// Parse IFLA_LINKINFO into the link kind and, for bridges and vlans, its
+/// IFLA_INFO_DATA. KIND and DATA may arrive in either order.
+fn parse_linkinfo<'d>(linkinfo: Attr<'d>) -> Result<(Option<&'d str>, Option<LinkData>), Error> {
+    let mut kind = None;
+    let mut info_data = None;
+    for a in linkinfo.nested() {
+        let a = a?;
+        match a.ty {
+            IFLA_INFO_KIND => kind = Some(a.str()?),
+            IFLA_INFO_DATA => info_data = Some(a),
             _ => {}
         }
-        Ok(())
     }
+    let data = match (kind, info_data) {
+        (Some("bridge"), Some(d)) => Some(LinkData::Bridge(parse_bridge_data(d)?)),
+        (Some("vlan"), Some(d)) => Some(LinkData::Vlan(parse_vlan_data(d)?)),
+        _ => None,
+    };
+    Ok((kind, data))
 }
 
-#[derive(Default)]
-struct VlanDataVisitor {
-    id: Option<u16>,
-    protocol: Option<u16>,
-}
-
-impl AttributeVisitor for VlanDataVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            IFLA_VLAN_ID => {
-                self.id = Some(attr_u16(data)?);
-            }
-            IFLA_VLAN_PROTOCOL => {
-                if data.len() >= 2 {
-                    self.protocol = Some(u16::from_be_bytes([data[0], data[1]]));
-                }
-            }
+fn parse_bridge_data(info_data: Attr<'_>) -> Result<BridgeData, Error> {
+    let mut bridge = BridgeData {
+        vlan_filtering: false,
+        vlan_protocol: 0,
+    };
+    for a in info_data.nested() {
+        let a = a?;
+        match a.ty {
+            IFLA_BR_VLAN_FILTERING => bridge.vlan_filtering = a.u8()? != 0,
+            IFLA_BR_VLAN_PROTOCOL if a.data.len() >= 2 => bridge.vlan_protocol = a.u16_be()?,
             _ => {}
         }
-        Ok(())
     }
+    Ok(bridge)
+}
+
+fn parse_vlan_data(info_data: Attr<'_>) -> Result<VlanData, Error> {
+    let mut vlan = VlanData { id: 0, protocol: 0 };
+    for a in info_data.nested() {
+        let a = a?;
+        match a.ty {
+            IFLA_VLAN_ID => vlan.id = a.u16()?,
+            IFLA_VLAN_PROTOCOL if a.data.len() >= 2 => vlan.protocol = a.u16_be()?,
+            _ => {}
+        }
+    }
+    Ok(vlan)
 }
 
 /// Parse an IFLA_STATS64 payload. Fields are native-endian u64s laid out in
@@ -858,64 +756,13 @@ impl Request for DeleteLink {
 /// Returns `Ok(None)` if the kernel responded with ENODEV,
 /// meaning the interface doesn't exist.
 pub fn parse_link_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<LinkInfo<'a>>, Error> {
-    let mut result: Option<LinkInfo<'a>> = None;
-
-    match for_each_message(data, |header, payload| {
-        if header.r#type != RTM_NEWLINK {
-            return Ok(());
-        }
-
-        let ifinfo = IfInfoMsg::read_from(payload)?;
-        let attr_data = &payload[IFINFOMSG_SIZE..];
-
-        // Valid indices are always positive; a non-positive value is malformed.
-        if ifinfo.index <= 0 {
-            return Ok(());
-        }
-
-        let mut visitor = LinkAttrVisitor::new(arena);
-        visitor.builder.index = Some(ifinfo.index as u32);
-        visitor.builder.flags = ifinfo.flags;
-
-        walk_attributes(attr_data, &mut visitor)?;
-        result = Some(visitor.builder.finish()?);
-        Ok(())
-    }) {
-        Ok(()) => Ok(result),
-        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    parse_single(data, &[ENODEV], |h, p| parse_link_message(arena, h, p))
 }
 
 /// Parse a link dump response from the receive buffer.
 pub fn parse_link_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<LinkDump<'a>, Error> {
-    let mut interfaces = BVec::new_in(arena);
-
-    for_each_message(data, |header, payload| {
-        if header.r#type != RTM_NEWLINK {
-            return Ok(());
-        }
-
-        let ifinfo = IfInfoMsg::read_from(payload)?;
-        let attr_data = &payload[IFINFOMSG_SIZE..];
-
-        // Wire format is i32 but valid indices are always positive; a
-        // non-positive value (which would wrap to a huge u32) is malformed.
-        if ifinfo.index <= 0 {
-            return Ok(());
-        }
-
-        let mut visitor = LinkAttrVisitor::new(arena);
-        visitor.builder.index = Some(ifinfo.index as u32);
-        visitor.builder.flags = ifinfo.flags;
-
-        walk_attributes(attr_data, &mut visitor)?;
-        interfaces.push(visitor.builder.finish()?);
-        Ok(())
-    })?;
-
+    let mut interfaces = collect_messages(arena, data, |h, p| parse_link_message(arena, h, p))?;
     // Sort by index so by_index can binary-search.
     interfaces.sort_unstable_by_key(|i| i.index);
-
     Ok(LinkDump { interfaces })
 }

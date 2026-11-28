@@ -5,6 +5,7 @@
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
+use crate::attr::Attr;
 use crate::error::Error;
 use crate::protocol::ethtool::ETHTOOL_GENL_NAME;
 use crate::protocol::ethtool::bitset::{Bitset, parse_bitset, write_bitset_verbose_set_indices};
@@ -12,7 +13,6 @@ use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
 use crate::sys::{ENODEV, EOPNOTSUPP};
 use crate::types::{Duplex, Target};
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Ethtool command constants ---
 
@@ -188,117 +188,76 @@ fn insert_speed(speeds: &mut BVec<'_, u32>, speed: u32) {
     }
 }
 
-// --- Builder ---
+// --- Parsing ---
 
-struct EthtoolLinkModeBuilder<'a> {
-    dev_name: Option<&'a str>,
-    dev_index: Option<u32>,
-    speed: Option<u32>,
-    duplex: Option<u8>,
-    autoneg: Option<u8>,
-    lanes: Option<u32>,
-    supported_speeds: BVec<'a, u32>,
-    advertised_speeds: BVec<'a, u32>,
-    supported_speed_bits: BVec<'a, u32>,
+/// The device an ethtool reply describes, from its nested HEADER.
+#[derive(Default)]
+pub(crate) struct EthtoolHeader<'d> {
+    pub name: Option<&'d str>,
+    pub index: Option<u32>,
 }
 
-impl<'a> EthtoolLinkModeBuilder<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            dev_name: None,
-            dev_index: None,
-            speed: None,
-            duplex: None,
-            autoneg: None,
-            lanes: None,
-            supported_speeds: BVec::new_in(arena),
-            advertised_speeds: BVec::new_in(arena),
-            supported_speed_bits: BVec::new_in(arena),
+/// Parse a nested ETHTOOL_A_*_HEADER attribute.
+pub(crate) fn parse_ethtool_header(header: Attr<'_>) -> Result<EthtoolHeader<'_>, Error> {
+    let mut dev = EthtoolHeader::default();
+    for a in header.nested() {
+        let a = a?;
+        match a.ty {
+            ETHTOOL_A_HEADER_DEV_NAME => dev.name = Some(a.str()?),
+            ETHTOOL_A_HEADER_DEV_INDEX => dev.index = Some(a.u32()?),
+            _ => {}
         }
     }
-
-    fn finish(self) -> Result<EthtoolLinkMode<'a>, Error> {
-        Ok(EthtoolLinkMode {
-            dev_name: self.dev_name.ok_or(Error::MissingAttribute("dev_name"))?,
-            dev_index: self.dev_index.ok_or(Error::MissingAttribute("dev_index"))?,
-            speed: self.speed.filter(|&s| s != SPEED_UNKNOWN),
-            duplex: Duplex::from(self.duplex.ok_or(Error::MissingAttribute("duplex"))?),
-            autoneg: self.autoneg.ok_or(Error::MissingAttribute("autoneg"))? != 0,
-            lanes: self.lanes,
-            supported_speeds: self.supported_speeds,
-            advertised_speeds: self.advertised_speeds,
-            supported_speed_bits: self.supported_speed_bits,
-        })
-    }
+    Ok(dev)
 }
 
-/// Visitor for top-level ETHTOOL_A_LINKMODES_* attributes.
-struct LinkModeVisitor<'a> {
+/// Parse one LINKMODES_GET reply message.
+fn parse_linkmode_message<'a>(
     arena: &'a Bump,
-    builder: EthtoolLinkModeBuilder<'a>,
-}
+    payload: &[u8],
+) -> Result<EthtoolLinkMode<'a>, Error> {
+    let mut dev = EthtoolHeader::default();
+    let mut speed = None;
+    let mut duplex = None;
+    let mut autoneg = None;
+    let mut lanes = None;
+    let mut supported_speeds = BVec::new_in(arena);
+    let mut advertised_speeds = BVec::new_in(arena);
+    let mut supported_speed_bits = BVec::new_in(arena);
 
-impl<'a> LinkModeVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            builder: EthtoolLinkModeBuilder::new(arena),
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for LinkModeVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            ETHTOOL_A_LINKMODES_HEADER => {
-                let mut hdr_visitor = EthtoolHeaderVisitor::new(self.arena);
-                walk_attributes(data, &mut hdr_visitor)?;
-                self.builder.dev_name = hdr_visitor.dev_name;
-                self.builder.dev_index = hdr_visitor.dev_index;
-            }
-            ETHTOOL_A_LINKMODES_SPEED => {
-                self.builder.speed = Some(attr_u32(data)?);
-            }
-            ETHTOOL_A_LINKMODES_DUPLEX => {
-                self.builder.duplex = Some(attr_u8(data)?);
-            }
-            ETHTOOL_A_LINKMODES_AUTONEG => {
-                self.builder.autoneg = Some(attr_u8(data)?);
-            }
-            ETHTOOL_A_LINKMODES_LANES => {
-                self.builder.lanes = Some(attr_u32(data)?);
-            }
+    for a in genl_attrs(payload)? {
+        let a = a?;
+        match a.ty {
+            ETHTOOL_A_LINKMODES_HEADER => dev = parse_ethtool_header(a)?,
+            ETHTOOL_A_LINKMODES_SPEED => speed = Some(a.u32()?),
+            ETHTOOL_A_LINKMODES_DUPLEX => duplex = Some(a.u8()?),
+            ETHTOOL_A_LINKMODES_AUTONEG => autoneg = Some(a.u8()?),
+            ETHTOOL_A_LINKMODES_LANES => lanes = Some(a.u32()?),
             ETHTOOL_A_LINKMODES_OURS => {
                 // Supported bits with the advertised ones flagged — mask/value
                 // in compact form (what our GETs request), listed-bit/value
                 // in verbose form. Collapse the mode bits (media/lane
                 // variants) down to unique speeds.
-                match parse_bitset(self.arena, data)? {
+                let mut add = |bit: u32, advertised: bool| {
+                    let Some(speed) = speed_for_mode_bit(bit) else {
+                        return;
+                    };
+                    supported_speed_bits.push(bit);
+                    insert_speed(&mut supported_speeds, speed);
+                    if advertised {
+                        insert_speed(&mut advertised_speeds, speed);
+                    }
+                };
+                match parse_bitset(a.data)? {
                     Bitset::Compact(bits) => {
-                        for bit in 0..bits.nbits() {
-                            let Some(speed) = speed_for_mode_bit(bit) else {
-                                continue;
-                            };
-                            if !bits.mask_bit(bit) {
-                                continue;
-                            }
-                            self.builder.supported_speed_bits.push(bit);
-                            insert_speed(&mut self.builder.supported_speeds, speed);
-                            if bits.value_bit(bit) {
-                                insert_speed(&mut self.builder.advertised_speeds, speed);
-                            }
+                        for bit in (0..bits.nbits()).filter(|&b| bits.mask_bit(b)) {
+                            add(bit, bits.value_bit(bit));
                         }
                     }
                     Bitset::Verbose(entries) => {
-                        for entry in entries.iter() {
-                            let Some(speed) = speed_for_mode_bit(entry.index) else {
-                                continue;
-                            };
-                            self.builder.supported_speed_bits.push(entry.index);
-                            insert_speed(&mut self.builder.supported_speeds, speed);
-                            if entry.value {
-                                insert_speed(&mut self.builder.advertised_speeds, speed);
-                            }
+                        for entry in entries {
+                            let entry = entry?;
+                            add(entry.index, entry.value);
                         }
                     }
                 }
@@ -306,40 +265,19 @@ impl<'a> AttributeVisitor for LinkModeVisitor<'a> {
             // Skip PEER — the link partner's advertisement, not needed
             _ => {}
         }
-        Ok(())
     }
-}
 
-/// Visitor for the nested ETHTOOL_A_*_HEADER attributes.
-struct EthtoolHeaderVisitor<'a> {
-    arena: &'a Bump,
-    dev_name: Option<&'a str>,
-    dev_index: Option<u32>,
-}
-
-impl<'a> EthtoolHeaderVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            dev_name: None,
-            dev_index: None,
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for EthtoolHeaderVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            ETHTOOL_A_HEADER_DEV_NAME => {
-                self.dev_name = Some(attr_str_arena(self.arena, data)?);
-            }
-            ETHTOOL_A_HEADER_DEV_INDEX => {
-                self.dev_index = Some(attr_u32(data)?);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
+    Ok(EthtoolLinkMode {
+        dev_name: arena.alloc_str(dev.name.ok_or(Error::MissingAttribute("dev_name"))?),
+        dev_index: dev.index.ok_or(Error::MissingAttribute("dev_index"))?,
+        speed: speed.filter(|&s| s != SPEED_UNKNOWN),
+        duplex: Duplex::from(duplex.ok_or(Error::MissingAttribute("duplex"))?),
+        autoneg: autoneg.ok_or(Error::MissingAttribute("autoneg"))? != 0,
+        lanes,
+        supported_speeds,
+        advertised_speeds,
+        supported_speed_bits,
+    })
 }
 
 // --- Requests ---
@@ -475,32 +413,15 @@ impl GenlCommand for SetLinkModes<'_> {
 
 /// Parse a single-interface ethtool linkmodes response.
 ///
-/// Returns `Ok(None)` if the kernel responded with ENODEV,
+/// Returns `Ok(None)` if the kernel responded with ENODEV or EOPNOTSUPP,
 /// meaning the interface doesn't exist or doesn't support ethtool.
 pub fn parse_linkmodes_get<'a>(
     arena: &'a Bump,
     data: &[u8],
 ) -> Result<Option<EthtoolLinkMode<'a>>, Error> {
-    let mut result: Option<EthtoolLinkMode<'a>> = None;
-
-    match for_each_message(data, |_header, payload| {
-        if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(Error::TruncatedMessage);
-        }
-
-        let attr_data = &payload[GENLMSG_HEADER_SIZE..];
-        let mut visitor = LinkModeVisitor::new(arena);
-        walk_attributes(attr_data, &mut visitor)?;
-        result = Some(visitor.builder.finish()?);
-        Ok(())
-    }) {
-        Ok(()) => Ok(result),
-        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
-        Err(Error::Kernel {
-            errno: EOPNOTSUPP, ..
-        }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    parse_single(data, &[ENODEV, EOPNOTSUPP], |_, p| {
+        parse_linkmode_message(arena, p).map(Some)
+    })
 }
 
 /// Parse an ethtool linkmodes dump response.
@@ -508,22 +429,10 @@ pub fn parse_linkmodes_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
 ) -> Result<EthtoolLinkModeDump<'a>, Error> {
-    let mut modes = BVec::new_in(arena);
-
-    for_each_message(data, |_header, payload| {
-        if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(Error::TruncatedMessage);
-        }
-
-        let attr_data = &payload[GENLMSG_HEADER_SIZE..];
-        let mut visitor = LinkModeVisitor::new(arena);
-        walk_attributes(attr_data, &mut visitor)?;
-        modes.push(visitor.builder.finish()?);
-        Ok(())
+    let mut modes = collect_messages(arena, data, |_, p| {
+        parse_linkmode_message(arena, p).map(Some)
     })?;
-
     // Sort by index so by_index can binary-search.
     modes.sort_unstable_by_key(|m| m.dev_index);
-
     Ok(EthtoolLinkModeDump { modes })
 }

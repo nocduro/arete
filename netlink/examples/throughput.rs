@@ -20,12 +20,12 @@ use std::time::{Duration, Instant};
 use bumpalo::Bump;
 
 use netlink_arena::Netlink;
+use netlink_arena::attr::attrs;
 use netlink_arena::error::Error;
 use netlink_arena::protocol::netlink::*;
 use netlink_arena::protocol::rtnetlink::link::{
     DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK,
 };
-use netlink_arena::visitor::{AttributeVisitor, walk_attributes};
 
 const INTERVAL: Duration = Duration::from_millis(250);
 
@@ -43,36 +43,28 @@ struct Sample<'a> {
     stats: Stats,
 }
 
-#[derive(Default)]
-struct SampleBuilder<'a> {
-    name: Option<&'a str>,
-    stats: Option<Stats>,
-}
-
-struct SampleVisitor<'a> {
-    arena: &'a Bump,
-    builder: SampleBuilder<'a>,
-}
-
-impl<'a> AttributeVisitor for SampleVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            IFLA_IFNAME => {
-                self.builder.name = Some(attr_str_arena(self.arena, data)?);
-            }
+/// Parse one link message into a sample: its name and its rx/tx byte
+/// counters. `None` when either is missing.
+fn parse_sample<'a>(arena: &'a Bump, payload: &[u8]) -> Result<Option<Sample<'a>>, Error> {
+    let mut name = None;
+    let mut stats = None;
+    for a in attrs(&payload[IFINFOMSG_SIZE..]) {
+        let a = a?;
+        match a.ty {
+            IFLA_IFNAME => name = Some(a.str_in(arena)?),
             // Fields are native-endian u64s. We only need rx_bytes (offset
             // 16) and tx_bytes (offset 24). Guard on length since the
             // struct has grown over kernel versions.
-            IFLA_STATS64 if data.len() >= 32 => {
-                self.builder.stats = Some(Stats {
-                    rx_bytes: u64::from_ne_bytes(data[16..24].try_into().unwrap()),
-                    tx_bytes: u64::from_ne_bytes(data[24..32].try_into().unwrap()),
+            IFLA_STATS64 if a.data.len() >= 32 => {
+                stats = Some(Stats {
+                    rx_bytes: u64::from_ne_bytes(a.data[16..24].try_into().unwrap()),
+                    tx_bytes: u64::from_ne_bytes(a.data[24..32].try_into().unwrap()),
                 });
             }
             _ => {}
         }
-        Ok(())
     }
+    Ok(name.zip(stats).map(|(name, stats)| Sample { name, stats }))
 }
 
 fn dump_and_parse<'a>(nl: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
@@ -80,20 +72,9 @@ fn dump_and_parse<'a>(nl: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
 
     let mut out = Vec::new();
     for_each_message(raw, |header, payload| {
-        if header.r#type != RTM_NEWLINK {
-            return Ok(());
-        }
-        let _ifinfo = IfInfoMsg::read_from(payload)?;
-        let attr_data = &payload[IFINFOMSG_SIZE..];
-
-        let mut v = SampleVisitor {
-            arena,
-            builder: SampleBuilder::default(),
-        };
-        walk_attributes(attr_data, &mut v)?;
-
-        if let (Some(name), Some(stats)) = (v.builder.name, v.builder.stats) {
-            out.push(Sample { name, stats });
+        if header.r#type == RTM_NEWLINK {
+            IfInfoMsg::read_from(payload)?;
+            out.extend(parse_sample(arena, payload)?);
         }
         Ok(())
     })

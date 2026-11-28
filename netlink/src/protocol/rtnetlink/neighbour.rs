@@ -19,10 +19,10 @@ use std::net::IpAddr;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
+use crate::attr::attrs;
 use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Kernel struct ---
 
@@ -117,46 +117,6 @@ pub struct NeighInfo {
     pub lladdr: Option<[u8; 6]>,
 }
 
-// --- Builder ---
-
-#[derive(Default)]
-struct NeighInfoBuilder {
-    dst: Option<IpAddr>,
-    lladdr: Option<[u8; 6]>,
-}
-
-/// Top-level attribute visitor for a single neighbour message.
-struct NeighAttrVisitor {
-    family: u8,
-    builder: NeighInfoBuilder,
-}
-
-impl NeighAttrVisitor {
-    fn new(family: u8) -> Self {
-        Self {
-            family,
-            builder: NeighInfoBuilder::default(),
-        }
-    }
-}
-
-impl AttributeVisitor for NeighAttrVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            NDA_DST => {
-                self.builder.dst = attr_ip_opt(self.family, data)?;
-            }
-            NDA_LLADDR => {
-                if data.len() >= 6 {
-                    self.builder.lladdr = Some(attr_mac(data)?);
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
 // --- Request building ---
 
 /// RTM_GETNEIGH dump: every neighbour on every interface, IPv4 (ARP) and
@@ -232,35 +192,32 @@ impl Request for GetNeighbours {
 /// - `neigh.family == 10` — IPv6 (NDP) entries only
 /// - `neigh.state & NUD_REACHABLE != 0` — currently reachable neighbours
 pub fn parse_neigh_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, NeighInfo>, Error> {
-    let mut neighbours = BVec::new_in(arena);
-
-    for_each_message(data, |header, payload| {
+    collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWNEIGH {
-            return Ok(());
+            return Ok(None);
         }
-
         let msg = NdMsg::read_from(payload)?;
-        let attr_data = &payload[NDMSG_SIZE..];
-
         // Wire format is i32 but valid indices are always positive; a
         // non-positive value (which would wrap to a huge u32) is malformed.
         if msg.ifindex <= 0 {
-            return Ok(());
+            return Ok(None);
         }
-
-        let mut visitor = NeighAttrVisitor::new(msg.family);
-        walk_attributes(attr_data, &mut visitor)?;
-
-        neighbours.push(NeighInfo {
+        let mut neigh = NeighInfo {
             family: msg.family,
             ifindex: msg.ifindex as u32,
             state: msg.state,
             flags: msg.flags,
-            dst: visitor.builder.dst,
-            lladdr: visitor.builder.lladdr,
-        });
-        Ok(())
-    })?;
-
-    Ok(neighbours)
+            dst: None,
+            lladdr: None,
+        };
+        for a in attrs(&payload[NDMSG_SIZE..]) {
+            let a = a?;
+            match a.ty {
+                NDA_DST => neigh.dst = attr_ip_opt(msg.family, a.data)?,
+                NDA_LLADDR if a.data.len() >= 6 => neigh.lladdr = Some(a.mac()?),
+                _ => {}
+            }
+        }
+        Ok(Some(neigh))
+    })
 }

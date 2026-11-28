@@ -19,16 +19,14 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
 use crate::protocol::ethtool::ETHTOOL_GENL_NAME;
-use crate::protocol::ethtool::bitset::{parse_bitset_verbose, write_bitset_verbose_nomask};
+use crate::protocol::ethtool::bitset::{verbose_bits, write_bitset_verbose_nomask};
 use crate::protocol::ethtool::link_mode::{
-    ETHTOOL_A_HEADER_DEV_INDEX, ETHTOOL_A_HEADER_DEV_NAME, check_ethtool_target,
-    write_ethtool_header,
+    EthtoolHeader, check_ethtool_target, parse_ethtool_header, write_ethtool_header,
 };
 use crate::protocol::genetlink::*;
 use crate::protocol::netlink::*;
 use crate::sys::{ENODEV, EOPNOTSUPP};
 use crate::types::Target;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Ethtool command constant ---
 
@@ -107,131 +105,50 @@ pub struct EthtoolFec<'a> {
     pub auto_mode: Option<bool>,
 }
 
-// --- Builder ---
+// --- Parsing ---
 
-struct FecBuilder<'a> {
-    dev_name: Option<&'a str>,
-    dev_index: Option<u32>,
-    /// Configured modes with their kernel bit indices, for resolving active.
-    mode_entries: BVec<'a, (u32, FecMode)>,
-    active_index: Option<u32>,
-    auto_mode: Option<bool>,
-}
-
-impl<'a> FecBuilder<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            dev_name: None,
-            dev_index: None,
-            mode_entries: BVec::new_in(arena),
-            active_index: None,
-            auto_mode: None,
-        }
-    }
-
-    fn finish(self, arena: &'a Bump) -> EthtoolFec<'a> {
-        // Resolve active mode by matching the active bit index against the
-        // MODES entries. The kernel sends both the index and name for each
-        // mode in verbose form, so this is an exact match.
-        let active = self.active_index.and_then(|idx| {
-            self.mode_entries
-                .iter()
-                .find(|(entry_idx, _)| *entry_idx == idx)
-                .map(|(_, mode)| *mode)
-        });
-
-        let mut modes = BVec::with_capacity_in(self.mode_entries.len(), arena);
-        for (_, mode) in self.mode_entries.iter() {
-            modes.push(*mode);
-        }
-
-        EthtoolFec {
-            dev_name: self.dev_name,
-            dev_index: self.dev_index,
-            modes,
-            active,
-            auto_mode: self.auto_mode,
-        }
-    }
-}
-
-// --- Visitors ---
-
-/// Visitor for top-level ETHTOOL_A_FEC_* attributes.
-struct FecVisitor<'a> {
-    arena: &'a Bump,
-    builder: FecBuilder<'a>,
-}
-
-impl<'a> FecVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            builder: FecBuilder::new(arena),
-        }
-    }
-}
-
-impl<'a> AttributeVisitor for FecVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            ETHTOOL_A_FEC_HEADER => {
-                let mut hdr = FecHeaderVisitor::new(self.arena);
-                walk_attributes(data, &mut hdr)?;
-                self.builder.dev_name = hdr.dev_name;
-                self.builder.dev_index = hdr.dev_index;
-            }
-            ETHTOOL_A_FEC_MODES => {
-                let entries = parse_bitset_verbose(self.arena, data)?;
-                for entry in entries.iter() {
-                    if entry.value {
-                        let mode = FecMode::from_kernel_name(entry.name, entry.index);
-                        self.builder.mode_entries.push((entry.index, mode));
-                    }
-                }
-            }
-            ETHTOOL_A_FEC_AUTO => {
-                self.builder.auto_mode = Some(attr_u8(data)? != 0);
-            }
-            ETHTOOL_A_FEC_ACTIVE => {
-                self.builder.active_index = Some(attr_u32(data)?);
-            }
+/// Parse one FEC_GET reply message.
+fn parse_fec_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<EthtoolFec<'a>, Error> {
+    let mut dev = EthtoolHeader::default();
+    let mut modes_attr = None;
+    let mut active_index = None;
+    let mut auto_mode = None;
+    for a in genl_attrs(payload)? {
+        let a = a?;
+        match a.ty {
+            ETHTOOL_A_FEC_HEADER => dev = parse_ethtool_header(a)?,
+            ETHTOOL_A_FEC_MODES => modes_attr = Some(a.data),
+            ETHTOOL_A_FEC_AUTO => auto_mode = Some(a.u8()? != 0),
+            ETHTOOL_A_FEC_ACTIVE => active_index = Some(a.u32()?),
             _ => {} // skip ETHTOOL_A_FEC_STATS for now
         }
-        Ok(())
     }
-}
 
-/// Visitor for the nested ETHTOOL_A_FEC_HEADER (same format as other headers).
-struct FecHeaderVisitor<'a> {
-    arena: &'a Bump,
-    dev_name: Option<&'a str>,
-    dev_index: Option<u32>,
-}
-
-impl<'a> FecHeaderVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            dev_name: None,
-            dev_index: None,
+    // The configured modes are the set bits of MODES; the active mode is
+    // the one whose bit index ACTIVE names.
+    let mut modes = BVec::new_in(arena);
+    let mut active = None;
+    if let Some(data) = modes_attr {
+        for entry in verbose_bits(data)? {
+            let entry = entry?;
+            if !entry.value {
+                continue;
+            }
+            let mode = FecMode::from_kernel_name(entry.name, entry.index);
+            if active.is_none() && active_index == Some(entry.index) {
+                active = Some(mode);
+            }
+            modes.push(mode);
         }
     }
-}
 
-impl<'a> AttributeVisitor for FecHeaderVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            ETHTOOL_A_HEADER_DEV_NAME => {
-                self.dev_name = Some(attr_str_arena(self.arena, data)?);
-            }
-            ETHTOOL_A_HEADER_DEV_INDEX => {
-                self.dev_index = Some(attr_u32(data)?);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
+    Ok(EthtoolFec {
+        dev_name: dev.name.map(|n| &*arena.alloc_str(n)),
+        dev_index: dev.index,
+        modes,
+        active,
+        auto_mode,
+    })
 }
 
 // --- Requests ---
@@ -350,43 +267,12 @@ impl GenlCommand for SetFec<'_> {
 /// EOPNOTSUPP, meaning the interface doesn't exist or doesn't
 /// support FEC (e.g. loopback).
 pub fn parse_fec_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<EthtoolFec<'a>>, Error> {
-    let mut result: Option<EthtoolFec<'a>> = None;
-
-    match for_each_message(data, |_header, payload| {
-        if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(Error::TruncatedMessage);
-        }
-
-        let attr_data = &payload[GENLMSG_HEADER_SIZE..];
-        let mut visitor = FecVisitor::new(arena);
-        walk_attributes(attr_data, &mut visitor)?;
-        result = Some(visitor.builder.finish(arena));
-        Ok(())
-    }) {
-        Ok(()) => Ok(result),
-        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
-        Err(Error::Kernel {
-            errno: EOPNOTSUPP, ..
-        }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    parse_single(data, &[ENODEV, EOPNOTSUPP], |_, p| {
+        parse_fec_message(arena, p).map(Some)
+    })
 }
 
 /// Parse an FEC dump response for all interfaces.
 pub fn parse_fec_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, EthtoolFec<'a>>, Error> {
-    let mut results = BVec::new_in(arena);
-
-    for_each_message(data, |_header, payload| {
-        if payload.len() < GENLMSG_HEADER_SIZE {
-            return Err(Error::TruncatedMessage);
-        }
-
-        let attr_data = &payload[GENLMSG_HEADER_SIZE..];
-        let mut visitor = FecVisitor::new(arena);
-        walk_attributes(attr_data, &mut visitor)?;
-        results.push(visitor.builder.finish(arena));
-        Ok(())
-    })?;
-
-    Ok(results)
+    collect_messages(arena, data, |_, p| parse_fec_message(arena, p).map(Some))
 }

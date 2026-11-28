@@ -1,6 +1,6 @@
 //! High-performance netlink crate for network switch management.
 //!
-//! Replaces rtnetlink + ethtool crates with arena-allocated, visitor-based
+//! Replaces rtnetlink + ethtool crates with arena-allocated, iterator-based
 //! parsing that minimizes heap allocations on the hot path.
 //!
 //! Every request is a value implementing [`Request`]; [`Netlink`] sends it
@@ -32,12 +32,12 @@
 #[cfg(not(all(target_os = "linux", target_endian = "little")))]
 compile_error!("the netlink_arena crate supports little-endian Linux targets only");
 
+pub mod attr;
 pub mod error;
 pub mod protocol;
 pub mod sys;
 pub mod transport;
 pub mod types;
-pub mod visitor;
 
 pub use crate::protocol::netlink::Request;
 pub use bumpalo::Bump;

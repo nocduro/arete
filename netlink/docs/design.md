@@ -1,4 +1,4 @@
-# Design: arenas, visitors, and the crate's architecture
+# Design: arenas, attribute iterators, and the crate's architecture
 
 Why this crate exists and how it's shaped. The original pre-implementation
 plan lives in `NETLINK_CRATE_DESIGN.md` at the repo root; this document
@@ -72,29 +72,30 @@ Consequences of that choice:
   `&'a str` and bumpalo collections serialize like their std counterparts,
   so a web handler can go dump → JSON without intermediate owned types.
 
-## The visitor pattern
+## Attribute iteration
 
 Netlink messages are a header followed by a list of TLV attributes,
 possibly nested. Instead of parsing attributes into a `Vec<Attribute>`
 and pattern-matching afterwards (the allocation source in the mainstream
-crates), each message type implements a small visitor:
+crates), each parser is a plain function over a borrowing iterator:
 
-- `walk_attributes(data, &mut visitor)` iterates the TLVs in place,
-  handing each one to `visit_attr(attr_type, data: &[u8])` as a borrowed
-  slice of the receive buffer.
-- The visitor is a **builder** with `Option` fields; it copies into the
-  arena only the pieces it actually keeps (a name string, a VLAN list)
-  and ignores everything else at zero cost.
-- `finish()` converts the builder into the public output struct,
-  enforcing which fields are required and which are genuinely optional.
+- `attrs(data)` yields each TLV as an `Attr { ty, data }`, where `data`
+  borrows the receive buffer. A malformed header yields one error and
+  ends the iteration.
+- The parser matches on `ty` into local variables, copies into the
+  arena only the pieces it keeps (a name string, a VLAN list), and
+  ignores everything else at zero cost. Required attributes start as
+  `None` and are checked once the loop ends.
 - Nested attributes (link info inside a link message, bitsets inside an
-  ethtool reply) are handled by constructing an inner visitor on the
-  stack and recursing — nesting depth is code structure, not allocation.
+  ethtool reply) are `attr.nested()`, another iterator over the same
+  bytes — nesting depth is code structure, not allocation.
+- `collect_messages` and `parse_single` own the per-message framing for
+  dumps and single-object GETs.
 
-One subtlety the pattern absorbs: attributes can arrive in any order.
-Where one attribute is needed to interpret another (the link *kind*
-decides how to parse the kind-specific data blob), the visitor stashes
-the raw bytes in the arena until the deciding attribute shows up.
+Because an `Attr` borrows the reply rather than the parser, attributes
+that arrive in either order need no stash: when the link *kind* decides
+how to parse the kind-specific data blob, the parser keeps the data
+`Attr` and reads it after the loop.
 
 ## Parsing safety
 

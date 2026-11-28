@@ -14,7 +14,7 @@ function signature changes.
 - [transport.md](transport.md) — the request/response lifecycle: socket
   setup, buffers, multipart receives, sequence/port-id validation, and why
   the unsafe code exists.
-- [design.md](design.md) — why the crate exists, the arena/visitor
+- [design.md](design.md) — why the crate exists, the arena/attribute-iterator
   architecture, parsing-safety stance, and where the implementation
   deliberately diverged from the original plan in
   `NETLINK_CRATE_DESIGN.md`.

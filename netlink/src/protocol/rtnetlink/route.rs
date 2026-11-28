@@ -21,10 +21,10 @@ use std::net::IpAddr;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
 
+use crate::attr::attrs;
 use crate::error::Error;
 use crate::protocol::netlink::*;
 use crate::sys::AF_UNSPEC;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Kernel struct ---
 
@@ -158,64 +158,6 @@ pub struct RouteInfo {
     pub priority: Option<u32>,
 }
 
-// --- Builder ---
-
-#[derive(Default)]
-struct RouteInfoBuilder {
-    dst: Option<IpAddr>,
-    gateway: Option<IpAddr>,
-    prefsrc: Option<IpAddr>,
-    oif: Option<u32>,
-    iif: Option<u32>,
-    priority: Option<u32>,
-    table_ext: Option<u32>,
-}
-
-/// Top-level attribute visitor for a single route message.
-struct RouteAttrVisitor {
-    family: u8,
-    builder: RouteInfoBuilder,
-}
-
-impl RouteAttrVisitor {
-    fn new(family: u8) -> Self {
-        Self {
-            family,
-            builder: RouteInfoBuilder::default(),
-        }
-    }
-}
-
-impl AttributeVisitor for RouteAttrVisitor {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            RTA_DST => {
-                self.builder.dst = attr_ip_opt(self.family, data)?;
-            }
-            RTA_GATEWAY => {
-                self.builder.gateway = attr_ip_opt(self.family, data)?;
-            }
-            RTA_PREFSRC => {
-                self.builder.prefsrc = attr_ip_opt(self.family, data)?;
-            }
-            RTA_OIF => {
-                self.builder.oif = Some(attr_u32(data)?);
-            }
-            RTA_IIF => {
-                self.builder.iif = Some(attr_u32(data)?);
-            }
-            RTA_PRIORITY => {
-                self.builder.priority = Some(attr_u32(data)?);
-            }
-            RTA_TABLE => {
-                self.builder.table_ext = Some(attr_u32(data)?);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
 // --- Request building ---
 
 /// RTM_GETROUTE dump: every route in every table, both families. Filter
@@ -256,35 +198,40 @@ impl Request for DumpRoutes {
 /// - `route.route_type == RTN_UNICAST` — regular forwarding routes
 /// - `route.family == 2` — IPv4 only
 pub fn parse_route_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<BVec<'a, RouteInfo>, Error> {
-    let mut routes = BVec::new_in(arena);
-
-    for_each_message(data, |header, payload| {
+    collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWROUTE {
-            return Ok(());
+            return Ok(None);
         }
-
         let msg = RtMsg::read_from(payload)?;
-        let attr_data = &payload[RTMSG_SIZE..];
-
-        let mut visitor = RouteAttrVisitor::new(msg.family);
-        walk_attributes(attr_data, &mut visitor)?;
-
-        routes.push(RouteInfo {
-            family: msg.family,
+        let family = msg.family;
+        let mut route = RouteInfo {
+            family,
             dst_len: msg.dst_len,
             protocol: msg.protocol,
             scope: msg.scope,
             route_type: msg.route_type,
-            table: visitor.builder.table_ext.unwrap_or(msg.table as u32),
-            dst: visitor.builder.dst,
-            gateway: visitor.builder.gateway,
-            prefsrc: visitor.builder.prefsrc,
-            oif: visitor.builder.oif,
-            iif: visitor.builder.iif,
-            priority: visitor.builder.priority,
-        });
-        Ok(())
-    })?;
-
-    Ok(routes)
+            table: msg.table as u32,
+            dst: None,
+            gateway: None,
+            prefsrc: None,
+            oif: None,
+            iif: None,
+            priority: None,
+        };
+        for a in attrs(&payload[RTMSG_SIZE..]) {
+            let a = a?;
+            match a.ty {
+                RTA_DST => route.dst = attr_ip_opt(family, a.data)?,
+                RTA_GATEWAY => route.gateway = attr_ip_opt(family, a.data)?,
+                RTA_PREFSRC => route.prefsrc = attr_ip_opt(family, a.data)?,
+                RTA_OIF => route.oif = Some(a.u32()?),
+                RTA_IIF => route.iif = Some(a.u32()?),
+                RTA_PRIORITY => route.priority = Some(a.u32()?),
+                // The full table id; the header's u8 caps at 255.
+                RTA_TABLE => route.table = a.u32()?,
+                _ => {}
+            }
+        }
+        Ok(Some(route))
+    })
 }

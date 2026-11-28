@@ -4,6 +4,7 @@
 use std::mem::size_of;
 
 use bumpalo::Bump;
+use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
 
@@ -300,18 +301,52 @@ fn extack_message(header: NlMsgHeader, payload: &[u8]) -> Option<Box<str>> {
         let echoed = NlMsgHeader::read_from(payload.get(4..)?).ok()?;
         nl_align(4 + echoed.len as usize)
     };
-    struct MsgVisitor(Option<Box<str>>);
-    impl crate::visitor::AttributeVisitor for MsgVisitor {
-        fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-            if attr_type == NLMSGERR_ATTR_MSG {
-                self.0 = Some(attr_str(data)?.into());
-            }
-            Ok(())
+    for a in crate::attr::attrs(payload.get(tlv_start..)?) {
+        let a = a.ok()?;
+        if a.ty == NLMSGERR_ATTR_MSG {
+            return Some(a.str().ok()?.into());
         }
     }
-    let mut visitor = MsgVisitor(None);
-    crate::visitor::walk_attributes(payload.get(tlv_start..)?, &mut visitor).ok()?;
-    visitor.0
+    None
+}
+
+/// Parse each message of a dump with `f` into an arena vec. Messages
+/// `f` maps to `None` (another type, or malformed) are skipped.
+pub fn collect_messages<'a, T>(
+    arena: &'a Bump,
+    data: &[u8],
+    mut f: impl FnMut(NlMsgHeader, &[u8]) -> Result<Option<T>, Error>,
+) -> Result<BVec<'a, T>, Error> {
+    let mut out = BVec::new_in(arena);
+    for_each_message(data, |header, payload| {
+        if let Some(item) = f(header, payload)? {
+            out.push(item);
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Parse a single-object GET reply with `f`: the last message `f`
+/// accepts. `None` when there is none, or when the kernel answered with
+/// one of the `absent` errnos (e.g. ENODEV).
+pub fn parse_single<T>(
+    data: &[u8],
+    absent: &[i32],
+    mut f: impl FnMut(NlMsgHeader, &[u8]) -> Result<Option<T>, Error>,
+) -> Result<Option<T>, Error> {
+    let mut result = None;
+    let walk = for_each_message(data, |header, payload| {
+        if let Some(item) = f(header, payload)? {
+            result = Some(item);
+        }
+        Ok(())
+    });
+    match walk {
+        Ok(()) => Ok(result),
+        Err(Error::Kernel { errno, .. }) if absent.contains(&errno) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Parse a write-operation ACK (`NLMSG_ERROR` with code 0, handled

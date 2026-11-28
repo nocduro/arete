@@ -12,10 +12,9 @@ use bumpalo::collections::Vec as BVec;
 
 use crate::error::Error;
 use crate::protocol::devlink::*;
-use crate::protocol::genetlink::{GENLMSG_HEADER_SIZE, GenlCommand};
+use crate::protocol::genetlink::{GenlCommand, genl_attrs};
 use crate::protocol::netlink::*;
 use crate::sys::ENODEV;
-use crate::visitor::{AttributeVisitor, walk_attributes};
 
 // --- Port attributes ---
 
@@ -125,94 +124,6 @@ impl<'a> DevlinkPort<'a> {
     }
 }
 
-// --- Visitor ---
-
-struct PortVisitor<'a> {
-    arena: &'a Bump,
-    bus_name: Option<&'a str>,
-    dev_name: Option<&'a str>,
-    port_index: Option<u32>,
-    port_type: Option<DevlinkPortType>,
-    netdev_ifindex: Option<u32>,
-    netdev_name: Option<&'a str>,
-    flavour: Option<DevlinkPortFlavour>,
-    port_number: Option<u32>,
-    lanes: Option<u32>,
-    splittable: Option<bool>,
-    split_group: Option<u32>,
-    split_subport: Option<u32>,
-}
-
-impl<'a> PortVisitor<'a> {
-    fn new(arena: &'a Bump) -> Self {
-        Self {
-            arena,
-            bus_name: None,
-            dev_name: None,
-            port_index: None,
-            port_type: None,
-            netdev_ifindex: None,
-            netdev_name: None,
-            flavour: None,
-            port_number: None,
-            lanes: None,
-            splittable: None,
-            split_group: None,
-            split_subport: None,
-        }
-    }
-
-    fn finish(self) -> Result<DevlinkPort<'a>, Error> {
-        Ok(DevlinkPort {
-            handle: DevlinkHandle {
-                bus_name: self
-                    .bus_name
-                    .ok_or(Error::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?,
-                dev_name: self
-                    .dev_name
-                    .ok_or(Error::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?,
-            },
-            port_index: self
-                .port_index
-                .ok_or(Error::MissingAttribute("DEVLINK_ATTR_PORT_INDEX"))?,
-            port_type: self
-                .port_type
-                .ok_or(Error::MissingAttribute("DEVLINK_ATTR_PORT_TYPE"))?,
-            netdev_ifindex: self.netdev_ifindex,
-            netdev_name: self.netdev_name,
-            flavour: self.flavour,
-            port_number: self.port_number,
-            lanes: self.lanes,
-            splittable: self.splittable,
-            split_group: self.split_group,
-            split_subport: self.split_subport,
-        })
-    }
-}
-
-impl<'a> AttributeVisitor for PortVisitor<'a> {
-    fn visit_attr(&mut self, attr_type: u16, data: &[u8]) -> Result<(), Error> {
-        match attr_type {
-            DEVLINK_ATTR_BUS_NAME => self.bus_name = Some(attr_str_arena(self.arena, data)?),
-            DEVLINK_ATTR_DEV_NAME => self.dev_name = Some(attr_str_arena(self.arena, data)?),
-            DEVLINK_ATTR_PORT_INDEX => self.port_index = Some(attr_u32(data)?),
-            DEVLINK_ATTR_PORT_TYPE => self.port_type = Some(attr_u16(data)?.into()),
-            DEVLINK_ATTR_PORT_NETDEV_IFINDEX => self.netdev_ifindex = Some(attr_u32(data)?),
-            DEVLINK_ATTR_PORT_NETDEV_NAME => {
-                self.netdev_name = Some(attr_str_arena(self.arena, data)?)
-            }
-            DEVLINK_ATTR_PORT_FLAVOUR => self.flavour = Some(attr_u16(data)?.into()),
-            DEVLINK_ATTR_PORT_NUMBER => self.port_number = Some(attr_u32(data)?),
-            DEVLINK_ATTR_PORT_LANES => self.lanes = Some(attr_u32(data)?),
-            DEVLINK_ATTR_PORT_SPLITTABLE => self.splittable = Some(attr_u8(data)? != 0),
-            DEVLINK_ATTR_PORT_SPLIT_GROUP => self.split_group = Some(attr_u32(data)?),
-            DEVLINK_ATTR_PORT_SPLIT_SUBPORT_NUMBER => self.split_subport = Some(attr_u32(data)?),
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
 // --- Requests ---
 
 /// DEVLINK_CMD_PORT_GET dump: every port of every device.
@@ -313,13 +224,51 @@ impl GenlCommand for UnsplitPort<'_> {
 
 // --- Parsing ---
 
+/// Parse one DEVLINK_CMD_PORT_GET reply message.
 fn parse_port_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<DevlinkPort<'a>, Error> {
-    if payload.len() < GENLMSG_HEADER_SIZE {
-        return Err(Error::TruncatedMessage);
+    let mut bus_name = None;
+    let mut dev_name = None;
+    let mut port_index = None;
+    let mut port_type = None;
+    let mut port = DevlinkPort {
+        handle: DevlinkHandle {
+            bus_name: "",
+            dev_name: "",
+        },
+        port_index: 0,
+        port_type: DevlinkPortType::NotSet,
+        netdev_ifindex: None,
+        netdev_name: None,
+        flavour: None,
+        port_number: None,
+        lanes: None,
+        splittable: None,
+        split_group: None,
+        split_subport: None,
+    };
+    for a in genl_attrs(payload)? {
+        let a = a?;
+        match a.ty {
+            DEVLINK_ATTR_BUS_NAME => bus_name = Some(a.str_in(arena)?),
+            DEVLINK_ATTR_DEV_NAME => dev_name = Some(a.str_in(arena)?),
+            DEVLINK_ATTR_PORT_INDEX => port_index = Some(a.u32()?),
+            DEVLINK_ATTR_PORT_TYPE => port_type = Some(a.u16()?.into()),
+            DEVLINK_ATTR_PORT_NETDEV_IFINDEX => port.netdev_ifindex = Some(a.u32()?),
+            DEVLINK_ATTR_PORT_NETDEV_NAME => port.netdev_name = Some(a.str_in(arena)?),
+            DEVLINK_ATTR_PORT_FLAVOUR => port.flavour = Some(a.u16()?.into()),
+            DEVLINK_ATTR_PORT_NUMBER => port.port_number = Some(a.u32()?),
+            DEVLINK_ATTR_PORT_LANES => port.lanes = Some(a.u32()?),
+            DEVLINK_ATTR_PORT_SPLITTABLE => port.splittable = Some(a.u8()? != 0),
+            DEVLINK_ATTR_PORT_SPLIT_GROUP => port.split_group = Some(a.u32()?),
+            DEVLINK_ATTR_PORT_SPLIT_SUBPORT_NUMBER => port.split_subport = Some(a.u32()?),
+            _ => {}
+        }
     }
-    let mut visitor = PortVisitor::new(arena);
-    walk_attributes(&payload[GENLMSG_HEADER_SIZE..], &mut visitor)?;
-    visitor.finish()
+    port.handle.bus_name = bus_name.ok_or(Error::MissingAttribute("DEVLINK_ATTR_BUS_NAME"))?;
+    port.handle.dev_name = dev_name.ok_or(Error::MissingAttribute("DEVLINK_ATTR_DEV_NAME"))?;
+    port.port_index = port_index.ok_or(Error::MissingAttribute("DEVLINK_ATTR_PORT_INDEX"))?;
+    port.port_type = port_type.ok_or(Error::MissingAttribute("DEVLINK_ATTR_PORT_TYPE"))?;
+    Ok(port)
 }
 
 /// Parse a DEVLINK_CMD_PORT_GET dump response.
@@ -327,24 +276,13 @@ pub fn parse_port_dump<'a>(
     arena: &'a Bump,
     data: &[u8],
 ) -> Result<BVec<'a, DevlinkPort<'a>>, Error> {
-    let mut ports = BVec::new_in(arena);
-    for_each_message(data, |_header, payload| {
-        ports.push(parse_port_message(arena, payload)?);
-        Ok(())
-    })?;
-    Ok(ports)
+    collect_messages(arena, data, |_, p| parse_port_message(arena, p).map(Some))
 }
 
 /// Parse a single-port DEVLINK_CMD_PORT_GET response. Returns `Ok(None)`
 /// on ENODEV: no such device or no such port index.
 pub fn parse_port_get<'a>(arena: &'a Bump, data: &[u8]) -> Result<Option<DevlinkPort<'a>>, Error> {
-    let mut result = None;
-    match for_each_message(data, |_header, payload| {
-        result = Some(parse_port_message(arena, payload)?);
-        Ok(())
-    }) {
-        Ok(()) => Ok(result),
-        Err(Error::Kernel { errno: ENODEV, .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    parse_single(data, &[ENODEV], |_, p| {
+        parse_port_message(arena, p).map(Some)
+    })
 }
