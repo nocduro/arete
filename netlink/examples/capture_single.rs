@@ -98,7 +98,7 @@ fn main() {
 
     // No bridge VLAN single-get: the kernel responds with AF_UNSPEC and
     // no IFLA_BRIDGE_VLAN_INFO attributes. Use the dump path
-    // (build_bridge_vlan_dump_request) for bridge VLAN data.
+    // (DumpBridgeVlans) for bridge VLAN data.
 
     eprintln!("\nall fixtures written to testdata/");
 }

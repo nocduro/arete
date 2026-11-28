@@ -60,23 +60,31 @@ more, matching `bridge vlan` semantics.
 
 ```rust
 // 1. Create the bridge with VLAN filtering
-mgr.create_bridge("br0", true)?;
+netlink.apply(&NewLink::new("br0").bridge().vlan_filtering(true).up())?;
 
 // 2. Enslave ports
-mgr.set_link(SetLink::new(swp1).controller(br0))?;
+netlink.apply(&SetLink::new(port).controller(br0))?;
 
 // 3. Port membership — affects only that port
-mgr.add_bridge_vlans(swp1, &[
-    BridgeVlanEntry::access(10),        // access port on VLAN 10
-    BridgeVlanEntry::trunk_tagged(20),  // tagged member of VLAN 20
-])?;
-mgr.del_bridge_vlans(swp1, &[20])?;     // removes from swp1 only
+netlink.apply(&AddBridgeVlans {
+    index: port,
+    vlans: &[
+        BridgeVlanEntry::access(10),       // access port on VLAN 10
+        BridgeVlanEntry::trunk_tagged(20), // tagged member of VLAN 20
+    ],
+    on_self: false,
+})?;
+netlink.apply(&DelBridgeVlans { index: port, vids: &[20], on_self: false })?; // port only
 
 // 4. SVI: give the bridge itself membership
-mgr.add_bridge_vlans_self(br0, &[BridgeVlanEntry::trunk_tagged(10)])?;
+netlink.apply(&AddBridgeVlans {
+    index: br0,
+    vlans: &[BridgeVlanEntry::trunk_tagged(10)],
+    on_self: true,
+})?;
 ```
 
-Step 4 uses `add_bridge_vlans_self` because a flagless add on a bridge
+Step 4 sets `on_self` because a flagless add on a bridge
 looks for a master (the port path) and the bridge has none — the kernel
 returns `EOPNOTSUPP`. The `self` flag tells the kernel to operate on the
 addressed device's own entries. Prefer that over the MASTER flag — it
@@ -86,7 +94,7 @@ keeps every call's effect local to the interface it names.
 
 Bridge VLAN membership is not part of the normal link dump. It's a separate
 `RTM_GETLINK` dump with `family = AF_BRIDGE` and the `RTEXT_FILTER_BRVLAN`
-ext-mask attribute (`dump_bridge_vlans`). One quirk: the *single-interface*
+ext-mask attribute (`DumpBridgeVlans`). One quirk: the *single-interface*
 `RTM_GETLINK` never returns bridge VLAN attributes regardless of what you
 request, so per-port lookups go through the dump and a by-index binary
 search.

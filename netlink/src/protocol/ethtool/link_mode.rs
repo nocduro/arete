@@ -350,8 +350,7 @@ pub enum LinkModesConfig<'a> {
     /// Enable autoneg, additionally advertising these link-mode bit
     /// indices. Listed bits are set in the advertising mask; every other
     /// bit — Pause, FEC, port types, already-advertised speeds — is
-    /// preserved (the masked update [`write_bitset_verbose_set_indices`]
-    /// documents).
+    /// preserved (a masked bitset update).
     ///
     /// Pass the port's `supported_speed_bits` from a GET to advertise
     /// every speed. It cannot be empty: bare AUTONEG=1 leaves the

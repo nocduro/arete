@@ -179,8 +179,8 @@ impl Request for GetAddrs {
 /// Parse an address dump response (works for both full dumps and by-index filtered dumps).
 ///
 /// Returns a flat list of addresses. Use `iter().filter(|a| a.index == idx)` to
-/// get addresses for a specific interface, or use `build_addr_dump_by_index_request`
-/// to have the kernel filter for you.
+/// get addresses for a specific interface, or send `GetAddrs { index }` to
+/// have the kernel filter for you.
 pub fn parse_addr_dump<'a>(arena: &'a Bump, data: &[u8]) -> Result<&'a [AddrInfo<'a>], Error> {
     Ok(collect_messages(arena, data, |header, payload| {
         if header.r#type != RTM_NEWADDR {

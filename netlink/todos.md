@@ -140,6 +140,6 @@ Tests pass (fixture-based), clippy clean. Core design is sound; findings below.
   broken for its entire life (`Mac` had no `Serialize` impl; fixed
   2026-07-01 with a display-string impl + `tests/serde.rs`) and nobody
   noticed because nothing enabled it.
-- Small `cargo-fuzz` target over `parse_link_dump`/`walk_attributes`.
+- Small `cargo-fuzz` target over `parse_link_dump`/`attrs`.
 - History split: `git filter-repo --subdirectory-filter netlink` (or
   `git subtree split -P netlink`).

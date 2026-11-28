@@ -1,7 +1,8 @@
 # Design: arenas, attribute iterators, and the crate's architecture
 
 Why this crate exists and how it's shaped. The original pre-implementation
-plan lives in `NETLINK_CRATE_DESIGN.md` at the repo root; this document
+plan lives in `NETLINK_CRATE_DESIGN.md` at the crate root of the source
+repository; this document
 describes what was actually built, which diverges from that plan in a few
 deliberate ways (noted at the end).
 
@@ -116,8 +117,9 @@ Dumps that get cross-referenced (links, ethtool link modes, bridge VLANs)
 are sorted by interface index after parsing, and `by_index()` is a binary
 search, so a caller merging the three joins on the index. Master
 resolution (which bridge does this port belong to) is answered from the
-same link dump — masters are interfaces too — so a full merged view is
-three kernel round-trips total.
+same link dump with `LinkDump::master_of` — masters are interfaces too —
+so a full merged view is three kernel round-trips total.
+`examples/merge_by_index.rs` shows the join.
 
 ## Deliberate divergences from the original plan
 

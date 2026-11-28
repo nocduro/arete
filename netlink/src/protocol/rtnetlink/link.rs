@@ -374,7 +374,7 @@ pub struct Bridge {
 }
 
 /// Dummy link kind. Obtained via `.dummy()`. Carries no kind-specific
-/// data (see [`NetlinkRouteSocket::create_dummy`](crate::NetlinkRouteSocket::create_dummy)).
+/// data.
 pub struct Dummy;
 
 /// VLAN link kind. Obtained via `.vlan(parent_index, vid)`.

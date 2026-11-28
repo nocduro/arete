@@ -234,7 +234,7 @@ fn nested_attr_roundtrip() {
     assert_ne!(outer_hdr.r#type & 0x8000, 0);
 }
 
-// ---- Visitor / walk_attributes ----
+// ---- attrs iteration ----
 
 use netlink_arena::attr::attrs;
 
