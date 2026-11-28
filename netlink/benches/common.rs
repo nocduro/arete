@@ -65,23 +65,30 @@ fn big_link_dump(copies: u32) -> Vec<u8> {
     out
 }
 
+/// Keep a parse result alive past the measurement. It lives in the
+/// arena, so forgetting it leaks nothing; dropping it could hand its
+/// last allocation back to the arena before `allocs` reads the usage.
+fn keep<T>(value: T) {
+    std::mem::forget(black_box(value));
+}
+
 fn link_dump(a: &Bump, d: &[u8]) {
-    black_box(parse_link_dump(a, d).unwrap());
+    keep(parse_link_dump(a, d).unwrap());
 }
 fn link_get(a: &Bump, d: &[u8]) {
-    black_box(parse_link_get(a, d).unwrap().unwrap());
+    keep(parse_link_get(a, d).unwrap().unwrap());
 }
 fn bridge_vlan_dump(a: &Bump, d: &[u8]) {
-    black_box(parse_bridge_vlan_dump(a, d).unwrap());
+    keep(parse_bridge_vlan_dump(a, d).unwrap());
 }
 fn linkmodes_dump(a: &Bump, d: &[u8]) {
-    black_box(parse_linkmodes_dump(a, d).unwrap());
+    keep(parse_linkmodes_dump(a, d).unwrap());
 }
 fn linkmodes_get(a: &Bump, d: &[u8]) {
-    black_box(parse_linkmodes_get(a, d).unwrap().unwrap());
+    keep(parse_linkmodes_get(a, d).unwrap().unwrap());
 }
 fn family_id(_: &Bump, d: &[u8]) {
-    black_box(parse_family_id(d).unwrap());
+    keep(parse_family_id(d).unwrap());
 }
 
 fn build_dump_links(_: &Bump, _: &[u8]) {
