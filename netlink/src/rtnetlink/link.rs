@@ -434,11 +434,27 @@ pub struct Vlan {
 /// Shared methods (`mtu`, `up`) are available on all variants.
 /// Kind-specific methods are only available after transitioning:
 ///
-/// ```ignore
-/// // Bridge with VLAN filtering
-/// NewLink::new("br0").bridge().vlan_filtering(true).up()
-/// // VLAN subinterface: br0.100 on the bridge, or eth0.100 on a mgmt port
-/// NewLink::new("br0.100").vlan(br0_index, 100).up()
+/// ```no_run
+/// use netlink_arena::rtnetlink::link::{GetLink, NewLink, SetLink};
+/// use netlink_arena::{Bump, Netlink};
+///
+/// # fn main() -> Result<(), netlink_arena::error::Error> {
+/// let mut netlink = Netlink::new()?;
+/// let arena = Bump::new();
+///
+/// // Bridge with VLAN filtering, created up.
+/// netlink.apply(&NewLink::new("br0").bridge().vlan_filtering(true).up())?;
+///
+/// // A vlan names its parent by index, so look the bridge up.
+/// let br0 = netlink.get(&arena, &GetLink::by_name("br0"))?.expect("created above");
+///
+/// // VLAN 100 on the bridge (any link can be the parent, e.g. eth0 for
+/// // eth0.100). Create it down, then bring it up: see `vlan`.
+/// netlink.apply(&NewLink::new("br0.100").vlan(br0.index, 100))?;
+/// let vlan = netlink.get(&arena, &GetLink::by_name("br0.100"))?.expect("created above");
+/// netlink.apply(&SetLink::new(vlan.index).up())?;
+/// # Ok(())
+/// # }
 /// ```
 pub struct NewLink<'a, K = Generic> {
     name: &'a str,
