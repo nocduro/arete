@@ -33,7 +33,7 @@ fn link_dump_has_three_interfaces() {
     };
     let arena = Bump::new();
     let dump = parse_link_dump(&arena, &data).unwrap();
-    assert_eq!(dump.interfaces.len(), 3);
+    assert_eq!(dump.len(), 3);
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn link_dump_index_lookup() {
     let dump = parse_link_dump(&arena, &data).unwrap();
 
     // Every interface is findable by its own index
-    for iface in dump.interfaces.iter() {
+    for iface in dump.iter() {
         let found = dump.by_index(iface.index);
         assert!(found.is_some(), "by_index({}) returned None", iface.index);
         assert_eq!(found.unwrap().name, iface.name);
@@ -135,7 +135,7 @@ fn ethtool_linkmodes_eth0() {
     let modes = parse_linkmodes_dump(&arena, &data).unwrap();
 
     let eth0 = modes
-        .modes
+        .as_slice()
         .iter()
         .find(|m| m.dev_name == "eth0")
         .expect("eth0 not found in ethtool linkmodes dump");
@@ -154,7 +154,7 @@ fn ethtool_linkmodes_all_entries_have_identity() {
     let arena = Bump::new();
     let modes = parse_linkmodes_dump(&arena, &data).unwrap();
 
-    for mode in modes.modes.iter() {
+    for mode in modes.iter() {
         assert!(
             !mode.dev_name.is_empty(),
             "ethtool entry has empty dev_name"

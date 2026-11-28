@@ -24,7 +24,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     // asks for every interface. `get` sends the request and returns the
     // parsed reply.
     let links: LinkDump = netlink.get(&arena, &DumpLinks)?;
-    let interfaces: &[LinkInfo] = links.interfaces;
+    let interfaces: &[LinkInfo] = links.as_slice();
 
     for link in interfaces {
         // Admin state is what you set (`ip link set up`); operational

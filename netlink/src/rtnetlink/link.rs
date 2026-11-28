@@ -121,13 +121,30 @@ pub struct LinkInfo<'a> {
     pub stats: Option<LinkStats>,
 }
 
-/// Result of a full link dump. `interfaces` is sorted by interface index, so
+/// Result of a full link dump, sorted by interface index, so
 /// [`by_index`](LinkDump::by_index) is an O(log n) binary search.
 pub struct LinkDump<'a> {
-    pub interfaces: &'a [LinkInfo<'a>],
+    interfaces: &'a [LinkInfo<'a>],
 }
 
 impl<'a> LinkDump<'a> {
+    /// Every interface, sorted by interface index.
+    pub fn as_slice(&self) -> &'a [LinkInfo<'a>] {
+        self.interfaces
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'a, LinkInfo<'a>> {
+        self.interfaces.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.interfaces.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.interfaces.is_empty()
+    }
+
     pub fn by_index(&self, index: u32) -> Option<&LinkInfo<'a>> {
         let pos = self
             .interfaces
@@ -138,6 +155,15 @@ impl<'a> LinkDump<'a> {
 
     pub fn master_of(&self, iface: &LinkInfo<'a>) -> Option<&LinkInfo<'a>> {
         self.by_index(iface.master_index?)
+    }
+}
+
+impl<'a> IntoIterator for &LinkDump<'a> {
+    type Item = &'a LinkInfo<'a>;
+    type IntoIter = std::slice::Iter<'a, LinkInfo<'a>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

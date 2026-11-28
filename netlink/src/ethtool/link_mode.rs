@@ -85,20 +85,46 @@ pub const SPEED_UNKNOWN: u32 = u32::MAX;
 
 // --- Output type ---
 
-/// Result of a full ethtool linkmodes dump. `modes` is sorted by interface
-/// index, so [`by_index`](EthtoolLinkModeDump::by_index) is an O(log n) binary
+/// Result of a full ethtool linkmodes dump, sorted by interface index, so
+/// [`by_index`](EthtoolLinkModeDump::by_index) is an O(log n) binary
 /// search.
 pub struct EthtoolLinkModeDump<'a> {
-    pub modes: &'a [EthtoolLinkMode<'a>],
+    modes: &'a [EthtoolLinkMode<'a>],
 }
 
 impl<'a> EthtoolLinkModeDump<'a> {
+    /// Every entry, sorted by interface index.
+    pub fn as_slice(&self) -> &'a [EthtoolLinkMode<'a>] {
+        self.modes
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'a, EthtoolLinkMode<'a>> {
+        self.modes.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.modes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.modes.is_empty()
+    }
+
     pub fn by_index(&self, index: u32) -> Option<&EthtoolLinkMode<'a>> {
         let pos = self
             .modes
             .binary_search_by_key(&index, |m| m.dev_index)
             .ok()?;
         self.modes.get(pos)
+    }
+}
+
+impl<'a> IntoIterator for &EthtoolLinkModeDump<'a> {
+    type Item = &'a EthtoolLinkMode<'a>;
+    type IntoIter = std::slice::Iter<'a, EthtoolLinkMode<'a>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

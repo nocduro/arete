@@ -14,7 +14,7 @@
 //! let mut nl = Netlink::new()?;
 //! let arena = Bump::new();
 //! let links = nl.get(&arena, &DumpLinks)?;
-//! for link in links.interfaces.iter() {
+//! for link in links.iter() {
 //!     nl.apply(&SetLink::new(link.index).up())?;
 //! }
 //! # Ok(())

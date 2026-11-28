@@ -45,7 +45,6 @@ pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelBridge>, BridgeErr
     let arena = Bump::new();
     let interfaces = netlink.get(&arena, &DumpLinks).context(ReadSnafu)?;
     Ok(interfaces
-        .interfaces
         .iter()
         .filter_map(|i| KernelBridge::try_from(i).ok())
         .collect())

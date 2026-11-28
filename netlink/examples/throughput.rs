@@ -36,7 +36,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
 
     loop {
         let links: LinkDump = netlink.get(&arena, &DumpLinks)?;
-        let interfaces: &[LinkInfo] = links.interfaces;
+        let interfaces: &[LinkInfo] = links.as_slice();
         let now = Instant::now();
         let seconds = now.duration_since(prev_time).as_secs_f64();
 

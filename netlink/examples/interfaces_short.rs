@@ -8,7 +8,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     let arena = Bump::new();
     let links = netlink.get(&arena, &DumpLinks)?;
 
-    for link in links.interfaces {
+    for link in &links {
         let admin = if link.flags & IFF_UP != 0 {
             "up"
         } else {

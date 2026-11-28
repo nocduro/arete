@@ -19,7 +19,7 @@ fn main() -> Result<(), netlink_arena::error::Error> {
     let modes = netlink.get(&arena, &DumpLinkModes)?;
     let vlans = netlink.get(&arena, &DumpBridgeVlans)?;
 
-    for link in links.interfaces.iter() {
+    for link in links.iter() {
         let master = links.master_of(link).map_or("-", |m| m.name);
         let speed = modes
             .by_index(link.index)

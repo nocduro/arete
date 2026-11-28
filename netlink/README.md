@@ -19,10 +19,10 @@ let mut netlink = Netlink::new()?;
 let arena = Bump::new();
 
 let links = netlink.get(&arena, &DumpLinks)?;
-for link in links.interfaces.iter() {
+for link in links.iter() {
     println!("{} {}", link.index, link.name);
 }
-netlink.apply(&SetLink::new(links.interfaces[0].index).up())?;
+netlink.apply(&SetLink::new(links.as_slice()[0].index).up())?;
 # Ok::<(), netlink_arena::error::Error>(())
 ```
 

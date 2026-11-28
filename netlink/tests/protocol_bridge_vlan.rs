@@ -81,7 +81,7 @@ fn parse_bridge_vlan_dump_single_access_port() {
     let arena = bumpalo::Bump::new();
     let dump = parse_bridge_vlan_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.entries.len(), 1);
+    assert_eq!(dump.len(), 1);
     let entry = dump.by_index(5).expect("should find index 5");
     assert_eq!(entry.index, 5);
     assert_eq!(entry.vlans.len(), 1);
@@ -135,7 +135,7 @@ fn parse_bridge_vlan_dump_multiple_interfaces() {
     let arena = bumpalo::Bump::new();
     let dump = parse_bridge_vlan_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.entries.len(), 2);
+    assert_eq!(dump.len(), 2);
     assert_eq!(dump.by_index(3).unwrap().vlans[0].vid, 10);
     assert_eq!(dump.by_index(7).unwrap().vlans[0].vid, 20);
     assert!(dump.by_index(5).is_none());
@@ -147,7 +147,7 @@ fn parse_bridge_vlan_dump_empty() {
 
     let arena = bumpalo::Bump::new();
     let dump = parse_bridge_vlan_dump(&arena, &buf).unwrap();
-    assert_eq!(dump.entries.len(), 0);
+    assert_eq!(dump.len(), 0);
 }
 
 // ---- Write request tests ----

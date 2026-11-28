@@ -128,8 +128,8 @@ fn parse_synthetic_link_dump() {
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.interfaces.len(), 1);
-    let iface = &dump.interfaces[0];
+    assert_eq!(dump.len(), 1);
+    let iface = &dump.as_slice()[0];
     assert_eq!(iface.name, "eth0");
     assert_eq!(iface.index, 3);
     assert_eq!(iface.mtu, 1500);
@@ -166,8 +166,8 @@ fn parse_link_without_address_attr() {
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.interfaces.len(), 1);
-    let iface = &dump.interfaces[0];
+    assert_eq!(dump.len(), 1);
+    let iface = &dump.as_slice()[0];
     assert_eq!(iface.name, "wg0");
     assert_eq!(iface.mac, None);
 }
@@ -205,7 +205,7 @@ fn parse_synthetic_multi_interface_dump() {
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.interfaces.len(), 3);
+    assert_eq!(dump.len(), 3);
 
     assert_eq!(dump.by_index(1).unwrap().name, "lo");
     assert_eq!(dump.by_index(2).unwrap().name, "eth0");
@@ -260,8 +260,8 @@ fn parse_synthetic_bridge_linkinfo() {
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.interfaces.len(), 1);
-    let br = &dump.interfaces[0];
+    assert_eq!(dump.len(), 1);
+    let br = &dump.as_slice()[0];
     assert_eq!(br.name, "br0");
     assert_eq!(br.link_kind, Some("bridge"));
 
@@ -315,8 +315,8 @@ fn parse_synthetic_vlan_linkinfo_and_parent() {
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
 
-    assert_eq!(dump.interfaces.len(), 1);
-    let vlan = &dump.interfaces[0];
+    assert_eq!(dump.len(), 1);
+    let vlan = &dump.as_slice()[0];
     assert_eq!(vlan.name, "br0.100");
     assert_eq!(vlan.link_kind, Some("vlan"));
     assert_eq!(vlan.link_index, Some(10), "IFLA_LINK is the parent index");

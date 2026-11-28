@@ -59,9 +59,9 @@ fn merge<'a>(
     ethtool: &EthtoolLinkModeDump<'a>,
     bridge_vlans: &BridgeVlanDump<'a>,
 ) -> &'a [FullInterface<'a>] {
-    let mut result = BVec::with_capacity_in(links.interfaces.len(), arena);
+    let mut result = BVec::with_capacity_in(links.len(), arena);
 
-    for link in links.interfaces.iter() {
+    for link in links.iter() {
         let eth = ethtool.by_index(link.index);
 
         let vlans = bridge_vlans

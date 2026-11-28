@@ -62,7 +62,7 @@ fn full_dumps_survive_strict_checking() {
     let mut nl = Netlink::new().unwrap();
     let arena = Bump::new();
     let links = nl.get(&arena, &DumpLinks).unwrap();
-    assert!(!links.interfaces.is_empty()); // at least lo
+    assert!(!links.is_empty()); // at least lo
     nl.get(&arena, &DumpAddrs).unwrap();
     nl.get(&arena, &DumpRoutes).unwrap();
     nl.get(&arena, &DumpNeighbours).unwrap();

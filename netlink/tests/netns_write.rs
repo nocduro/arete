@@ -97,7 +97,7 @@ fn enter_netns(name: &str) -> bool {
 fn assert_isolated(sock: &mut Netlink) {
     let arena = Bump::new();
     let links = sock.get(&arena, &DumpLinks).unwrap();
-    let names: Vec<_> = links.interfaces.iter().map(|i| i.name).collect();
+    let names: Vec<_> = links.iter().map(|i| i.name).collect();
     assert_eq!(
         names,
         vec!["lo"],

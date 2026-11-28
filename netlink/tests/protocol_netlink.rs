@@ -307,7 +307,7 @@ fn attrs_malformed_yields_one_error_then_stops() {
 fn parse_empty_buffer() {
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &[]).unwrap();
-    assert_eq!(dump.interfaces.len(), 0);
+    assert_eq!(dump.len(), 0);
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn parse_nlmsg_done_only() {
 
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
-    assert_eq!(dump.interfaces.len(), 0);
+    assert_eq!(dump.len(), 0);
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn parse_nlmsg_error_ack_then_done() {
 
     let arena = bumpalo::Bump::new();
     let dump = parse_link_dump(&arena, &buf).unwrap();
-    assert_eq!(dump.interfaces.len(), 0);
+    assert_eq!(dump.len(), 0);
 }
 
 #[test]

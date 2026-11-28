@@ -113,9 +113,9 @@ fn switch_link_dump_parses() {
 
     // SN2410 has ~61 interfaces
     assert!(
-        dump.interfaces.len() >= 50,
+        dump.len() >= 50,
         "expected 50+ interfaces, got {}",
-        dump.interfaces.len()
+        dump.len()
     );
 }
 
@@ -144,7 +144,7 @@ fn switch_link_dump_bridge() {
     let dump = parse_link_dump(&arena, &data).unwrap();
 
     let bridge = dump
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "bridge")
         .expect("bridge not found");
@@ -174,7 +174,7 @@ fn switch_link_dump_bridged_ports() {
 
     // Find bridge index
     let bridge = dump
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "bridge")
         .expect("bridge not found");
@@ -183,7 +183,7 @@ fn switch_link_dump_bridged_ports() {
     // swp1-4 should be members of the bridge
     for name in &["swp1", "swp2", "swp3", "swp4"] {
         let port = dump
-            .interfaces
+            .as_slice()
             .iter()
             .find(|i| i.name == *name)
             .unwrap_or_else(|| panic!("{name} not found"));
@@ -197,7 +197,7 @@ fn switch_link_dump_bridged_ports() {
 
     // swp5 should NOT be in the bridge
     let swp5 = dump
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp5")
         .expect("swp5 not found");
@@ -215,7 +215,7 @@ fn switch_link_dump_all_valid() {
     let arena = Bump::new();
     let dump = parse_link_dump(&arena, &data).unwrap();
 
-    for iface in dump.interfaces.iter() {
+    for iface in dump.iter() {
         assert!(
             !iface.name.is_empty(),
             "index {} has empty name",
@@ -261,9 +261,9 @@ fn switch_ethtool_linkmodes_parses() {
 
     // Should have entries for physical ports (swp* and eth*)
     assert!(
-        modes.modes.len() >= 50,
+        modes.len() >= 50,
         "expected 50+ ethtool entries, got {}",
-        modes.modes.len()
+        modes.len()
     );
 }
 
@@ -277,7 +277,7 @@ fn switch_ethtool_swp_ports_have_autoneg() {
 
     // All swp ports should report autoneg
     let swp_ports: Vec<_> = modes
-        .modes
+        .as_slice()
         .iter()
         .filter(|m| m.dev_name.starts_with("swp"))
         .collect();
@@ -293,7 +293,7 @@ fn switch_ethtool_all_entries_have_identity() {
     let arena = Bump::new();
     let modes = parse_linkmodes_dump(&arena, &data).unwrap();
 
-    for mode in modes.modes.iter() {
+    for mode in modes.iter() {
         assert!(
             !mode.dev_name.is_empty(),
             "ethtool entry has empty dev_name"
@@ -314,10 +314,7 @@ fn switch_bridge_vlan_parses() {
     let dump = parse_bridge_vlan_dump(&arena, &data).unwrap();
 
     // Should have entries for bridged ports + bridge itself
-    assert!(
-        !dump.entries.is_empty(),
-        "bridge VLAN dump should not be empty"
-    );
+    assert!(!dump.is_empty(), "bridge VLAN dump should not be empty");
 }
 
 #[test]
@@ -333,7 +330,7 @@ fn switch_bridge_vlan_swp1_trunk() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp1 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp1")
         .expect("swp1 not found");
@@ -372,7 +369,7 @@ fn switch_bridge_vlan_swp2_access() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp2 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp2")
         .expect("swp2 not found");
@@ -406,7 +403,7 @@ fn switch_bridge_vlan_swp3_access() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp3 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp3")
         .expect("swp3 not found");
@@ -440,7 +437,7 @@ fn switch_bridge_vlan_swp4_trunk_native() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp4 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp4")
         .expect("swp4 not found");
@@ -484,7 +481,7 @@ fn switch_port_mode_swp1_trunk() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp1 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp1")
         .expect("swp1 not found");
@@ -519,7 +516,7 @@ fn switch_port_mode_swp4_trunk_native() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp4 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp4")
         .expect("swp4 not found");
@@ -553,7 +550,7 @@ fn switch_unbridged_ports_not_in_vlan_dump() {
 
     let links = parse_link_dump(&arena, &link_data).unwrap();
     let swp5 = links
-        .interfaces
+        .as_slice()
         .iter()
         .find(|i| i.name == "swp5")
         .expect("swp5 not found");

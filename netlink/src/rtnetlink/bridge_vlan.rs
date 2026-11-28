@@ -55,19 +55,45 @@ pub struct BridgeVlanDumpEntry<'a> {
     pub vlans: &'a [BridgeVlanEntry],
 }
 
-/// Result of a bridge VLAN dump. `entries` is sorted by interface index, so
+/// Result of a bridge VLAN dump, sorted by interface index, so
 /// [`by_index`](BridgeVlanDump::by_index) is an O(log n) binary search.
 pub struct BridgeVlanDump<'a> {
-    pub entries: &'a [BridgeVlanDumpEntry<'a>],
+    entries: &'a [BridgeVlanDumpEntry<'a>],
 }
 
 impl<'a> BridgeVlanDump<'a> {
+    /// Every entry, sorted by interface index.
+    pub fn as_slice(&self) -> &'a [BridgeVlanDumpEntry<'a>] {
+        self.entries
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'a, BridgeVlanDumpEntry<'a>> {
+        self.entries.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn by_index(&self, index: u32) -> Option<&BridgeVlanDumpEntry<'a>> {
         let pos = self
             .entries
             .binary_search_by_key(&index, |e| e.index)
             .ok()?;
         self.entries.get(pos)
+    }
+}
+
+impl<'a> IntoIterator for &BridgeVlanDump<'a> {
+    type Item = &'a BridgeVlanDumpEntry<'a>;
+    type IntoIter = std::slice::Iter<'a, BridgeVlanDumpEntry<'a>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

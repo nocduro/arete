@@ -237,12 +237,12 @@ fn parse_linkmodes_dump_single() {
     let arena = bumpalo::Bump::new();
     let results = parse_linkmodes_dump(&arena, &buf).unwrap();
 
-    assert_eq!(results.modes.len(), 1);
-    assert_eq!(results.modes[0].dev_name, "eth0");
-    assert_eq!(results.modes[0].dev_index, 2);
-    assert_eq!(results.modes[0].speed, Some(1000));
-    assert_eq!(results.modes[0].duplex, Duplex::Full);
-    assert_eq!(results.modes[0].autoneg, true);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results.as_slice()[0].dev_name, "eth0");
+    assert_eq!(results.as_slice()[0].dev_index, 2);
+    assert_eq!(results.as_slice()[0].speed, Some(1000));
+    assert_eq!(results.as_slice()[0].duplex, Duplex::Full);
+    assert_eq!(results.as_slice()[0].autoneg, true);
 }
 
 #[test]
@@ -269,12 +269,12 @@ fn parse_linkmodes_dump_multiple() {
     let arena = bumpalo::Bump::new();
     let results = parse_linkmodes_dump(&arena, &buf).unwrap();
 
-    assert_eq!(results.modes.len(), 2);
-    assert_eq!(results.modes[0].dev_name, "eth0");
-    assert_eq!(results.modes[0].speed, Some(1000));
-    assert_eq!(results.modes[1].dev_name, "swp1");
-    assert_eq!(results.modes[1].speed, Some(25000));
-    assert_eq!(results.modes[1].autoneg, false);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results.as_slice()[0].dev_name, "eth0");
+    assert_eq!(results.as_slice()[0].speed, Some(1000));
+    assert_eq!(results.as_slice()[1].dev_name, "swp1");
+    assert_eq!(results.as_slice()[1].speed, Some(25000));
+    assert_eq!(results.as_slice()[1].autoneg, false);
 }
 
 // ---- Parse single-interface get tests ----

@@ -89,7 +89,7 @@ pub(super) fn read_links(netlink: &mut Netlink) -> Result<LinkState, SystemApply
         })?;
 
     let mut state = LinkState::default();
-    for link in links.interfaces.iter() {
+    for link in links.iter() {
         match &link.link_data {
             Some(LinkData::Vlan(vlan)) => {
                 let parent = link

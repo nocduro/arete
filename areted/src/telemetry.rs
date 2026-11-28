@@ -312,7 +312,6 @@ impl Source for CountersSource {
             .inspect_err(|e| tracing::warn!("telemetry: link dump failed: {e:?}"))
             .ok()?;
         let ports = dump
-            .interfaces
             .iter()
             .filter(|l| is_port(l.name))
             .filter_map(|l| {
@@ -349,7 +348,6 @@ impl Source for PanelSource {
             .inspect_err(|e| tracing::warn!("telemetry: ethtool dump failed: {e:?}"))
             .ok()?;
         let ports = dump
-            .interfaces
             .iter()
             .filter(|l| is_port(l.name))
             .map(|l| PortLink {
