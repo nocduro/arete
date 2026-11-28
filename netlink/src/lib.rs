@@ -29,14 +29,14 @@
 //! | I want… | Send | `get` returns |
 //! |---|---|---|
 //! | every interface | [`DumpLinks`] | [`LinkDump`] |
-//! | one interface | [`GetLink::by_name`], [`GetLink::by_index`] | `Option<LinkInfo>` |
-//! | IP addresses | [`DumpAddrs`], or [`GetAddrs`] for one interface | `&[AddrInfo]` |
-//! | routes | [`DumpRoutes`] | `&[RouteInfo]` |
-//! | ARP / NDP neighbours | [`DumpNeighbours`], or [`GetNeighbours`] for one interface | `&[NeighInfo]` |
+//! | one interface | [`GetLink::by_name`], [`GetLink::by_index`] | `Option<`[`LinkInfo`]`>` |
+//! | IP addresses | [`DumpAddrs`], or [`GetAddrs`] for one interface | `&[`[`AddrInfo`]`]` |
+//! | routes | [`DumpRoutes`] | `&[`[`RouteInfo`]`]` |
+//! | ARP / NDP neighbours | [`DumpNeighbours`], or [`GetNeighbours`] for one interface | `&[`[`NeighInfo`]`]` |
 //! | bridge VLAN membership | [`DumpBridgeVlans`] | [`BridgeVlanDump`] |
-//! | speed, duplex, autoneg | [`DumpLinkModes`], [`GetLinkModes`] | [`EthtoolLinkModeDump`], `Option<EthtoolLinkMode>` |
-//! | FEC settings | [`DumpFec`], [`GetFec`] | `&[EthtoolFec]`, `Option<EthtoolFec>` |
-//! | devlink devices and ports | [`DumpDevlinkDevices`], [`DumpDevlinkPorts`], [`GetDevlinkPort`] | `&[DevlinkHandle]`, `&[DevlinkPort]`, `Option<DevlinkPort>` |
+//! | speed, duplex, autoneg | [`DumpLinkModes`], [`GetLinkModes`] | [`EthtoolLinkModeDump`], `Option<`[`EthtoolLinkMode`]`>` |
+//! | FEC settings | [`DumpFec`], [`GetFec`] | `&[`[`EthtoolFec`]`]`, `Option<`[`EthtoolFec`]`>` |
+//! | devlink devices and ports | [`DumpDevlinkDevices`], [`DumpDevlinkPorts`], [`GetDevlinkPort`] | `&[`[`DevlinkHandle`]`]`, `&[`[`DevlinkPort`]`]`, `Option<`[`DevlinkPort`]`>` |
 //!
 //! Changing: send with [`Netlink::apply`], which waits for the kernel to
 //! accept the change or refuse it with [`Error::Kernel`].
@@ -57,6 +57,14 @@
 //! `examples/` directory has complete programs for most rows above.
 //!
 //! [`DumpLinks`]: rtnetlink::link::DumpLinks
+//! [`LinkInfo`]: rtnetlink::link::LinkInfo
+//! [`AddrInfo`]: rtnetlink::address::AddrInfo
+//! [`RouteInfo`]: rtnetlink::route::RouteInfo
+//! [`NeighInfo`]: rtnetlink::neighbour::NeighInfo
+//! [`EthtoolLinkMode`]: ethtool::link_mode::EthtoolLinkMode
+//! [`EthtoolFec`]: ethtool::fec::EthtoolFec
+//! [`DevlinkHandle`]: devlink::DevlinkHandle
+//! [`DevlinkPort`]: devlink::port::DevlinkPort
 //! [`LinkDump`]: rtnetlink::link::LinkDump
 //! [`GetLink::by_name`]: rtnetlink::link::GetLink::by_name
 //! [`GetLink::by_index`]: rtnetlink::link::GetLink::by_index
