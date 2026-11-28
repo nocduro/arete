@@ -1,5 +1,6 @@
 use maud::{Markup, html};
 use netlink_arena::Bump;
+use netlink_arena::protocol::rtnetlink::link::GetLink;
 use salvo::prelude::*;
 use serde::Deserialize;
 
@@ -455,7 +456,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     // module — would be committed and persisted as a phantom entry.
     {
         let arena = Bump::new();
-        match interface::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name) {
+        match sw.kernel.netlink.get(&arena, &GetLink::by_name(&port_name)) {
             Ok(Some(_)) => {}
             Ok(None) => {
                 res.status_code(StatusCode::NOT_FOUND);

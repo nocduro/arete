@@ -666,9 +666,7 @@ netns_test! {
 
 netns_test! {
     /// `get_full_interface_by_name` on the bridge itself must include
-    /// the bridge-self VLAN list. The dump path always did; the
-    /// single-get path used to skip it because it only dumped VLANs
-    /// when `master_kind == Some("bridge")`.
+    /// the bridge-self VLAN list.
     fn get_full_interface_on_bridge_includes_self_vlans(netlink) {
         netlink.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
         let arena = Bump::new();

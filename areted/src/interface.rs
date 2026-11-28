@@ -10,7 +10,7 @@ use netlink_arena::protocol::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, LinkD
 use netlink_arena::types::{BridgeVlanEntry, Duplex, LinkData, Mac, OperState, Target};
 use netlink_arena::{BVec, Bump, Netlink};
 
-/// Combined interface data from rtnetlink + ethtool.
+/// One interface: its link, ethtool link modes and bridge VLANs.
 #[derive(Debug)]
 pub struct FullInterface<'a> {
     // From rtnetlink
@@ -53,9 +53,9 @@ impl<'a> FullInterface<'a> {
     }
 }
 
-/// Merge rtnetlink link dump with ethtool link mode and bridge VLAN data.
-/// Lookups are O(log n) binary searches by interface index.
-pub fn merge_link_ethtool<'a>(
+/// Merge the three dumps into one entry per link. Lookups are binary
+/// searches by interface index.
+fn merge<'a>(
     arena: &'a Bump,
     links: &LinkDump<'a>,
     ethtool: &EthtoolLinkModeDump<'a>,
@@ -70,7 +70,7 @@ pub fn merge_link_ethtool<'a>(
             .by_index(link.index)
             .map_or(&[][..], |entry| entry.vlans);
 
-        let master = link.master_index.and_then(|i| links.by_index(i));
+        let master = links.master_of(link);
         let master_kind = master.and_then(|m| m.link_kind);
         let master_name = master.map(|m| m.name);
 
@@ -109,7 +109,7 @@ pub fn dump_interfaces<'a>(
     let links = netlink.get(arena, &DumpLinks)?;
     let ethtool = netlink.get(arena, &DumpLinkModes)?;
     let bridge_vlans = netlink.get(arena, &DumpBridgeVlans)?;
-    Ok(merge_link_ethtool(arena, &links, &ethtool, &bridge_vlans))
+    Ok(merge(arena, &links, &ethtool, &bridge_vlans))
 }
 
 /// Get a single FullInterface by name.
