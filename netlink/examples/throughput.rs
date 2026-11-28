@@ -1,5 +1,5 @@
 // Example: sample IFLA_STATS64 on a loop and print per-interface throughput
-// in Mbps, refreshing the terminal in place every 2 seconds.
+// in Mbps, refreshing the terminal in place every `INTERVAL` (250 ms).
 //
 // Netlink doesn't expose a "current speed" value — you get cumulative byte
 // counters. To turn those into a rate, dump the link table, wait a bit,
@@ -10,7 +10,7 @@
 // print overwrites the previous table.
 //
 // Run with: cargo run --example throughput
-// Requires root or CAP_NET_ADMIN. Ctrl+C to quit.
+// Needs no privileges. Ctrl+C to quit.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -24,7 +24,7 @@ use netlink_arena::attr::attrs;
 use netlink_arena::error::Error;
 use netlink_arena::netlink::*;
 use netlink_arena::rtnetlink::link::{
-    DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, IfInfoMsg, RTM_NEWLINK,
+    DumpLinks, IFINFOMSG_SIZE, IFLA_IFNAME, IFLA_STATS64, RTM_NEWLINK,
 };
 
 const INTERVAL: Duration = Duration::from_millis(250);
@@ -46,9 +46,12 @@ struct Sample<'a> {
 /// Parse one link message into a sample: its name and its rx/tx byte
 /// counters. `None` when either is missing.
 fn parse_sample<'a>(arena: &'a Bump, payload: &[u8]) -> Result<Option<Sample<'a>>, Error> {
+    let attr_data = payload
+        .get(IFINFOMSG_SIZE..)
+        .ok_or(Error::TruncatedMessage)?;
     let mut name = None;
     let mut stats = None;
-    for a in attrs(&payload[IFINFOMSG_SIZE..]) {
+    for a in attrs(attr_data) {
         let a = a?;
         match a.ty {
             IFLA_IFNAME => name = Some(a.str_in(arena)?),
@@ -67,13 +70,12 @@ fn parse_sample<'a>(arena: &'a Bump, payload: &[u8]) -> Result<Option<Sample<'a>
     Ok(name.zip(stats).map(|(name, stats)| Sample { name, stats }))
 }
 
-fn dump_and_parse<'a>(nl: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
-    let raw = nl.request(&DumpLinks).expect("link dump failed");
+fn dump_and_parse<'a>(netlink: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
+    let raw = netlink.request(&DumpLinks).expect("link dump failed");
 
     let mut out = Vec::new();
     for_each_message(raw, |header, payload| {
         if header.r#type == RTM_NEWLINK {
-            IfInfoMsg::read_from(payload)?;
             out.extend(parse_sample(arena, payload)?);
         }
         Ok(())
@@ -83,7 +85,7 @@ fn dump_and_parse<'a>(nl: &mut Netlink, arena: &'a Bump) -> Vec<Sample<'a>> {
 }
 
 fn main() {
-    let mut sock = Netlink::new().expect("failed to open netlink sockets");
+    let mut netlink = Netlink::new().expect("failed to open netlink sockets");
 
     // Prior sample keyed by name. Owned String so it outlives the arena,
     // which is reset (not dropped) each iteration. Keys are reused across
@@ -97,7 +99,7 @@ fn main() {
 
     // Prime with the first dump. No output yet — we need two samples to
     // compute a rate.
-    for s in dump_and_parse(&mut sock, &arena) {
+    for s in dump_and_parse(&mut netlink, &arena) {
         prev.insert(s.name.to_string(), s.stats);
     }
     arena.reset();
@@ -106,7 +108,7 @@ fn main() {
     loop {
         thread::sleep(INTERVAL);
 
-        let cur = dump_and_parse(&mut sock, &arena);
+        let cur = dump_and_parse(&mut netlink, &arena);
         let t_cur = Instant::now();
         let elapsed = t_cur.duration_since(t_prev).as_secs_f64();
 

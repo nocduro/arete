@@ -1,7 +1,7 @@
 // Capture raw netlink responses to disk for use as test fixtures.
 // Run with: cargo run --example capture -- <prefix>
 // Example: cargo run --example capture -- desktop
-// Requires root or CAP_NET_ADMIN.
+// Needs no privileges: every request is a dump or a get.
 
 use netlink_arena::devlink::port::DumpDevlinkPorts;
 use netlink_arena::ethtool::ETHTOOL_GENL_NAME;
@@ -12,8 +12,8 @@ use netlink_arena::rtnetlink::link::DumpLinks;
 use netlink_arena::{Netlink, Request};
 
 /// Send `req` and save the raw reply as `testdata/<name>.fixture`.
-fn capture(nl: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
-    let bytes = nl
+fn capture(netlink: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
+    let bytes = netlink
         .request(req)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
         .to_vec();
@@ -32,27 +32,27 @@ fn main() {
 
     std::fs::create_dir_all("testdata").unwrap();
 
-    let mut nl = Netlink::new().expect("failed to open netlink sockets");
-    capture(&mut nl, &format!("{prefix}_link_dump"), &DumpLinks);
+    let mut netlink = Netlink::new().expect("failed to open netlink sockets");
+    capture(&mut netlink, &format!("{prefix}_link_dump"), &DumpLinks);
     capture(
-        &mut nl,
+        &mut netlink,
         &format!("{prefix}_bridge_vlan_dump"),
         &DumpBridgeVlans,
     );
     capture(
-        &mut nl,
+        &mut netlink,
         &format!("{prefix}_genetlink_family"),
         &ResolveFamily {
             name: ETHTOOL_GENL_NAME,
         },
     );
     capture(
-        &mut nl,
+        &mut netlink,
         &format!("{prefix}_ethtool_linkmodes"),
         &DumpLinkModes,
     );
     capture(
-        &mut nl,
+        &mut netlink,
         &format!("{prefix}_devlink_port_dump"),
         &DumpDevlinkPorts,
     );

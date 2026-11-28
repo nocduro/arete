@@ -2,7 +2,7 @@
 // indexes, without touching the library's built-in LinkInfo struct.
 //
 // Run with: cargo run --example custom_parser
-// Requires root or CAP_NET_ADMIN.
+// Needs no privileges.
 
 use bumpalo::Bump;
 
@@ -24,7 +24,7 @@ struct IfEntry<'a> {
 
 // ---- Step 2: Parse one message ----
 
-/// Parse one RTM_NEWLINK message into an `IfEntry`. `None` skips the
+/// Parse one RTM_NEWLINK message into the above `IfEntry`. `None` skips the
 /// message. Attributes can arrive in any order, so required ones start
 /// as `None` and are checked at the end.
 fn parse_if_entry<'a>(
@@ -78,11 +78,13 @@ impl Request for DumpIfEntries {
 // ---- Step 4: Use it ----
 
 fn main() {
-    let mut nl = Netlink::new().expect("failed to open netlink sockets");
+    let mut netlink = Netlink::new().expect("failed to open netlink sockets");
 
     // One arena for the entire parse
     let arena = Bump::new();
-    let entries = nl.get(&arena, &DumpIfEntries).expect("link dump failed");
+    let entries = netlink
+        .get(&arena, &DumpIfEntries)
+        .expect("link dump failed");
 
     for entry in entries.iter() {
         println!("{:>3}: {}", entry.index, entry.name);

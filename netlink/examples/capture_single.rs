@@ -4,8 +4,8 @@
 // Run with: cargo run --example capture_single -- <index|name>
 // Examples:
 //   cargo run --example capture_single -- 2        # by index
-//   cargo run --example capture_single -- swp1     # by name
-// Requires root or CAP_NET_ADMIN.
+//   cargo run --example capture_single -- eth0     # by name
+// Needs no privileges.
 //
 // Writes to testdata/:
 //   link_single_<arg>.fixture
@@ -17,8 +17,8 @@ use netlink_arena::types::Target;
 use netlink_arena::{Bump, Netlink, Request};
 
 /// Send `req` and save the raw reply as `testdata/<name>.fixture`.
-fn capture(nl: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
-    let bytes = nl
+fn capture(netlink: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
+    let bytes = netlink
         .request(req)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
         .to_vec();
@@ -31,7 +31,7 @@ fn capture(nl: &mut Netlink, name: &str, req: &impl Request) -> Vec<u8> {
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| {
         eprintln!("usage: capture_single <index|name>");
-        eprintln!("  e.g. `capture_single 2` or `capture_single swp1`");
+        eprintln!("  e.g. `capture_single 2` or `capture_single eth0`");
         std::process::exit(1);
     });
 
@@ -42,10 +42,14 @@ fn main() {
         Err(_) => Target::Name(&arg),
     };
 
-    let mut nl = Netlink::new().expect("failed to open netlink sockets");
+    let mut netlink = Netlink::new().expect("failed to open netlink sockets");
 
     // --- Link get ---
-    let link_bytes = capture(&mut nl, &format!("link_single_{arg}"), &GetLink { target });
+    let link_bytes = capture(
+        &mut netlink,
+        &format!("link_single_{arg}"),
+        &GetLink { target },
+    );
 
     let arena = Bump::new();
     let link = parse_link_get(&arena, &link_bytes).expect("link parse failed");
@@ -76,7 +80,7 @@ fn main() {
 
     // --- Ethtool linkmodes get ---
     let eth_bytes = capture(
-        &mut nl,
+        &mut netlink,
         &format!("ethtool_linkmodes_single_{arg}"),
         &GetLinkModes { target },
     );
