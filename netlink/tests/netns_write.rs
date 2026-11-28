@@ -326,28 +326,6 @@ netns_test! {
 }
 
 netns_test! {
-    /// `get_full_interface_by_name` on the bridge itself must include
-    /// the bridge-self VLAN list. The dump path always did; the
-    /// single-get path used to skip it because it only dumped VLANs
-    /// when `master_kind == Some("bridge")`.
-    fn get_full_interface_on_bridge_includes_self_vlans(sock) {
-        sock.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
-        let arena = Bump::new();
-        let bridge = sock.get(&arena, &GetLink { target: Target::Name("br-test") }).unwrap().unwrap();
-        sock.apply(&AddBridgeVlans { index: bridge.index, vlans: &[BridgeVlanEntry::trunk_tagged(100)], on_self: true })
-            .unwrap();
-
-        let arena = Bump::new();
-        let iface = netlink_arena::get_full_interface_by_name(&mut sock, &arena, "br-test")
-            .unwrap()
-            .expect("br-test exists");
-        assert_eq!(iface.link_kind, Some("bridge"));
-        let vids: Vec<u16> = iface.vlans.iter().map(|v| v.vid).collect();
-        assert_eq!(vids, vec![1, 100]);
-    }
-}
-
-netns_test! {
     /// A dummy link must take the operations a physical switch port
     /// does — enslave to a bridge, MTU, admin up, VLAN membership via
     /// its master — because dummies are what stand in for ports when

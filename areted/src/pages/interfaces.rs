@@ -1,5 +1,5 @@
 use maud::{Markup, html};
-use netlink_arena::{Bump, FullInterface};
+use netlink_arena::Bump;
 use salvo::prelude::*;
 use serde::Deserialize;
 
@@ -8,6 +8,7 @@ use crate::{
         Config,
         dataplane::{Controller, DataplaneError, MTU_MAX, MTU_MIN, PortConfig, PortSpeed},
     },
+    interface::{self, FullInterface},
     page::{Fragment, Page},
     state::SharedSwitch,
     util::nat_cmp,
@@ -141,7 +142,7 @@ pub async fn interfaces(depot: &mut Depot, res: &mut Response) {
     let start = std::time::Instant::now();
 
     let arena = Bump::new();
-    let ifaces = match netlink_arena::dump_interfaces(&mut sw.kernel.netlink, &arena) {
+    let ifaces = match interface::dump_interfaces(&mut sw.kernel.netlink, &arena) {
         Ok(i) => i,
         Err(e) => {
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
@@ -420,7 +421,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
             // Re-read the port for the speed options; on failure fall back
             // to just the submitted value so the form stays usable.
             let arena = Bump::new();
-            let speed_opts = match netlink_arena::get_full_interface_by_name(
+            let speed_opts = match interface::get_full_interface_by_name(
                 &mut sw.kernel.netlink,
                 &arena,
                 &port_name,
@@ -454,8 +455,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
     // module — would be committed and persisted as a phantom entry.
     {
         let arena = Bump::new();
-        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name)
-        {
+        match interface::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name) {
             Ok(Some(_)) => {}
             Ok(None) => {
                 res.status_code(StatusCode::NOT_FOUND);
@@ -502,8 +502,7 @@ pub async fn edit_interface(depot: &mut Depot, req: &mut Request, res: &mut Resp
 
     let arena = Bump::new();
     let port =
-        match netlink_arena::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name)
-        {
+        match interface::get_full_interface_by_name(&mut sw.kernel.netlink, &arena, &port_name) {
             Ok(Some(p)) => p,
             Ok(None) => {
                 res.status_code(StatusCode::NOT_FOUND);

@@ -29,9 +29,6 @@
   each datagram as it arrives and discard it, making peak memory one datagram
   regardless of dump size. Would remove the recv-buffer ceiling as a concern
   for huge dumps (e.g. full BGP route tables).
-- **Merge-join in `merge_link_ethtool`.** It calls `by_index` in a loop over
-  links — O(n log n). All dumps are now sorted by index, so a two-pointer
-  merge-join would make it O(n). Not worth it until interface counts get large.
 
 ## Robustness (deferred from audit)
 
@@ -41,7 +38,7 @@
   verbose form (old captures, notifications). FEC stays verbose. Verified
   live on the desktop kernel: compact vs verbose dumps parse identically,
   reply 736 → 200 bytes. Encoding is ethnl core (driver-independent), but
-  a `dump_interfaces` spot-check against `ethtool` on the SN2410 is still
+  a link-modes dump spot-check against `ethtool` on the SN2410 is still
   worth doing.
 - **`IFLA_STATS` (32-bit) fallback.** Only `IFLA_STATS64` is parsed; add a
   fallback for the rare kernel/interface that emits only 32-bit stats.

@@ -20,6 +20,7 @@ use areted::config::dataplane::{
 use areted::config::system::{Addressing, Inband, Management, SystemConfig};
 use areted::converge::system::SystemFiles;
 use areted::converge::{bridge, ports};
+use areted::interface;
 use netlink_arena::protocol::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
 use netlink_arena::protocol::rtnetlink::link::{
     DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink,
@@ -660,5 +661,32 @@ netns_test! {
             "no enslave-time default_pvid entry left behind"
         );
         assert_eq!(observed.native_vlan, Some(10));
+    }
+}
+
+netns_test! {
+    /// `get_full_interface_by_name` on the bridge itself must include
+    /// the bridge-self VLAN list. The dump path always did; the
+    /// single-get path used to skip it because it only dumped VLANs
+    /// when `master_kind == Some("bridge")`.
+    fn get_full_interface_on_bridge_includes_self_vlans(netlink) {
+        netlink.apply(&NewLink::new("br-test").bridge().vlan_filtering(true).up()).unwrap();
+        let arena = Bump::new();
+        let bridge = netlink.get(&arena, &GetLink::by_name("br-test")).unwrap().unwrap();
+        netlink
+            .apply(&AddBridgeVlans {
+                index: bridge.index,
+                vlans: &[BridgeVlanEntry::trunk_tagged(100)],
+                on_self: true,
+            })
+            .unwrap();
+
+        let arena = Bump::new();
+        let iface = interface::get_full_interface_by_name(&mut netlink, &arena, "br-test")
+            .unwrap()
+            .expect("br-test exists");
+        assert_eq!(iface.link_kind, Some("bridge"));
+        let vids: Vec<u16> = iface.vlans.iter().map(|v| v.vid).collect();
+        assert_eq!(vids, vec![1, 100]);
     }
 }

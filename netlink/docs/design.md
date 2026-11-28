@@ -114,10 +114,10 @@ netlink is a native-endian ABI and this crate speaks it directly.
 
 Dumps that get cross-referenced (links, ethtool link modes, bridge VLANs)
 are sorted by interface index after parsing, and `by_index()` is a binary
-search. Merging rtnetlink + ethtool + bridge VLAN data into
-`FullInterface` joins on the index. Master resolution (which bridge does
-this port belong to) is answered from the same link dump — masters are
-interfaces too — so a full merged dump is three kernel round-trips total.
+search, so a caller merging the three joins on the index. Master
+resolution (which bridge does this port belong to) is answered from the
+same link dump — masters are interfaces too — so a full merged view is
+three kernel round-trips total.
 
 ## Deliberate divergences from the original plan
 

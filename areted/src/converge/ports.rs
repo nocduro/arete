@@ -359,7 +359,7 @@ pub fn apply_plan(netlink: &mut Netlink, plan: &PortPlan) -> Result<(), PortsErr
 
 pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelPortState>, PortsError> {
     let arena = Bump::new();
-    let interfaces = netlink_arena::dump_interfaces(netlink, &arena).context(ReadSnafu)?;
+    let interfaces = crate::interface::dump_interfaces(netlink, &arena).context(ReadSnafu)?;
 
     let results = interfaces
         .iter()

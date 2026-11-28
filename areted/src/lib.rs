@@ -9,6 +9,7 @@ pub mod auth;
 pub mod config;
 pub mod converge;
 pub mod hwmon;
+pub mod interface;
 pub mod mdns;
 pub mod page;
 pub mod pages;
