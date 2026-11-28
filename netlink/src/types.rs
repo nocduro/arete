@@ -1,12 +1,26 @@
+//! Types shared by several requests and replies: MAC addresses,
+//! interface targets, link state, counters and bridge VLAN entries.
+
+/// Operational state (RFC 2863): whether a link can pass traffic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum OperState {
+    /// The driver doesn't track the state. Loopback and many virtual links
+    /// (dummy, tun) always report this; they pass traffic when admin up.
     Unknown,
+    /// The device is missing, e.g. removed hardware.
     NotPresent,
+    /// No carrier (e.g. no cable), or the link is admin down.
     Down,
+    /// The link sits on another link that is down, e.g. a vlan whose
+    /// parent is down.
     LowerLayerDown,
+    /// In a test mode.
     Testing,
+    /// Up, but waiting for something before it passes traffic (e.g.
+    /// 802.1X authentication).
     Dormant,
+    /// Can pass traffic.
     Up,
 }
 

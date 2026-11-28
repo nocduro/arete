@@ -1,11 +1,11 @@
-// Devlink ports: dump/get, split, unsplit.
-//
-// A port reply carries the device handle, `port_index`, the port type,
-// and — when the driver set port attributes — the flavour, front-panel
-// number, lane count, whether it can be split, and (only when it is a
-// split subport) the split group and subport number. The netdev
-// ifindex/name are present only for Ethernet ports that currently have
-// a netdev.
+//! Devlink ports: dump/get, split, unsplit.
+//!
+//! A port reply carries the device handle, `port_index`, the port type,
+//! and — when the driver set port attributes — the flavour, front-panel
+//! number, lane count, whether it can be split, and (only when it is a
+//! split subport) the split group and subport number. The netdev
+//! ifindex/name are present only for Ethernet ports that currently have
+//! a netdev.
 
 use bumpalo::Bump;
 
@@ -126,6 +126,18 @@ impl<'a> DevlinkPort<'a> {
 // --- Requests ---
 
 /// DEVLINK_CMD_PORT_GET dump: every port of every device.
+///
+/// ```no_run
+/// # use netlink_arena::devlink::port::DumpDevlinkPorts;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// for port in netlink.get(&arena, &DumpDevlinkPorts)? {
+///     let netdev = port.netdev_name.unwrap_or("-");
+///     println!("port {} ({netdev}): lanes {:?}", port.port_index, port.lanes);
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpDevlinkPorts;
 
 impl GenlCommand for DumpDevlinkPorts {
@@ -142,6 +154,26 @@ impl GenlCommand for DumpDevlinkPorts {
 
 /// DEVLINK_CMD_PORT_GET for one port. The kernel returns one reply, or
 /// ENODEV for an unknown device or port index.
+///
+/// ```no_run
+/// # use netlink_arena::devlink::port::{DumpDevlinkPorts, GetDevlinkPort};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// // Find eth0's device handle and port index.
+/// let ports = netlink.get(&arena, &DumpDevlinkPorts)?;
+/// let eth0 = ports
+///     .iter()
+///     .find(|p| p.netdev_name == Some("eth0"))
+///     .expect("eth0 has a devlink port");
+///
+/// // Later, read just that port again.
+/// let req = GetDevlinkPort { handle: eth0.handle, port_index: eth0.port_index };
+/// if let Some(port) = netlink.get(&arena, &req)? {
+///     println!("split: {}", port.is_split());
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct GetDevlinkPort<'a> {
     pub handle: DevlinkHandle<'a>,
     pub port_index: u32,
@@ -169,6 +201,21 @@ impl GenlCommand for GetDevlinkPort<'_> {
 /// DEVLINK_CMD_PORT_SPLIT: split one port into `count` subports. The
 /// kernel rejects a count that is not a power of two in `2..=lanes`, and
 /// any port that is not splittable, with EINVAL.
+///
+/// ```no_run
+/// # use netlink_arena::devlink::port::{DumpDevlinkPorts, SplitPort};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let ports = netlink.get(&arena, &DumpDevlinkPorts)?;
+/// let eth0 = ports
+///     .iter()
+///     .find(|p| p.netdev_name == Some("eth0"))
+///     .expect("eth0 has a devlink port");
+/// // eth0 goes away and its subports appear as new interfaces.
+/// netlink.apply(&SplitPort { handle: eth0.handle, port_index: eth0.port_index, count: 4 })?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct SplitPort<'a> {
     pub handle: DevlinkHandle<'a>,
     pub port_index: u32,
@@ -197,6 +244,18 @@ impl GenlCommand for SplitPort<'_> {
 
 /// DEVLINK_CMD_PORT_UNSPLIT: rejoin the split port that `port_index`
 /// (any one of its subports) belongs to.
+///
+/// ```no_run
+/// # use netlink_arena::devlink::port::{DumpDevlinkPorts, UnsplitPort};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// // Any subport of front-panel port 1 will do.
+/// let ports = netlink.get(&arena, &DumpDevlinkPorts)?;
+/// let sub = ports.iter().find(|p| p.split_group == Some(1)).expect("port 1 is split");
+/// netlink.apply(&UnsplitPort { handle: sub.handle, port_index: sub.port_index })?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct UnsplitPort<'a> {
     pub handle: DevlinkHandle<'a>,
     pub port_index: u32,

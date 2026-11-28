@@ -1,6 +1,6 @@
-// Synchronous netlink socket: owns fd, send_buf, recv_buf.
-// Sends requests and receives multipart responses via raw syscalls.
-//
+//! Synchronous netlink socket: owns fd, send_buf, recv_buf.
+//! Sends requests and receives multipart responses via raw syscalls.
+
 // All unsafe in this crate is the AF_NETLINK syscall layer: the unsafe
 // blocks in this file plus the `unsafe extern "C"` declarations in
 // sys.rs. There is no safe Rust API for AF_NETLINK — std::net and

@@ -1,5 +1,5 @@
-// Raw syscall wrappers and kernel ABI constants.
-// No libc crate — these are stable kernel ABI, and Rust links libc on Linux anyway.
+//! Raw syscall wrappers and kernel ABI constants.
+//! No libc crate — these are stable kernel ABI, and Rust links libc on Linux anyway.
 
 pub const AF_NETLINK: i32 = 16;
 pub const AF_UNSPEC: u8 = 0;

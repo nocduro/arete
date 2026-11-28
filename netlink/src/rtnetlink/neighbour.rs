@@ -1,5 +1,7 @@
-// RTM_GETNEIGH: parse the ARP/NDP neighbour table.
-//
+//! The neighbour table: IP-to-MAC mappings learned by ARP (IPv4) and NDP
+//! (IPv6). [`DumpNeighbours`] for every interface, [`GetNeighbours`] for
+//! one.
+
 // Each RTM_NEWNEIGH message contains an NdMsg header followed by
 // attributes describing one neighbour entry. A dump returns one
 // message per neighbour across all interfaces.
@@ -117,6 +119,21 @@ pub struct NeighInfo {
 
 /// RTM_GETNEIGH dump: every neighbour on every interface, IPv4 (ARP) and
 /// IPv6 (NDP). The kernel returns one RTM_NEWNEIGH per neighbour.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::neighbour::DumpNeighbours;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// use netlink_arena::types::Mac;
+///
+/// for n in netlink.get(&arena, &DumpNeighbours)? {
+///     if let (Some(ip), Some(mac)) = (n.dst, n.lladdr) {
+///         println!("{ip} is at {} on index {}", Mac(mac), n.ifindex);
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpNeighbours;
 
 impl Request for DumpNeighbours {
@@ -150,6 +167,23 @@ impl Request for DumpNeighbours {
 /// it ignores the field entirely. Still a dump (NLM_F_DUMP) because an
 /// interface can have many neighbours: none is just NLMSG_DONE, no such
 /// interface is ENODEV.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::link::GetLink;
+/// # use netlink_arena::rtnetlink::neighbour::GetNeighbours;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// use netlink_arena::types::Mac;
+///
+/// let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+/// for n in netlink.get(&arena, &GetNeighbours { index: eth0.index })? {
+///     if let (Some(ip), Some(mac)) = (n.dst, n.lladdr) {
+///         println!("{ip} is at {}", Mac(mac));
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct GetNeighbours {
     pub index: u32,
 }

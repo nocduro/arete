@@ -1,5 +1,6 @@
-// RTM_GETLINK dump: parse all interfaces with their attributes.
-// Build link dump requests and parse multipart responses.
+//! Interfaces (links): list them with [`DumpLinks`], look one up with
+//! [`GetLink`], create one with [`NewLink`], change one with [`SetLink`] or
+//! [`SetBridge`], and delete one with [`DeleteLink`].
 
 use std::mem::size_of;
 
@@ -109,22 +110,39 @@ pub const IFLA_VLAN_PROTOCOL: u16 = 5;
 
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+/// One interface, from [`DumpLinks`] or [`GetLink`].
 pub struct LinkInfo<'a> {
+    /// Interface name, e.g. "eth0".
     pub name: &'a str,
+    /// Interface index (ifindex): the number other replies and requests
+    /// use to name this interface.
     pub index: u32,
+    /// IFF_* flags from `<linux/if.h>`. [`is_admin_up`](Self::is_admin_up)
+    /// reads IFF_UP.
     pub flags: u32,
+    /// Largest packet the link sends, in bytes.
     pub mtu: u32,
     /// Hardware address. `None` for interfaces without one (`addr_len == 0`
     /// devices such as WireGuard and tun — the kernel omits IFLA_ADDRESS).
     pub mac: Option<Mac>,
+    /// Whether the link can pass traffic. Whether someone set it up is
+    /// [`is_admin_up`](Self::is_admin_up).
     pub oper_state: OperState,
+    /// 1 if the link has a carrier (cable in, signal present), 0 if not.
     pub carrier: Option<u8>,
+    /// Index of the bridge or bond this link is a port of.
+    /// [`LinkDump::master_of`] looks it up.
     pub master_index: Option<u32>,
     /// Lower device ifindex for stacked links (`IFLA_LINK`): the parent
     /// of a vlan. `None` for links that sit on nothing.
     pub link_index: Option<u32>,
+    /// Kind of virtual link, e.g. "bridge", "vlan", "dummy". `None` for
+    /// physical NICs.
     pub link_kind: Option<&'a str>,
+    /// Bridge or vlan settings, when `link_kind` is "bridge" or "vlan".
     pub link_data: Option<LinkData>,
+    /// Byte, packet, error and drop counters. They only grow, so a rate
+    /// is the difference between two readings.
     pub stats: Option<LinkStats>,
 }
 
@@ -160,6 +178,7 @@ impl<'a> LinkDump<'a> {
         self.interfaces.is_empty()
     }
 
+    /// The link with this index, if it is in the dump.
     pub fn by_index(&self, index: u32) -> Option<&LinkInfo<'a>> {
         let pos = self
             .interfaces
@@ -168,6 +187,7 @@ impl<'a> LinkDump<'a> {
         self.interfaces.get(pos)
     }
 
+    /// The bridge or bond `iface` is a port of, if it is in the dump.
     pub fn master_of(&self, iface: &LinkInfo<'a>) -> Option<&LinkInfo<'a>> {
         self.by_index(iface.master_index?)
     }
@@ -320,6 +340,18 @@ fn parse_link_stats64(data: &[u8]) -> Option<LinkStats> {
 // --- Requests ---
 
 /// RTM_GETLINK dump: every link.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::link::DumpLinks;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let links = netlink.get(&arena, &DumpLinks)?;
+/// for link in &links {
+///     println!("{} {} mtu {}", link.index, link.name, link.mtu);
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpLinks;
 
 impl Request for DumpLinks {
@@ -351,12 +383,37 @@ pub struct GetLink<'a> {
 }
 
 impl<'a> GetLink<'a> {
+    /// Look a link up by name. `None` if there is no such link.
+    ///
+    /// ```no_run
+    /// # use netlink_arena::rtnetlink::link::GetLink;
+    /// # use netlink_arena::{Bump, Netlink};
+    /// # let mut netlink = Netlink::new()?;
+    /// # let arena = Bump::new();
+    /// if let Some(eth0) = netlink.get(&arena, &GetLink::by_name("eth0"))? {
+    ///     println!("eth0 is index {}, mtu {}", eth0.index, eth0.mtu);
+    /// }
+    /// # Ok::<(), netlink_arena::error::Error>(())
+    /// ```
     pub fn by_name(name: &'a str) -> Self {
         Self {
             target: Target::Name(name),
         }
     }
 
+    /// Look a link up by index. `None` if there is no such link.
+    ///
+    /// ```no_run
+    /// # use netlink_arena::rtnetlink::link::GetLink;
+    /// # use netlink_arena::{Bump, Netlink};
+    /// # let mut netlink = Netlink::new()?;
+    /// # let arena = Bump::new();
+    /// // Index 1 is the loopback interface.
+    /// if let Some(link) = netlink.get(&arena, &GetLink::by_index(1))? {
+    ///     println!("index 1 is {}", link.name);
+    /// }
+    /// # Ok::<(), netlink_arena::error::Error>(())
+    /// ```
     pub fn by_index(index: u32) -> Self {
         Self {
             target: Target::Index(index),
@@ -429,19 +486,16 @@ pub struct Vlan {
     vid: u16,
 }
 
-/// Builder for RTM_NEWLINK requests, parameterized by link kind.
-///
-/// Shared methods (`mtu`, `up`) are available on all variants.
-/// Kind-specific methods are only available after transitioning:
+/// Create a link. Pick its kind with [`bridge`](Self::bridge),
+/// [`dummy`](Self::dummy) or [`vlan`](Self::vlan); `apply` doesn't accept
+/// a `NewLink` until it has one. [`mtu`](Self::mtu) and [`up`](Self::up)
+/// work on every kind.
 ///
 /// ```no_run
-/// use netlink_arena::rtnetlink::link::{GetLink, NewLink, SetLink};
-/// use netlink_arena::{Bump, Netlink};
-///
-/// # fn main() -> Result<(), netlink_arena::error::Error> {
-/// let mut netlink = Netlink::new()?;
-/// let arena = Bump::new();
-///
+/// # use netlink_arena::rtnetlink::link::{GetLink, NewLink, SetLink};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
 /// // Bridge with VLAN filtering, created up.
 /// netlink.apply(&NewLink::new("br0").bridge().vlan_filtering(true).up())?;
 ///
@@ -453,8 +507,7 @@ pub struct Vlan {
 /// netlink.apply(&NewLink::new("br0.100").vlan(br0.index, 100))?;
 /// let vlan = netlink.get(&arena, &GetLink::by_name("br0.100"))?.expect("created above");
 /// netlink.apply(&SetLink::new(vlan.index).up())?;
-/// # Ok(())
-/// # }
+/// # Ok::<(), netlink_arena::error::Error>(())
 /// ```
 pub struct NewLink<'a, K = Generic> {
     name: &'a str,
@@ -649,6 +702,20 @@ impl Request for NewLink<'_, Vlan> {
 }
 
 /// Builder for RTM_SETLINK (modify existing interface) requests.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::link::{GetLink, SetLink};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+/// netlink.apply(&SetLink::new(eth0.index).mtu(9000).up())?;
+///
+/// // Make eth0 a port of br0.
+/// let br0 = netlink.get(&arena, &GetLink::by_name("br0"))?.expect("br0 exists");
+/// netlink.apply(&SetLink::new(eth0.index).controller(br0.index))?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 #[derive(Debug)]
 pub struct SetLink {
     index: u32,
@@ -741,6 +808,16 @@ pub const RTM_SETLINK: u16 = 19;
 /// which the kernel treats as a modify of the existing device (what
 /// `ip link set dev br0 type bridge ...` does). Member ports, MAC, and
 /// addresses are untouched.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::link::{GetLink, SetBridge};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let br0 = netlink.get(&arena, &GetLink::by_name("br0"))?.expect("br0 exists");
+/// netlink.apply(&SetBridge::new(br0.index).vlan_filtering(true))?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 #[derive(Debug)]
 pub struct SetBridge {
     index: u32,
@@ -795,6 +872,16 @@ impl Request for SetBridge {
 }
 
 /// RTM_DELLINK: delete the link with this index.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::link::{DeleteLink, GetLink};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let br0 = netlink.get(&arena, &GetLink::by_name("br0"))?.expect("br0 exists");
+/// netlink.apply(&DeleteLink { index: br0.index })?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DeleteLink {
     pub index: u32,
 }

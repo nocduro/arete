@@ -1,5 +1,7 @@
-// RTM_GETADDR: parse IP addresses per interface.
-//
+//! IP addresses: [`DumpAddrs`] for every interface, [`GetAddrs`] for one.
+//! Each address is one [`AddrInfo`], so an interface with several
+//! addresses appears several times.
+
 // Each RTM_NEWADDR message contains an IfAddrMsg header followed by
 // attributes describing one IP address assignment. A dump returns one
 // message per address, so interfaces with multiple addresses produce
@@ -120,6 +122,21 @@ pub struct AddrInfo<'a> {
 
 /// RTM_GETADDR dump: every address on every interface, both families.
 /// The kernel returns one RTM_NEWADDR per address.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::address::DumpAddrs;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// for addr in netlink.get(&arena, &DumpAddrs)? {
+///     // `local` is the interface's own address; on point-to-point links
+///     // `address` is the peer's, so prefer `local`.
+///     if let Some(ip) = addr.local.or(addr.address) {
+///         println!("index {} has {ip}/{}", addr.index, addr.prefix_len);
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpAddrs;
 
 impl Request for DumpAddrs {
@@ -149,6 +166,21 @@ impl Request for DumpAddrs {
 /// (NETLINK_GET_STRICT_CHK, which our sockets enable). Still a dump
 /// (NLM_F_DUMP) because an interface can have multiple addresses: no
 /// addresses is just NLMSG_DONE, no such interface is ENODEV.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::address::GetAddrs;
+/// # use netlink_arena::rtnetlink::link::GetLink;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+/// for addr in netlink.get(&arena, &GetAddrs { index: eth0.index })? {
+///     if let Some(ip) = addr.local.or(addr.address) {
+///         println!("eth0 has {ip}/{}", addr.prefix_len);
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct GetAddrs {
     pub index: u32,
 }

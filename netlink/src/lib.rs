@@ -3,33 +3,62 @@
 //! caller-owned `bumpalo` arena, so a dump costs a handful of heap
 //! allocations regardless of its size.
 //!
+//! Netlink is how programs ask the Linux kernel about its network state
+//! and change it; `ip`, `bridge` and `ethtool` are netlink clients. It
+//! has several parts, each a module here:
+//!
+//! - [`rtnetlink`]: interfaces, addresses, routes, neighbours and bridge
+//!   VLANs (what `ip` and `bridge` use).
+//! - [`ethtool`]: per-port speed, duplex, autoneg and FEC (what `ethtool`
+//!   uses).
+//! - [`devlink`]: the device behind the interfaces, used here to split
+//!   and unsplit ports.
+//!
 //! Every request is a value implementing [`Request`]; [`Netlink`] sends it
 //! and parses the reply into an arena:
 //!
 //! ```no_run
 //! use netlink_arena::{Bump, Netlink};
-//! use netlink_arena::rtnetlink::link::{DumpLinks, SetLink};
+//! use netlink_arena::rtnetlink::link::{DumpLinks, GetLink, SetLink};
 //!
 //! # fn main() -> Result<(), netlink_arena::error::Error> {
 //! let mut netlink = Netlink::new()?;
 //! let arena = Bump::new();
+//!
+//! // Read: list every interface.
 //! let links = netlink.get(&arena, &DumpLinks)?;
 //! for link in &links {
-//!     netlink.apply(&SetLink::new(link.index).up())?;
+//!     println!("{} {}", link.index, link.name);
 //! }
+//!
+//! // Change: set eth0's MTU. Needs root.
+//! let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+//! netlink.apply(&SetLink::new(eth0.index).mtu(9000))?;
 //! # Ok(())
 //! # }
 //! ```
 //!
+//! An arena is one block of memory, freed all at once when it is dropped.
+//! Replies borrow from it, so they can't outlive `arena`: copy out what
+//! you need to keep (an index, `name.to_string()`).
+//!
+//! Interfaces are identified by an interface index (ifindex), a number
+//! the kernel assigns; replies carry it, not the name. Look a name up
+//! with [`GetLink::by_name`], or an index in a link dump with
+//! [`LinkDump::by_index`].
+//!
 //! # What to send
 //!
-//! Reading: send with [`Netlink::get`]. A dump returns every object of its
-//! kind; a get returns one, or `None` if it doesn't exist.
+//! Reading: send with [`Netlink::get`]; it needs no privileges. A dump
+//! returns every object of its kind. A get returns one, or `None` if it
+//! doesn't exist; [`GetAddrs`] and [`GetNeighbours`] return the list for
+//! one interface, and fail with ENODEV if there is no such interface.
 //!
 //! | I want… | Send | `get` returns |
 //! |---|---|---|
 //! | every interface | [`DumpLinks`] | [`LinkDump`] |
 //! | one interface | [`GetLink::by_name`], [`GetLink::by_index`] | `Option<`[`LinkInfo`]`>` |
+//! | an interface's MAC, MTU, state or byte/packet counters | [`DumpLinks`] or [`GetLink`] | fields of [`LinkInfo`] (`mac`, `mtu`, `oper_state`, `stats`) |
 //! | IP addresses | [`DumpAddrs`], or [`GetAddrs`] for one interface | `&[`[`AddrInfo`]`]` |
 //! | routes | [`DumpRoutes`] | `&[`[`RouteInfo`]`]` |
 //! | ARP / NDP neighbours | [`DumpNeighbours`], or [`GetNeighbours`] for one interface | `&[`[`NeighInfo`]`]` |
@@ -38,13 +67,15 @@
 //! | FEC settings | [`DumpFec`], [`GetFec`] | `&[`[`EthtoolFec`]`]`, `Option<`[`EthtoolFec`]`>` |
 //! | devlink devices and ports | [`DumpDevlinkDevices`], [`DumpDevlinkPorts`], [`GetDevlinkPort`] | `&[`[`DevlinkHandle`]`]`, `&[`[`DevlinkPort`]`]`, `Option<`[`DevlinkPort`]`>` |
 //!
-//! Changing: send with [`Netlink::apply`], which waits for the kernel to
-//! accept the change or refuse it with [`Error::Kernel`].
+//! Changing: send with [`Netlink::apply`]; it needs root (CAP_NET_ADMIN).
+//! It waits for the kernel to accept the change or refuse it with
+//! [`Error::Kernel`].
 //!
 //! | I want to… | Send |
 //! |---|---|
 //! | create a bridge, vlan or dummy link | [`NewLink::new`] then `.bridge()`, `.vlan(parent, vid)` or `.dummy()` |
-//! | set a link up or down, its MTU, or its bridge | [`SetLink`] |
+//! | set a link up or down, or its MTU | [`SetLink`] |
+//! | add a link to a bridge, or remove it | [`SetLink`] with `.controller(bridge)` or `.nomaster()` |
 //! | turn bridge VLAN filtering on or off | [`SetBridge`] |
 //! | delete a link | [`DeleteLink`] |
 //! | add or remove bridge VLANs | [`AddBridgeVlans`], [`DelBridgeVlans`] |
@@ -54,7 +85,8 @@
 //!
 //! Anything else: implement [`Request`] (or
 //! [`GenlCommand`](genetlink::GenlCommand)) for your own struct. The
-//! `examples/` directory has complete programs for most rows above.
+//! [examples directory](https://github.com/nocduro/netlink_arena/tree/master/examples)
+//! has complete programs for most rows above.
 //!
 //! [`DumpLinks`]: rtnetlink::link::DumpLinks
 //! [`LinkInfo`]: rtnetlink::link::LinkInfo
@@ -66,6 +98,8 @@
 //! [`DevlinkHandle`]: devlink::DevlinkHandle
 //! [`DevlinkPort`]: devlink::port::DevlinkPort
 //! [`LinkDump`]: rtnetlink::link::LinkDump
+//! [`LinkDump::by_index`]: rtnetlink::link::LinkDump::by_index
+//! [`GetLink`]: rtnetlink::link::GetLink
 //! [`GetLink::by_name`]: rtnetlink::link::GetLink::by_name
 //! [`GetLink::by_index`]: rtnetlink::link::GetLink::by_index
 //! [`DumpAddrs`]: rtnetlink::address::DumpAddrs
@@ -83,16 +117,30 @@
 //! [`DumpDevlinkDevices`]: devlink::dev::DumpDevlinkDevices
 //! [`DumpDevlinkPorts`]: devlink::port::DumpDevlinkPorts
 //! [`GetDevlinkPort`]: devlink::port::GetDevlinkPort
-//! [`NewLink::new`]: rtnetlink::link::NewLink::new
+//! [`NewLink::new`]: rtnetlink::link::NewLink
 //! [`SetLink`]: rtnetlink::link::SetLink
 //! [`SetBridge`]: rtnetlink::link::SetBridge
 //! [`DeleteLink`]: rtnetlink::link::DeleteLink
 //! [`AddBridgeVlans`]: rtnetlink::bridge_vlan::AddBridgeVlans
 //! [`DelBridgeVlans`]: rtnetlink::bridge_vlan::DelBridgeVlans
 //! [`SetLinkModes`]: ethtool::link_mode::SetLinkModes
-//! [`SetFec::new`]: ethtool::fec::SetFec::new
+//! [`SetFec::new`]: ethtool::fec::SetFec
 //! [`SplitPort`]: devlink::port::SplitPort
 //! [`UnsplitPort`]: devlink::port::UnsplitPort
+//!
+//! # Dependencies and features
+//!
+//! The only dependency is [`bumpalo`](https://crates.io/crates/bumpalo).
+//! The crate makes the socket syscalls itself, so it needs no `libc`
+//! crate or async runtime.
+//!
+//! The `serde` feature, off by default, derives `Serialize` for the reply
+//! types, e.g. to send them as JSON. To enable it:
+//!
+//! ```toml
+//! [dependencies]
+//! netlink_arena = { version = "0.1", features = ["serde"] }
+//! ```
 //!
 //! # Platform support
 //!
@@ -124,8 +172,8 @@ use crate::error::Error;
 use crate::genetlink::{GENL_CTRL_NAME, GENL_ID_CTRL, ResolveFamily, parse_family_id};
 use crate::transport::sync_socket::NetlinkSocket;
 
-/// An rtnetlink socket and a generic-netlink socket, plus the generic
-/// family ids resolved so far.
+/// The handle every request is sent through. Open one and keep it for
+/// the life of the program.
 pub struct Netlink {
     route: NetlinkSocket,
     genl: NetlinkSocket,

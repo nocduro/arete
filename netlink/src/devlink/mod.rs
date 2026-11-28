@@ -1,28 +1,28 @@
-// Devlink via generic netlink: device handles and physical port control.
-//
-// Devlink is the kernel's device-level (as opposed to netdev-level)
-// interface to a NIC or switch ASIC. This crate uses it for port
-// splitting: breaking one physical port into several lower-lane ports
-// (a 100G QSFP28 into 4x25G) and joining them back.
-//
-// The model, once, for the whole module:
-//
-// - A devlink *device* is identified by a handle: bus name + device
-//   name, e.g. `pci` / `0000:03:00.0`. Every request that addresses a
-//   device or a port starts with those two attributes.
-// - A devlink *port* is addressed by handle + `port_index`, an opaque
-//   driver-assigned u32. It is neither the front-panel number nor the
-//   netdev ifindex — both are separate attributes on the port. Any
-//   split/unsplit request must use `port_index`.
-// - Splitting a port destroys its netdev and creates one per subport
-//   (mlxsw names them `swp1s0..swp1s3`); unsplitting reverses that.
-//   Netdev ifindexes are not preserved across either. Re-dump ports
-//   and links afterwards rather than reusing stale indexes.
-// - The kernel validates split requests: the port must be `splittable`
-//   and `count` must be a power of two in `2..=lanes`; anything else is
-//   EINVAL. Drivers may reject more (mlxsw: neighbouring port in use).
-//
-// Constants are stable kernel ABI from <linux/devlink.h>.
+//! Devlink via generic netlink: device handles and physical port control.
+//!
+//! Devlink is the kernel's device-level (as opposed to netdev-level)
+//! interface to a NIC or switch ASIC. This crate uses it for port
+//! splitting: breaking one physical port into several lower-lane ports
+//! (a 100G QSFP28 into 4x25G) and joining them back.
+//!
+//! How devlink addresses things:
+//!
+//! - A devlink *device* is identified by a handle: bus name + device
+//!   name, e.g. `pci` / `0000:03:00.0`. Every request that addresses a
+//!   device or a port starts with those two attributes.
+//! - A devlink *port* is addressed by handle + `port_index`, an opaque
+//!   driver-assigned u32. It is neither the front-panel number nor the
+//!   netdev ifindex — both are separate attributes on the port. Any
+//!   split/unsplit request must use `port_index`.
+//! - Splitting a port destroys its netdev and creates one per subport
+//!   (mlxsw names them `swp1s0..swp1s3`); unsplitting reverses that.
+//!   Netdev ifindexes are not preserved across either. Re-dump ports
+//!   and links afterwards rather than reusing stale indexes.
+//! - The kernel validates split requests: the port must be `splittable`
+//!   and `count` must be a power of two in `2..=lanes`; anything else is
+//!   EINVAL. Drivers may reject more (mlxsw: neighbouring port in use).
+//!
+//! Constants are stable kernel ABI from `<linux/devlink.h>`.
 
 pub mod dev;
 pub mod port;

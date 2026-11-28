@@ -1,6 +1,6 @@
-// Ethtool link mode dump via generic netlink.
-// Parses speed, duplex, autoneg, lanes, and the supported/advertised
-// link-mode speeds per interface.
+//! Ethtool link modes: speed, duplex, autoneg, lanes, and the speeds a
+//! port supports and advertises. Read them with [`DumpLinkModes`] or
+//! [`GetLinkModes`]; change them with [`SetLinkModes`].
 
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BVec;
@@ -310,6 +310,22 @@ fn parse_linkmode_message<'a>(
 
 /// ETHTOOL_MSG_LINKMODES_GET dump: link modes of every interface, with
 /// compact bitsets.
+///
+/// ```no_run
+/// # use netlink_arena::ethtool::link_mode::DumpLinkModes;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let ports = netlink.get(&arena, &DumpLinkModes)?;
+/// for port in &ports {
+///     match port.speed {
+///         Some(mbps) => println!("{}: {mbps} Mb/s", port.dev_name),
+///         // No speed while the link is down.
+///         None => println!("{}: down", port.dev_name),
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpLinkModes;
 
 impl GenlCommand for DumpLinkModes {
@@ -333,6 +349,21 @@ impl GenlCommand for DumpLinkModes {
 
 /// ETHTOOL_MSG_LINKMODES_GET for one interface, with compact bitsets. The
 /// kernel returns one reply, or ENODEV.
+///
+/// ```no_run
+/// # use netlink_arena::ethtool::link_mode::GetLinkModes;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// use netlink_arena::types::Target;
+///
+/// let req = GetLinkModes { target: Target::Name("eth0") };
+/// if let Some(eth0) = netlink.get(&arena, &req)? {
+///     let speed = eth0.speed.map_or("unknown".to_string(), |mbps| format!("{mbps} Mb/s"));
+///     println!("eth0: {speed}, autoneg {}", eth0.autoneg);
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct GetLinkModes<'a> {
     pub target: Target<'a>,
 }
@@ -393,6 +424,30 @@ pub const MAX_ADVERTISE_BITS: usize = (u16::MAX as usize - 2 * NL_ATTR_HEADER_SI
 /// ETHTOOL_MSG_LINKMODES_SET for one interface by index. NLM_F_ACK is
 /// required (see its doc). The kernel no-ops a request identical to the
 /// current state; on a real change drivers like mlxsw bounce the port.
+///
+/// ```no_run
+/// # use netlink_arena::ethtool::link_mode::{GetLinkModes, SetLinkModes};
+/// # use netlink_arena::rtnetlink::link::GetLink;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// use netlink_arena::ethtool::link_mode::LinkModesConfig;
+/// use netlink_arena::types::Target;
+///
+/// let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+///
+/// // Force 10G with autoneg off.
+/// let config = LinkModesConfig::Forced { speed_mbps: 10_000 };
+/// netlink.apply(&SetLinkModes { index: eth0.index, config })?;
+///
+/// // Back to autoneg, advertising every speed the port supports.
+/// let modes = netlink
+///     .get(&arena, &GetLinkModes { target: Target::Index(eth0.index) })?
+///     .expect("eth0 has link modes");
+/// let config = LinkModesConfig::Auto { advertise: modes.supported_speed_bits };
+/// netlink.apply(&SetLinkModes { index: eth0.index, config })?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct SetLinkModes<'a> {
     pub index: u32,
     pub config: LinkModesConfig<'a>,

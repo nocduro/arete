@@ -1,5 +1,5 @@
-// Netlink message framing: headers, attributes, message iteration.
-// All constants are stable kernel ABI from <linux/netlink.h>.
+//! Netlink message framing: headers, attributes, message iteration.
+//! All constants are stable kernel ABI from `<linux/netlink.h>`.
 
 use std::mem::size_of;
 

@@ -1,9 +1,9 @@
-// Ethtool FEC (Forward Error Correction) via generic netlink.
-//
-// Queries ETHTOOL_MSG_FEC_GET to determine the active FEC encoding and
-// which modes are configured on each interface. FEC is critical on
-// high-speed links (25G+) where bit error rates require correction.
-//
+//! Ethtool FEC (Forward Error Correction) via generic netlink.
+//!
+//! Queries ETHTOOL_MSG_FEC_GET to determine the active FEC encoding and
+//! which modes are configured on each interface. FEC is critical on
+//! high-speed links (25G+) where bit error rates require correction.
+
 // The kernel response contains:
 //   ETHTOOL_A_FEC_HEADER  — nested ethtool header (dev_name, dev_index)
 //   ETHTOOL_A_FEC_MODES   — bitset of configured FEC modes (verbose form)
@@ -155,6 +155,18 @@ fn parse_fec_message<'a>(arena: &'a Bump, payload: &[u8]) -> Result<EthtoolFec<'
 
 /// ETHTOOL_MSG_FEC_GET dump: FEC settings of every interface that
 /// supports FEC.
+///
+/// ```no_run
+/// # use netlink_arena::ethtool::fec::DumpFec;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// for fec in netlink.get(&arena, &DumpFec)? {
+///     let name = fec.dev_name.unwrap_or("?");
+///     println!("{name}: active {:?}, configured {:?}", fec.active, fec.modes);
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpFec;
 
 impl GenlCommand for DumpFec {
@@ -171,6 +183,19 @@ impl GenlCommand for DumpFec {
 
 /// ETHTOOL_MSG_FEC_GET for one interface. The kernel returns one reply,
 /// or ENODEV / EOPNOTSUPP.
+///
+/// ```no_run
+/// # use netlink_arena::ethtool::fec::GetFec;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// use netlink_arena::types::Target;
+///
+/// if let Some(fec) = netlink.get(&arena, &GetFec { target: Target::Name("eth0") })? {
+///     println!("eth0: active {:?}, auto {:?}", fec.active, fec.auto_mode);
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct GetFec<'a> {
     pub target: Target<'a>,
 }
@@ -212,6 +237,17 @@ pub enum FecConfig {
 ///
 /// `FecConfig::Manual(mode)` sets that mode and disables auto;
 /// `FecConfig::Auto` enables auto and clears manual modes.
+///
+/// ```no_run
+/// # use netlink_arena::ethtool::fec::SetFec;
+/// # use netlink_arena::Netlink;
+/// # let mut netlink = Netlink::new()?;
+/// use netlink_arena::ethtool::fec::{FecConfig, FecMode};
+///
+/// netlink.apply(&SetFec::new("eth0", FecConfig::Manual(FecMode::Rs))?)?;
+/// netlink.apply(&SetFec::new("eth0", FecConfig::Auto)?)?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct SetFec<'a> {
     name: &'a str,
     /// Kernel bitset name of the manual mode; `None` means auto.

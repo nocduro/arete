@@ -1,5 +1,5 @@
-// Generic netlink: family resolution (CTRL_CMD_GETFAMILY).
-// Used to discover the family ID for ethtool before sending ethtool commands.
+//! Generic netlink: family resolution (CTRL_CMD_GETFAMILY).
+//! Used to discover the family ID for ethtool before sending ethtool commands.
 
 use std::mem::size_of;
 

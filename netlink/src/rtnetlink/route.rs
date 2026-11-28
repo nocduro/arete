@@ -1,5 +1,9 @@
-// RTM_GETROUTE: parse the kernel routing table.
-//
+//! Routes: [`DumpRoutes`] returns every route in every table, IPv4 and
+//! IPv6. `ip route` shows the IPv4 routes with `table ==` [`RT_TABLE_MAIN`].
+//!
+//! Multipath (ECMP) next hops, which the kernel sends in RTA_MULTIPATH,
+//! are not parsed: a multipath route has no `gateway` or `oif` here.
+
 // Each RTM_NEWROUTE message contains an RtMsg header followed by
 // attributes describing one route entry. A dump returns one message
 // per route across all routing tables.
@@ -145,11 +149,12 @@ pub struct RouteInfo {
     pub table: u32,
     /// Destination network address. None for the default route (dst_len == 0).
     pub dst: Option<IpAddr>,
-    /// Next-hop gateway address. None for directly connected routes.
+    /// Next-hop gateway address. None for directly connected routes, and
+    /// for multipath routes (their next hops are not parsed).
     pub gateway: Option<IpAddr>,
     /// Preferred source address for this route.
     pub prefsrc: Option<IpAddr>,
-    /// Output interface index.
+    /// Output interface index. None for multipath routes.
     pub oif: Option<u32>,
     /// Input interface index (for policy routing).
     pub iif: Option<u32>,
@@ -161,6 +166,20 @@ pub struct RouteInfo {
 
 /// RTM_GETROUTE dump: every route in every table, both families. Filter
 /// by `table`, `route_type`, or `family` on the parsed results.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::route::{DumpRoutes, RT_TABLE_MAIN};
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// for route in netlink.get(&arena, &DumpRoutes)? {
+///     // The default route has no destination.
+///     if route.table == RT_TABLE_MAIN && route.dst.is_none() {
+///         println!("default via {:?} out index {:?}", route.gateway, route.oif);
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpRoutes;
 
 impl Request for DumpRoutes {

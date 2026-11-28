@@ -1,7 +1,7 @@
-// Netlink attribute iteration. `attrs(data)` walks a chain of
-// attributes and yields each one as an `Attr` that borrows the reply
-// bytes, so a parser can hold a payload slice for as long as the reply
-// lives, and can walk a nested chain whenever it likes.
+//! Netlink attribute iteration. `attrs(data)` walks a chain of
+//! attributes and yields each one as an `Attr` that borrows the reply
+//! bytes, so a parser can hold a payload slice for as long as the reply
+//! lives, and can walk a nested chain whenever it likes.
 
 use bumpalo::Bump;
 

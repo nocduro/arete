@@ -1,9 +1,11 @@
-// Bridge VLAN dump: RTM_GETLINK with AF_BRIDGE + RTEXT_FILTER_BRVLAN.
-//
-// This is a separate request from the normal link dump. The kernel only
-// includes IFLA_AF_SPEC with bridge VLAN entries when the request uses
-// AF_BRIDGE family and sets the RTEXT_FILTER_BRVLAN ext mask.
-//
+//! Bridge VLAN membership: which VLANs each bridge port carries, tagged or
+//! untagged. Read with [`DumpBridgeVlans`]; change with [`AddBridgeVlans`]
+//! and [`DelBridgeVlans`].
+//!
+//! This is a separate request from the normal link dump. The kernel only
+//! includes IFLA_AF_SPEC with bridge VLAN entries when the request uses
+//! AF_BRIDGE family and sets the RTEXT_FILTER_BRVLAN ext mask.
+
 // Wire format of each VLAN entry (IFLA_BRIDGE_VLAN_INFO):
 //   struct bridge_vlan_info {
 //       __u16 flags;   // BRIDGE_VLAN_INFO_PVID, BRIDGE_VLAN_INFO_UNTAGGED, etc.
@@ -100,6 +102,20 @@ impl<'a> IntoIterator for &BridgeVlanDump<'a> {
 // --- Request building ---
 
 /// RTM_GETLINK dump with AF_BRIDGE and the BRVLAN filter: every port's VLANs.
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let ports = netlink.get(&arena, &DumpBridgeVlans)?;
+/// for port in &ports {
+///     for vlan in port.vlans {
+///         println!("index {} vlan {} untagged={}", port.index, vlan.vid, vlan.is_untagged());
+///     }
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpBridgeVlans;
 
 impl Request for DumpBridgeVlans {
@@ -206,6 +222,25 @@ fn write_vlan_info(buf: &mut Vec<u8>, vid: u16, flags: u16) {
 /// to also apply it to the bridge device itself. With `on_self` true the
 /// addressed device's own entries are edited — required when `index` *is*
 /// the bridge (see [`BRIDGE_FLAGS_SELF`]).
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::bridge_vlan::AddBridgeVlans;
+/// # use netlink_arena::rtnetlink::link::GetLink;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// use netlink_arena::types::BridgeVlanEntry;
+///
+/// // eth0 is a port of a VLAN-filtering bridge.
+/// let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+/// netlink.apply(&AddBridgeVlans {
+///     index: eth0.index,
+///     // Untagged in VLAN 10, tagged in VLAN 20.
+///     vlans: &[BridgeVlanEntry::access(10), BridgeVlanEntry::trunk_tagged(20)],
+///     on_self: false,
+/// })?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct AddBridgeVlans<'a> {
     pub index: u32,
     pub vlans: &'a [BridgeVlanEntry],
@@ -250,6 +285,17 @@ impl Request for AddBridgeVlans<'_> {
 /// RTM_DELLINK removing one or more VLANs from a bridge port (`on_self`
 /// false) or from the addressed device's own entries (`on_self` true —
 /// the bridge-device case, see [`BRIDGE_FLAGS_SELF`]).
+///
+/// ```no_run
+/// # use netlink_arena::rtnetlink::bridge_vlan::DelBridgeVlans;
+/// # use netlink_arena::rtnetlink::link::GetLink;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// let eth0 = netlink.get(&arena, &GetLink::by_name("eth0"))?.expect("eth0 exists");
+/// netlink.apply(&DelBridgeVlans { index: eth0.index, vids: &[20], on_self: false })?;
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DelBridgeVlans<'a> {
     pub index: u32,
     pub vids: &'a [u16],

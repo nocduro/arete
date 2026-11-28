@@ -1,5 +1,5 @@
-// Devlink device dump (DEVLINK_CMD_GET): the handles of every devlink
-// device on the system.
+//! Devlink device dump (DEVLINK_CMD_GET): the handles of every devlink
+//! device on the system.
 
 use bumpalo::Bump;
 
@@ -11,6 +11,18 @@ use crate::netlink::*;
 // --- Requests ---
 
 /// DEVLINK_CMD_GET dump: every devlink device.
+///
+/// ```no_run
+/// # use netlink_arena::devlink::dev::DumpDevlinkDevices;
+/// # use netlink_arena::{Bump, Netlink};
+/// # let mut netlink = Netlink::new()?;
+/// # let arena = Bump::new();
+/// for dev in netlink.get(&arena, &DumpDevlinkDevices)? {
+///     // e.g. pci/0000:01:00.0
+///     println!("{}/{}", dev.bus_name, dev.dev_name);
+/// }
+/// # Ok::<(), netlink_arena::error::Error>(())
+/// ```
 pub struct DumpDevlinkDevices;
 
 impl GenlCommand for DumpDevlinkDevices {
