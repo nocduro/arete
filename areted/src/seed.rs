@@ -1,15 +1,18 @@
-//! First-boot seed: translate `arete-config.txt` into `config.json`.
+//! Boot-time config: `config.json` on the config partition, applied to
+//! `/etc` every boot.
 //!
-//! Runs from the `arete-firstboot` service before hostname, networking
-//! and dhcpcd, so a config file dropped on the config partition takes
-//! effect the same boot. The flow:
+//! Runs from the `arete-firstboot` service before hostname, networking,
+//! dhcpcd and sshd. The root filesystem is a fresh overlay each boot, so
+//! `/etc` is rebuilt from `config.json` every time. The flow:
 //!
-//! 1. parse the hand written seed file tolerantly;
-//! 2. merge it into `config.json`, SSH keys included, carrying every
-//!    unmodelled field through verbatim;
-//! 3. converge `/etc` and root's authorized_keys by calling the
-//!    daemon's own system apply;
-//! 4. rename the seed to `.applied` with secrets redacted.
+//! 1. copy the image's default `config.json` to the config partition if
+//!    it has none;
+//! 2. if `arete-config.txt` is there, parse it tolerantly, merge it into
+//!    `config.json` (SSH keys included, every unmodelled field carried
+//!    through verbatim), and rename it to `.applied` with secrets
+//!    redacted;
+//! 3. converge `/etc` and root's authorized_keys with the daemon's own
+//!    system apply.
 //!
 //! Failure philosophy: only config.json trouble is fatal (an
 //! unparseable file is never overwritten, and no `.applied` rename
@@ -526,8 +529,41 @@ pub fn ensure_config(paths: &SeedPaths) -> Result<bool, SeedError> {
     Ok(true)
 }
 
-/// Run the whole seed flow. Returns the log lines (also useful to the
-/// tests); the binary prints them and appends them to the log file.
+/// Run the boot flow from the module doc: default config, seed, system
+/// apply. Returns the seed outcome and the log lines.
+pub fn boot(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
+    let mut log = Vec::new();
+    if ensure_config(paths)? {
+        log.push("config.json copied from the image default".into());
+    }
+    let (outcome, seed_log) = run(paths)?;
+    log.extend(seed_log);
+    log.push(apply_system(paths)?);
+    Ok((outcome, log))
+}
+
+/// Apply config.json's system section to `/etc` and root's ssh keys.
+/// Returns one log line; a failed apply is a warning, not an error.
+pub fn apply_system(paths: &SeedPaths) -> Result<String, SeedError> {
+    let json_path = paths.config_json();
+    let data = std::fs::read_to_string(&json_path).context(ReadConfigSnafu {
+        path: json_path.clone(),
+    })?;
+    let config: Config = serde_json::from_str(&data).context(InvalidMergedSnafu)?;
+    if !config.bootstrap.manage_system {
+        return Ok("manage_system is off — /etc left alone".into());
+    }
+    // No netlink here, deliberately: this only converges files (an
+    // unobserved kernel plans nothing vlan-shaped; the inband module
+    // doc). areted's boot reapply owns the vlans.
+    Ok(match config.system.apply(&paths.system_files(), None) {
+        Ok(()) => "applied hostname/hosts/shadow/ssh keys".into(),
+        Err(e) => format!("warning: system apply failed ({e}); areted will retry at startup"),
+    })
+}
+
+/// Merge `arete-config.txt` into config.json and mark it applied.
+/// Returns the log lines (also useful to the tests).
 pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
     let seed_path = paths.seed_file();
     let text = match std::fs::read_to_string(&seed_path) {
@@ -705,24 +741,6 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
         path: json_path.clone(),
     })?;
     log.push("config.json updated".into());
-
-    // --- Warning zone -------------------------------------------------
-    // /etc convergence degrades to a warning
-    // (failure philosophy, module doc).
-
-    if typed.bootstrap.manage_system {
-        // No netlink here, deliberately: the seed only converges files
-        // (an unobserved kernel plans nothing vlan-shaped; the inband
-        // module doc). areted's boot reapply owns the vlans.
-        match typed.system.apply(&paths.system_files(), None) {
-            Ok(()) => log.push("applied hostname/hosts/shadow".into()),
-            Err(e) => log.push(format!(
-                "warning: system apply failed ({e}); areted will retry at startup"
-            )),
-        }
-    } else {
-        log.push("manage_system is off — /etc left alone".into());
-    }
 
     if seed.mgmt_gateway6.is_some() {
         log.push(
@@ -1130,6 +1148,30 @@ mod tests {
         cleanup(&paths);
     }
 
+    /// The read-only root's case: no seed, an /etc reset to the image,
+    /// and config.json on the config partition holding the real state.
+    #[test]
+    fn boot_rebuilds_etc_from_config_json_without_a_seed() {
+        let paths = scratch("reboot");
+        let mut config: Value = serde_json::from_str(base_config_json()).unwrap();
+        config["system"]["hostname"] = json!("leaf-07");
+        config["system"]["ssh_authorized_keys"] = json!(["ssh-ed25519 AAAA a@b"]);
+        std::fs::write(paths.config_json(), config.to_string()).unwrap();
+
+        let (outcome, _) = boot(&paths).unwrap();
+
+        assert_eq!(outcome, Outcome::NoSeedFile);
+        assert_eq!(
+            std::fs::read_to_string(paths.path("etc/hostname")).unwrap(),
+            "leaf-07\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.path("root/.ssh/authorized_keys")).unwrap(),
+            "ssh-ed25519 AAAA a@b\n"
+        );
+        cleanup(&paths);
+    }
+
     /// The full flow: config.json merged (foreign fields intact), /etc
     /// converged through the daemon's own apply, secrets redacted in
     /// the audit copy, original seed gone.
@@ -1148,7 +1190,7 @@ mod tests {
         )
         .unwrap();
 
-        let (outcome, log) = run(&paths).unwrap();
+        let (outcome, log) = boot(&paths).unwrap();
         assert_eq!(outcome, Outcome::Applied, "{log:?}");
 
         let written = std::fs::read_to_string(paths.config_json()).unwrap();
@@ -1225,14 +1267,14 @@ mod tests {
         let paths = scratch("mac");
         std::fs::write(paths.config_json(), base_config_json()).unwrap();
         std::fs::write(paths.seed_file(), "PASSWORD=x\n").unwrap();
-        let (_, log) = run(&paths).unwrap();
+        let (_, log) = boot(&paths).unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
         assert_eq!(json["system"]["hostname"], "arete-ddeeff", "{log:?}");
 
         // Second run: hostname is no longer "arete", so it stays.
         std::fs::write(paths.seed_file(), "PASSWORD=y\n").unwrap();
-        run(&paths).unwrap();
+        boot(&paths).unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
         assert_eq!(json["system"]["hostname"], "arete-ddeeff");
@@ -1248,7 +1290,7 @@ mod tests {
         std::fs::write(paths.config_json(), "{ not json").unwrap();
         std::fs::write(paths.seed_file(), "HOSTNAME=leaf-01\n").unwrap();
 
-        let err = run(&paths).unwrap_err();
+        let err = boot(&paths).unwrap_err();
         assert!(
             matches!(err, SeedError::UnparseableConfig { .. }),
             "got {err}"
@@ -1275,7 +1317,7 @@ mod tests {
         .unwrap();
         std::fs::write(paths.seed_file(), "HOSTNAME=leaf-01\n").unwrap();
 
-        let (_, log) = run(&paths).unwrap();
+        let (_, log) = boot(&paths).unwrap();
 
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
@@ -1315,7 +1357,7 @@ mod tests {
         std::fs::write(paths.config_json(), factory_config_json()).unwrap();
         std::fs::write(paths.seed_file(), "MGMT_IFACE=swp1\nMGMT_IP=dhcp\n").unwrap();
 
-        let err = run(&paths).unwrap_err();
+        let err = boot(&paths).unwrap_err();
         assert!(matches!(err, SeedError::InvalidCross { .. }), "got {err}");
         assert_eq!(
             std::fs::read_to_string(paths.config_json()).unwrap(),
@@ -1341,7 +1383,7 @@ mod tests {
         std::fs::write(paths.config_json(), base_config_json()).unwrap();
         std::fs::write(paths.seed_file(), "MGMT_IFACE=bridge\n").unwrap();
 
-        let err = run(&paths).unwrap_err();
+        let err = boot(&paths).unwrap_err();
         assert!(matches!(err, SeedError::InvalidCross { .. }), "got {err}");
         assert!(paths.seed_file().exists());
 
@@ -1357,7 +1399,7 @@ mod tests {
         std::fs::write(paths.config_json(), factory_config_json()).unwrap();
         std::fs::write(paths.seed_file(), "MGMT_IFACE=bridge\nMGMT_IP=dhcp\n").unwrap();
 
-        let (_, log) = run(&paths).unwrap();
+        let (_, log) = boot(&paths).unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
         assert_eq!(
@@ -1385,11 +1427,11 @@ mod tests {
             "MGMT_IP=192.168.0.240/24\nMGMT_GATEWAY=192.168.0.1\n",
         )
         .unwrap();
-        run(&paths).unwrap();
+        boot(&paths).unwrap();
 
         // Second seed: DNS only.
         std::fs::write(paths.seed_file(), "DNS=10.0.0.53\n").unwrap();
-        run(&paths).unwrap();
+        boot(&paths).unwrap();
 
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
@@ -1401,7 +1443,7 @@ mod tests {
         // Third seed: gateway only — the "my default route is wrong"
         // recovery file, which used to be a silent no-op.
         std::fs::write(paths.seed_file(), "MGMT_GATEWAY=192.168.0.254\n").unwrap();
-        run(&paths).unwrap();
+        boot(&paths).unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
         let oob = &json["system"]["management"]["oob"];
@@ -1424,7 +1466,7 @@ mod tests {
         )
         .unwrap();
 
-        let (_, log) = run(&paths).unwrap();
+        let (_, log) = boot(&paths).unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
         let oob = &json["system"]["management"]["oob"];
@@ -1451,7 +1493,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&paths).unwrap();
+        boot(&paths).unwrap();
 
         let json: Value =
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();

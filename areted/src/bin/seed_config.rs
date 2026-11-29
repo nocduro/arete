@@ -1,37 +1,27 @@
-//! First-boot seed binary: apply /mnt/config/arete-config.txt.
+//! Boot-time config binary: default config.json, arete-config.txt seed,
+//! system apply.
 //!
 //! A thin main over [`areted::seed`], which owns the whole flow and its
-//! tests. Run by the arete-firstboot service before hostname,
-//! networking and dhcpcd; ARETE_ROOT prefixes every path for manual
-//! testing against a scratch directory.
+//! tests. Run every boot by the arete-firstboot service before
+//! hostname, networking, dhcpcd and sshd; ARETE_ROOT prefixes every path
+//! for manual testing against a scratch directory.
 
-use areted::seed::{Outcome, SeedPaths, ensure_config, run};
+use areted::seed::{Outcome, SeedPaths, boot};
 
 fn main() {
     let paths = match std::env::var("ARETE_ROOT") {
         Ok(root) if !root.is_empty() => SeedPaths::under(root),
         _ => SeedPaths::live(),
     };
-    match ensure_config(&paths) {
-        Ok(true) => {
-            let line = "config.json copied from the image default".to_string();
-            println!("seed: {line}");
-            append_log(&paths, &[line]);
-        }
-        Ok(false) => {}
-        Err(e) => {
-            eprintln!("seed: ERROR: {e}");
-            append_log(&paths, &[format!("ERROR: {e}")]);
-            std::process::exit(1);
-        }
-    }
-    match run(&paths) {
-        Ok((Outcome::NoSeedFile, _)) => {}
-        Ok((Outcome::Applied, log)) => {
+    match boot(&paths) {
+        Ok((outcome, log)) => {
             for line in &log {
                 println!("seed: {line}");
             }
-            append_log(&paths, &log);
+            // The log file records changes, not every routine boot.
+            if outcome == Outcome::Applied || log.len() > 1 {
+                append_log(&paths, &log);
+            }
         }
         Err(e) => {
             eprintln!("seed: ERROR: {e}");
