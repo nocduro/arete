@@ -5,14 +5,11 @@
 //! effect the same boot. The flow:
 //!
 //! 1. parse the hand written seed file tolerantly;
-//! 2. merge it into `config.json`, carrying every unmodelled field
-//!    through verbatim;
-//! 3. converge `/etc` by calling the daemon's own system apply
-//! 4. render `/etc/dhcpcd.conf` for non-default management addressing
-//!    (interim: these keys move into the config model when management
-//!    addressing lands there);
-//! 5. append SSH keys, rename the seed to `.applied` with secrets
-//!    redacted.
+//! 2. merge it into `config.json`, SSH keys included, carrying every
+//!    unmodelled field through verbatim;
+//! 3. converge `/etc` and root's authorized_keys by calling the
+//!    daemon's own system apply;
+//! 4. rename the seed to `.applied` with secrets redacted.
 //!
 //! Failure philosophy: only config.json trouble is fatal (an
 //! unparseable file is never overwritten, and no `.applied` rename
@@ -96,14 +93,6 @@ impl SeedPaths {
     /// first boot.
     fn default_config_json(&self) -> PathBuf {
         self.path("etc/areted/config.json")
-    }
-
-    fn ssh_dir(&self) -> PathBuf {
-        self.path("root/.ssh")
-    }
-
-    fn authorized_keys(&self) -> PathBuf {
-        self.path("root/.ssh/authorized_keys")
     }
 
     /// The MAC the fallback hostname derives from — eth0, matching the
@@ -636,6 +625,27 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
         log.push("root password hash set".into());
     }
 
+    if !seed.ssh_keys.is_empty() {
+        let keys = raw
+            .system
+            .rest
+            .entry("ssh_authorized_keys".to_string())
+            .or_insert_with(|| json!([]));
+        if !keys.is_array() {
+            log.push("warning: ssh_authorized_keys was not a list — replaced".into());
+            *keys = json!([]);
+        }
+        let list = keys.as_array_mut().expect("just made an array");
+        let mut added = 0;
+        for key in &seed.ssh_keys {
+            if !list.iter().any(|k| k.as_str() == Some(key.as_str())) {
+                list.push(json!(key));
+                added += 1;
+            }
+        }
+        log.push(format!("ssh authorized keys: {added} added"));
+    }
+
     if seed.wants_management() {
         // MGMT_IFACE's value picks the slot, and the seed owns only
         // that slot: a recovery seed supersedes the addressing on the
@@ -697,7 +707,7 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
     log.push("config.json updated".into());
 
     // --- Warning zone -------------------------------------------------
-    // /etc convergence, dhcpcd.conf and SSH keys degrade to warnings
+    // /etc convergence degrades to a warning
     // (failure philosophy, module doc).
 
     if typed.bootstrap.manage_system {
@@ -721,13 +731,6 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
         );
     }
 
-    if !seed.ssh_keys.is_empty() {
-        match apply_ssh_keys(paths, &seed.ssh_keys) {
-            Ok(added) => log.push(format!("ssh authorized keys: {added} added")),
-            Err(e) => log.push(format!("warning: ssh keys failed: {e}")),
-        }
-    }
-
     // --- Mark applied -------------------------------------------------
     // Rename, not delete: an audit trail with secrets redacted. On
     // failure the seed re-applies next boot — every step above is
@@ -742,38 +745,6 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
     }
 
     Ok((Outcome::Applied, log))
-}
-
-fn apply_ssh_keys(paths: &SeedPaths, keys: &[String]) -> std::io::Result<usize> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(paths.ssh_dir())?;
-    let existing = std::fs::read_to_string(paths.authorized_keys()).unwrap_or_default();
-    let mut added = 0;
-    let mut out = existing.clone();
-    for key in keys {
-        if !existing.lines().any(|l| l.trim() == key.as_str()) {
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str(key);
-            out.push('\n');
-            added += 1;
-        }
-    }
-    if added > 0 {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(paths.authorized_keys())?;
-        file.write_all(out.as_bytes())?;
-    }
-    Ok(added)
 }
 
 #[derive(Debug, Snafu)]
@@ -1235,7 +1206,7 @@ mod tests {
 
         // Keys landed; audit copy redacted; original gone.
         assert!(
-            std::fs::read_to_string(paths.authorized_keys())
+            std::fs::read_to_string(paths.path("root/.ssh/authorized_keys"))
                 .unwrap()
                 .contains("ssh-ed25519 AAAA a@b"),
         );
@@ -1468,11 +1439,11 @@ mod tests {
     }
 
     #[test]
-    fn ssh_keys_append_without_duplicating() {
+    fn ssh_keys_merge_into_config_without_duplicating() {
         let paths = scratch("ssh");
-        std::fs::write(paths.config_json(), base_config_json()).unwrap();
-        std::fs::create_dir_all(paths.ssh_dir()).unwrap();
-        std::fs::write(paths.authorized_keys(), "ssh-ed25519 AAAA a@b\n").unwrap();
+        let mut config: Value = serde_json::from_str(base_config_json()).unwrap();
+        config["system"]["ssh_authorized_keys"] = json!(["ssh-ed25519 AAAA a@b"]);
+        std::fs::write(paths.config_json(), config.to_string()).unwrap();
         std::fs::write(
             paths.seed_file(),
             "SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA a@b\n\
@@ -1482,9 +1453,14 @@ mod tests {
 
         run(&paths).unwrap();
 
-        let keys = std::fs::read_to_string(paths.authorized_keys()).unwrap();
-        assert_eq!(keys.matches("AAAA").count(), 1, "no duplicate");
-        assert!(keys.contains("BBBB"));
+        let json: Value =
+            serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
+        assert_eq!(
+            json["system"]["ssh_authorized_keys"],
+            json!(["ssh-ed25519 AAAA a@b", "ssh-ed25519 BBBB c@d"])
+        );
+        let keys = std::fs::read_to_string(paths.path("root/.ssh/authorized_keys")).unwrap();
+        assert_eq!(keys, "ssh-ed25519 AAAA a@b\nssh-ed25519 BBBB c@d\n");
 
         cleanup(&paths);
     }

@@ -329,6 +329,7 @@ mod tests {
             live_hostname: desired.hostname.clone(),
             hosts: render_hosts(desired),
             root_hash: None,
+            authorized_keys: String::new(),
             dhcpcd_conf: render_dhcpcd_conf(desired).unwrap_or_default(),
             links: observed(&[], &[]),
         }

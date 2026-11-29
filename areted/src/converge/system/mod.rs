@@ -35,7 +35,7 @@ use crate::config::system::SystemConfig;
 use crate::persist::atomic_write;
 
 pub use inband::{LinkState, ObservedBridge, ObservedVlan};
-pub use render::{render_dhcpcd_conf, render_hosts};
+pub use render::{render_authorized_keys, render_dhcpcd_conf, render_hosts};
 
 use inband::{plan_inband, read_links, resolve_link, resolve_vlan_link, vlan_link_up};
 
@@ -89,6 +89,14 @@ impl SystemFiles {
         self.path("etc/dhcpcd.conf")
     }
 
+    fn ssh_dir(&self) -> PathBuf {
+        self.path("root/.ssh")
+    }
+
+    fn authorized_keys(&self) -> PathBuf {
+        self.path("root/.ssh/authorized_keys")
+    }
+
     /// Whether dhcpcd is running, by pidfile (verified location for
     /// dhcpcd 10 on the switch). Absent means "don't reload" — at seed
     /// time and in tests dhcpcd isn't up yet, and it reads the rendered
@@ -117,6 +125,8 @@ pub struct SystemState {
     /// Root's password field from `/etc/shadow`. None if the file or
     /// the root line is absent.
     pub root_hash: Option<String>,
+    /// Verbatim `/root/.ssh/authorized_keys`. Empty if absent.
+    pub authorized_keys: String,
     /// Verbatim `/etc/dhcpcd.conf`. Empty if absent.
     pub dhcpcd_conf: String,
     /// The netlink half, observed by [`read_current`] when it has a
@@ -133,6 +143,7 @@ pub enum SystemOp {
     SetHostname(String),
     WriteHosts(String),
     SetRootPassword(String),
+    WriteAuthorizedKeys(String),
     /// The bridge device itself joins `vid` (a `self` entry) — without
     /// it, tagged frames are never passed up to the vlan link the next
     /// op creates.
@@ -174,8 +185,9 @@ enum Phase {
     /// First: later ops (dhcpcd's DHCP option 12 in particular) want
     /// the new name already in place.
     Hostname = 0,
-    /// Independent of everything else; ordered only to be deterministic.
-    RootPassword = 1,
+    /// Root's password and ssh keys. Independent of everything else;
+    /// ordered only to be deterministic.
+    RootAccess = 1,
     /// The file lands before the vlan ops: a conf naming a link that
     /// doesn't exist yet is harmless, and a failed vlan op must not
     /// block the conf ("no hostages", config/mod.rs). Only the
@@ -195,7 +207,7 @@ impl SystemOp {
     fn phase(&self) -> Phase {
         match self {
             SystemOp::SetHostname(_) | SystemOp::WriteHosts(_) => Phase::Hostname,
-            SystemOp::SetRootPassword(_) => Phase::RootPassword,
+            SystemOp::SetRootPassword(_) | SystemOp::WriteAuthorizedKeys(_) => Phase::RootAccess,
             SystemOp::AddBridgeVid { .. }
             | SystemOp::CreateVlanLink { .. }
             | SystemOp::SetLinkUp { .. } => Phase::VlanCreate,
@@ -211,6 +223,7 @@ impl SystemOp {
             SystemOp::SetHostname(_) => "set_hostname",
             SystemOp::WriteHosts(_) => "write_hosts",
             SystemOp::SetRootPassword(_) => "set_root_password",
+            SystemOp::WriteAuthorizedKeys(_) => "write_authorized_keys",
             SystemOp::AddBridgeVid { .. } => "add_bridge_vid",
             SystemOp::CreateVlanLink { .. } => "create_vlan_link",
             SystemOp::SetLinkUp { .. } => "set_link_up",
@@ -229,6 +242,7 @@ impl std::fmt::Display for SystemOp {
             SystemOp::WriteHosts(_) => write!(f, "rewrite /etc/hosts"),
             // Never the hash itself: this line lands in the log.
             SystemOp::SetRootPassword(_) => write!(f, "set root password"),
+            SystemOp::WriteAuthorizedKeys(_) => write!(f, "rewrite root's authorized_keys"),
             SystemOp::AddBridgeVid { bridge, vid } => write!(f, "{bridge} joins vid {vid}"),
             SystemOp::CreateVlanLink { name, parent, vid } => {
                 write!(f, "create {name} (vlan {vid} on {parent})")
@@ -261,6 +275,13 @@ pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
         && actual.root_hash.as_deref() != Some(hash)
     {
         ops.push(SystemOp::SetRootPassword(hash.clone()));
+    }
+
+    if !desired.ssh_authorized_keys.is_empty() {
+        let keys = render_authorized_keys(desired);
+        if keys != actual.authorized_keys {
+            ops.push(SystemOp::WriteAuthorizedKeys(keys));
+        }
     }
 
     if let Some(rendered) = render_dhcpcd_conf(desired)
@@ -301,6 +322,7 @@ pub fn read_current(
         live_hostname: read_trimmed(&files.live_hostname())?,
         hosts: read_optional(&files.hosts())?,
         root_hash: root_hash_of(&read_optional(&files.shadow())?),
+        authorized_keys: read_optional(&files.authorized_keys())?,
         dhcpcd_conf: read_optional(&files.dhcpcd_conf())?,
         links,
     })
@@ -349,6 +371,7 @@ fn execute_op(
         }
         SystemOp::WriteHosts(contents) => write_file(&files.hosts(), contents.as_bytes()),
         SystemOp::SetRootPassword(hash) => set_root_password(files, hash),
+        SystemOp::WriteAuthorizedKeys(keys) => write_authorized_keys(files, keys),
         SystemOp::AddBridgeVid { bridge, vid } => {
             let netlink = need_netlink(netlink, op)?;
             let index = resolve_link(netlink, bridge)?.context(InterfaceNotFoundSnafu {
@@ -500,6 +523,19 @@ fn set_root_password(files: &SystemFiles, hash: &str) -> Result<(), SystemApplyE
     std::os::unix::fs::chown(&path, Some(meta.uid()), Some(meta.gid())).map_err(write_err)
 }
 
+/// Write root's authorized_keys, owner-only as sshd requires.
+fn write_authorized_keys(files: &SystemFiles, keys: &str) -> Result<(), SystemApplyError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = files.ssh_dir();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .context(WriteSnafu { path: dir })?;
+    let path = files.authorized_keys();
+    atomic_write(&path, keys.as_bytes(), 0o600).context(WriteSnafu { path })
+}
+
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SystemApplyError> {
     atomic_write(path, bytes, PUBLIC_MODE).context(WriteSnafu {
         path: path.to_owned(),
@@ -608,6 +644,7 @@ mod tests {
             live_hostname: "leaf-01".into(),
             hosts: render_hosts(&desired),
             root_hash: None,
+            authorized_keys: String::new(),
             dhcpcd_conf: String::new(),
             links: None,
         };
@@ -634,6 +671,7 @@ mod tests {
             live_hostname: "leaf-99".into(),
             hosts: render_hosts(&desired),
             root_hash: None,
+            authorized_keys: String::new(),
             dhcpcd_conf: String::new(),
             links: None,
         };
@@ -654,6 +692,7 @@ mod tests {
             live_hostname: "leaf-01".into(),
             hosts: "127.0.0.1 something-else\n".into(),
             root_hash: None,
+            authorized_keys: String::new(),
             dhcpcd_conf: String::new(),
             links: None,
         };
@@ -757,6 +796,7 @@ mod tests {
             live_hostname: "leaf-01".into(),
             hosts: render_hosts(&desired),
             root_hash: Some("$6$whatever$is-there".into()),
+            authorized_keys: String::new(),
             dhcpcd_conf: String::new(),
             links: None,
         };
@@ -772,6 +812,7 @@ mod tests {
             live_hostname: "leaf-01".into(),
             hosts: render_hosts(&desired),
             root_hash: Some("$6$new$hash".into()),
+            authorized_keys: String::new(),
             dhcpcd_conf: String::new(),
             links: None,
         };
@@ -785,6 +826,40 @@ mod tests {
             op_labels(&plan(&desired, &stale)),
             vec!["set_root_password"]
         );
+    }
+
+    #[test]
+    fn authorized_keys_written_owner_only_and_converge() {
+        let files = scratch("sshkeys");
+        let mut desired = config("leaf-01", "");
+        desired.ssh_authorized_keys =
+            vec!["ssh-ed25519 AAAA a@b".into(), "ssh-ed25519 BBBB c@d".into()];
+        desired.apply(&files, None).unwrap();
+
+        let keys = std::fs::read_to_string(files.authorized_keys()).unwrap();
+        assert_eq!(keys, "ssh-ed25519 AAAA a@b\nssh-ed25519 BBBB c@d\n");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&files.authorized_keys()), 0o600);
+        assert_eq!(mode(&files.ssh_dir()), 0o700);
+
+        let actual = read_current(&files, None).unwrap();
+        assert!(plan(&desired, &actual).is_empty());
+        cleanup(&files);
+    }
+
+    #[test]
+    fn no_configured_keys_leaves_authorized_keys_alone() {
+        let desired = config("leaf-01", "");
+        let actual = SystemState {
+            hostname: "leaf-01".into(),
+            live_hostname: "leaf-01".into(),
+            hosts: render_hosts(&desired),
+            root_hash: None,
+            authorized_keys: "ssh-ed25519 HAND added@box\n".into(),
+            dhcpcd_conf: String::new(),
+            links: None,
+        };
+        assert!(plan(&desired, &actual).is_empty());
     }
 
     /// Phase order: the hostname ops come first (dhcpcd's option 12
@@ -869,6 +944,7 @@ mod tests {
             live_hostname: "leaf-01".into(),
             hosts: render_hosts(&desired),
             root_hash: None,
+            authorized_keys: String::new(),
             dhcpcd_conf: "# hand-written, not areted's business\n".into(),
             links: None,
         };
@@ -901,6 +977,7 @@ mod tests {
             live_hostname: "leaf-01".into(),
             hosts: render_hosts(&desired),
             root_hash: Some("$6$new$hash".into()),
+            authorized_keys: String::new(),
             dhcpcd_conf: render_dhcpcd_conf(&desired).unwrap(),
             links: None,
         };

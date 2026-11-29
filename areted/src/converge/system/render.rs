@@ -9,6 +9,15 @@ use itertools::Itertools;
 
 use crate::config::system::{Ipv4Mode, Ipv6Mode, SystemConfig};
 
+/// Render root's `authorized_keys`: one key per line.
+pub fn render_authorized_keys(system: &SystemConfig) -> String {
+    system
+        .ssh_authorized_keys
+        .iter()
+        .map(|key| format!("{}\n", key.trim()))
+        .collect()
+}
+
 /// Render `/etc/hosts`.
 ///
 /// The FQDN comes before the short name on each line because that is the

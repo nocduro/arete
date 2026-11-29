@@ -192,6 +192,10 @@ pub struct SystemConfig {
     /// entry entirely alone — absent is "not managed", not "locked".
     #[serde(default)]
     pub root_password_hash: Option<String>,
+    /// Public keys for root's `/root/.ssh/authorized_keys`, one per
+    /// entry. Empty leaves the file alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_authorized_keys: Vec<String>,
     /// Management addressing, applied by rendering /etc/dhcpcd.conf
     /// and reloading dhcpcd. See [`Management`] for the both-slots-
     /// `None` hands-off rule.
@@ -207,6 +211,7 @@ impl Default for SystemConfig {
             hostname: default_hostname(),
             domain: String::new(),
             root_password_hash: None,
+            ssh_authorized_keys: Vec::new(),
             management: Management::default(),
             users: Vec::new(),
         }
@@ -241,6 +246,12 @@ impl SystemConfig {
                 (hash.starts_with('$') || hash == "!" || hash == "*")
                     && !hash.contains([':', '\n']),
                 RootHashSnafu
+            );
+        }
+        for key in &self.ssh_authorized_keys {
+            ensure!(
+                !key.trim().is_empty() && !key.contains(['\n', '\r']),
+                SshKeySnafu { key: key.clone() }
             );
         }
         if let Some(oob) = &self.management.oob {
@@ -364,6 +375,9 @@ pub enum SystemError {
     ))]
     RootHash,
 
+    #[snafu(display("ssh authorized key {key:?} must be one non-empty line"))]
+    SshKey { key: String },
+
     #[snafu(display("{name:?} is not a valid interface name for management"))]
     MgmtIface { name: String },
 
@@ -416,6 +430,17 @@ mod tests {
             }],
             ..SystemConfig::default()
         }
+    }
+
+    #[test]
+    fn ssh_authorized_keys_must_be_single_lines() {
+        let mut config = valid();
+        config.ssh_authorized_keys = vec!["ssh-ed25519 AAAA a@b".into()];
+        assert!(config.validate().is_ok());
+        config.ssh_authorized_keys = vec!["ssh-ed25519 AAAA a@b\nssh-rsa BBBB".into()];
+        assert!(config.validate().is_err());
+        config.ssh_authorized_keys = vec!["  ".into()];
+        assert!(config.validate().is_err());
     }
 
     #[test]
