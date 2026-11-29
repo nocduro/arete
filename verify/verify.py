@@ -1,0 +1,257 @@
+"""End-to-end checks of an Arete ONIE installer in QEMU, against Mellanox's
+own ONIE.
+
+    python3 -I verify/verify.py [installer.bin]
+
+With no argument it uses the newest out/onie-installer-arete-*.bin. Runs go
+in out/verify/runs/<time>/ (serial.log, qemu.log). The exit code is the
+number of failed checks.
+
+What QEMU can't provide, and what stands in for it:
+
+- Mellanox's ONIE names the platform from the switch's I2C system EEPROM,
+  which QEMU lacks, so it reports the generic x86_64-mlnx_x86-r0. At the ONIE
+  prompt we stop discovery, write the SN2410's platform into
+  /etc/machine.conf and restart discovery. Everything after that is ONIE's
+  own discovery and install path.
+- There is no Mellanox status LED, so arete-status fails to start.
+"""
+
+import hashlib
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from vm import Vm, Timeout  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(REPO, "out")
+VERIFY_OUT = os.path.join(OUT, "verify")
+
+ONIE_ISO_URL = "http://switchdev.mellanox.com/onie/onie-recovery-x86_64-mlnx_x86-r0.iso"
+ONIE_ISO_SHA256 = "b0dfeecaed628bdbae611f04b99cb282eea3fb4339b0cddffd76f175d612855d"
+ONIE_ISO = os.path.join(OUT, "onie", "mellanox", "onie-recovery-x86_64-mlnx_x86-r0.iso")
+ONIE_DISK = os.path.join(VERIFY_OUT, "onie-golden.raw")
+DISK_SIZE = 16 << 30
+
+SN2410_PLATFORM = "x86_64-mlnx_msn2410-r0"
+SN2410_MACHINE = "mlnx_msn2410"
+
+CONFIG_HOSTNAME = "verify-01"
+ROOT_PASSWORD = "arete"
+EXPECTED_FAILED_SERVICES = {"arete-status"}
+
+
+class Results:
+    def __init__(self):
+        self.failed = []
+
+    def check(self, name, ok, detail=""):
+        print(f"{'PASS' if ok else 'FAIL'}  {name}{'  — ' + detail if detail and not ok else ''}",
+              flush=True)
+        if not ok:
+            self.failed.append(name)
+        return ok
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fetch_onie_iso():
+    if os.path.exists(ONIE_ISO) and sha256(ONIE_ISO) == ONIE_ISO_SHA256:
+        return
+    os.makedirs(os.path.dirname(ONIE_ISO), exist_ok=True)
+    partial = ONIE_ISO + ".partial"
+    print(f"fetching {ONIE_ISO_URL}", flush=True)
+    urllib.request.urlretrieve(ONIE_ISO_URL, partial)
+    actual = sha256(partial)
+    if actual != ONIE_ISO_SHA256:
+        os.unlink(partial)
+        sys.exit(f"ONIE ISO sha256 is {actual}, expected {ONIE_ISO_SHA256}")
+    os.rename(partial, ONIE_ISO)
+
+
+def make_onie_disk():
+    """Embed ONIE from the recovery ISO onto a blank SATA disk, once per ISO."""
+    stamp = ONIE_DISK + ".iso-sha256"
+    if os.path.exists(ONIE_DISK) and os.path.exists(stamp) \
+            and open(stamp).read().strip() == ONIE_ISO_SHA256:
+        return
+    print("embedding ONIE onto a blank disk", flush=True)
+    run_dir = os.path.join(VERIFY_OUT, "onie-embed")
+    partial = ONIE_DISK + ".partial"
+    with open(partial, "wb") as f:
+        f.truncate(DISK_SIZE)
+    vm = Vm(run_dir, partial, cdrom=ONIE_ISO)
+    vm.start()
+    try:
+        vm.expect(r"ONIE: Embed ONIE", 60)
+        time.sleep(0.5)
+        vm.send("\x1b[B")  # down to "ONIE: Embed ONIE"
+        time.sleep(0.5)
+        vm.send("\r")
+        vm.expect(r"ONIE: Embedding ONIE", 30)
+        vm.expect(r"ONIE: Rebooting", 600)
+    finally:
+        vm.stop()
+    os.rename(partial, ONIE_DISK)
+    with open(stamp, "w") as f:
+        f.write(ONIE_ISO_SHA256 + "\n")
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def make_usb(run_dir, installer, public_key):
+    usb = os.path.join(run_dir, "usb")
+    os.makedirs(usb)
+    os.link(installer, os.path.join(usb, "onie-installer"))
+    with open(os.path.join(usb, "arete-config.txt"), "w") as f:
+        f.write(f"HOSTNAME={CONFIG_HOSTNAME}\n")
+        f.write(f"SSH_AUTHORIZED_KEY={public_key}\n")
+    return usb
+
+
+def make_ssh_key(run_dir):
+    key = os.path.join(run_dir, "id_ed25519")
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "arete-verify",
+                    "-f", key], check=True)
+    return key, open(key + ".pub").read().strip()
+
+
+def serial_login(vm):
+    vm.send("\r")
+    vm.expect(r"login: ", 30)
+    vm.send("root\r")
+    vm.expect(r"Password: ", 30)
+    vm.send(ROOT_PASSWORD + "\r")
+    vm.expect(r"# ", 30)
+
+
+def serial_run(vm, command, timeout=30):
+    """Run a shell command on the serial console and return its output."""
+    # The markers are printed in two halves, so the echoed command line
+    # never contains them whole, however the shell wraps or redraws it.
+    tag = time.monotonic_ns()
+    vm.send(f"printf '%s%s\\n' __BEG IN_{tag}__; {command}; printf '%s%s\\n' __EN D_{tag}__\r")
+    return vm.expect(rf"(?s)__BEGIN_{tag}__\n(.*?)__END_{tag}__", timeout).group(1).strip()
+
+
+def build_id_of(installer):
+    name = os.path.basename(installer)
+    prefix = "onie-installer-arete-x86_64-"
+    return name[len(prefix):-len(".bin")] if name.startswith(prefix) else None
+
+
+def install_and_boot(installer, results):
+    run_dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(run_dir)
+    key, public_key = make_ssh_key(run_dir)
+    usb = make_usb(run_dir, installer, public_key)
+    ssh_port, https_port = free_port(), free_port()
+    vm = Vm(run_dir, ONIE_DISK, usb_dir=usb, snapshot=True,
+            forwards={22: ssh_port, 443: https_port})
+    print(f"run: {run_dir}", flush=True)
+    vm.start()
+    try:
+        # ONIE
+        vm.expect(r"Please press Enter to activate this console", 120)
+        time.sleep(1)
+        vm.send("\r")
+        time.sleep(1)
+        vm.send("onie-discovery-stop; sed -i"
+                f" -e 's/^onie_platform=.*/onie_platform={SN2410_PLATFORM}/'"
+                f" -e 's/^onie_machine=.*/onie_machine={SN2410_MACHINE}/'"
+                " /etc/machine.conf; onie-discovery-start\r")
+
+        # Install
+        vm.expect(r"Arete NOS Installer", 300)
+        platform = vm.expect(r"Platform: +(\S+)\n", 30).group(1)
+        results.check("installer sees the SN2410 platform", platform == SN2410_PLATFORM, platform)
+        config = vm.expect(r"(Found: \S*arete-config\.txt|No USB config found)", 120).group(1)
+        results.check("installer finds arete-config.txt on the USB drive",
+                      config.startswith("Found:"), config)
+        vm.expect(r"Arete NOS installation complete", 600)
+        results.check("installer completes", True)
+
+        # Boot
+        # The first GRUB menu after the install is the one install.sh wrote.
+        menu = vm.expect(r"(?s)GNU GRUB(.*?)executed automatically", 180).group(1)
+        results.check("GRUB menu lists Arete NOS and ONIE", "Arete NOS" in menu and "ONIE" in menu)
+        login = vm.expect(r"(\S+) login: ", 240)
+        hostname = login.group(1)
+        results.check("boots to a login prompt on ttyS0", True)
+        results.check("hostname comes from arete-config.txt", hostname == CONFIG_HOSTNAME, hostname)
+
+        serial_login(vm)
+        release = serial_run(vm, "cat /etc/arete-release")
+        expected_id = build_id_of(installer)
+        results.check("booted image has the installer's build id",
+                      f"ARETE_BUILD_ID={expected_id}" in release, release)
+        results.check("install recorded the platform",
+                      f"ARETE_PLATFORM={SN2410_PLATFORM}" in release, release)
+        grub = serial_run(vm, "grep -c ONIE /boot/grub/grub.cfg")
+        results.check("grub.cfg has the ONIE entry", grub.strip().isdigit() and int(grub) > 0, grub)
+        failed = serial_run(vm, "rc-status -a | awk '/stopped|crashed|failed/ {print $1}'")
+        failed_set = set(failed.split())
+        results.check("only the expected services failed", failed_set <= EXPECTED_FAILED_SERVICES,
+                      " ".join(sorted(failed_set)))
+
+        # Management access from the host
+        answered, detail = False, ""
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not answered:
+            done = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}",
+                                   "--max-time", "5", f"https://127.0.0.1:{https_port}/"],
+                                  capture_output=True, text=True)
+            detail = done.stdout
+            answered = done.stdout not in ("", "000")
+            if not answered:
+                time.sleep(2)
+        results.check("areted answers HTTPS on the management port", answered, f"http {detail}")
+        done = subprocess.run(["ssh", "-i", key, "-p", str(ssh_port), "-o", "BatchMode=yes",
+                               "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                               "-o", "ConnectTimeout=10", "root@127.0.0.1", "true"],
+                              capture_output=True, text=True)
+        results.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
+                      done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
+    except Timeout as error:
+        results.check("run reached its last step", False, str(error).splitlines()[0])
+    finally:
+        vm.stop()
+        print(f"serial log: {vm.log_path}", flush=True)
+
+
+def newest_installer():
+    candidates = [os.path.join(OUT, n) for n in os.listdir(OUT)
+                  if n.startswith("onie-installer-arete-") and n.endswith(".bin")]
+    if not candidates:
+        sys.exit("no out/onie-installer-arete-*.bin; run `just installer` first")
+    return max(candidates, key=os.path.getmtime)
+
+
+def main():
+    installer = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else newest_installer()
+    print(f"installer: {installer}", flush=True)
+    fetch_onie_iso()
+    make_onie_disk()
+    results = Results()
+    install_and_boot(installer, results)
+    print(f"\n{len(results.failed)} failed" + (": " + ", ".join(results.failed) if results.failed else ""))
+    sys.exit(len(results.failed))
+
+
+if __name__ == "__main__":
+    main()

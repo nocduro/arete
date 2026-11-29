@@ -24,6 +24,10 @@ packages:
 rootfs:
     make rootfs
 
+# Install and boot an installer in QEMU under real ONIE (default: newest in out/)
+verify *installer:
+    python3 -I verify/verify.py {{installer}}
+
 # Delete build outputs
 clean:
     make clean

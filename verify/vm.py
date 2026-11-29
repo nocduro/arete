@@ -1,0 +1,137 @@
+"""A QEMU machine shaped like the SN2410's management side, driven over
+its serial console.
+
+Legacy BIOS (SeaBIOS), one SATA disk on AHCI, an e1000e NIC on QEMU
+user networking with ports forwarded to localhost, and an optional USB
+stick built from a host directory. The serial console is a unix socket;
+everything read from it is appended to serial.log in the run directory.
+"""
+
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+
+
+class Timeout(Exception):
+    pass
+
+
+class Vm:
+    def __init__(self, run_dir, disk, mac="52:54:00:a1:b2:c3", memory_mb=2048,
+                 cdrom=None, usb_dir=None, forwards=None, snapshot=False):
+        self.run_dir = run_dir
+        self.disk = disk
+        self.mac = mac
+        self.memory_mb = memory_mb
+        self.cdrom = cdrom
+        self.usb_dir = usb_dir
+        # Keep disk writes in a temporary overlay; they survive guest
+        # reboots but not the QEMU process.
+        self.snapshot = snapshot
+        # guest port -> host port on 127.0.0.1
+        self.forwards = forwards or {}
+        self.serial_path = os.path.join(run_dir, "serial.sock")
+        self.log_path = os.path.join(run_dir, "serial.log")
+        self.pid_path = os.path.join(run_dir, "qemu.pid")
+        self.process = None
+        self.serial = None
+        self.output = ""
+        self.cursor = 0
+        self.lock = threading.Condition()
+
+    def command(self):
+        netdev = "user,id=mgmt" + "".join(
+            f",hostfwd=tcp:127.0.0.1:{host}-:{guest}"
+            for guest, host in self.forwards.items())
+        args = [
+            "qemu-system-x86_64",
+            "-machine", "q35,accel=kvm", "-cpu", "host",
+            "-m", str(self.memory_mb), "-smp", "2",
+            "-display", "none", "-monitor", "none",
+            "-serial", f"unix:{self.serial_path},server=on,wait=on",
+            "-pidfile", self.pid_path,
+            "-device", "ahci,id=ahci",
+            "-drive", f"id=disk,file={self.disk},format=raw,if=none",
+            "-device", "ide-hd,drive=disk,bus=ahci.0,bootindex=1",
+            "-netdev", netdev,
+            "-device", f"e1000e,netdev=mgmt,mac={self.mac}",
+        ]
+        if self.snapshot:
+            args += ["-snapshot"]
+        if self.cdrom:
+            args += [
+                "-drive", f"id=cd,file={self.cdrom},format=raw,if=none,media=cdrom,readonly=on",
+                "-device", "ide-cd,drive=cd,bus=ahci.1,bootindex=0",
+            ]
+        if self.usb_dir:
+            args += [
+                "-device", "qemu-xhci,id=xhci",
+                "-drive", f"id=usb,file=fat:ro:{self.usb_dir},format=raw,if=none",
+                "-device", "usb-storage,drive=usb,bus=xhci.0,removable=on",
+            ]
+        return args
+
+    def start(self):
+        os.makedirs(self.run_dir, exist_ok=True)
+        for path in (self.serial_path, self.pid_path):
+            if os.path.exists(path):
+                os.unlink(path)
+        log = open(os.path.join(self.run_dir, "qemu.log"), "w")
+        self.process = subprocess.Popen(self.command(), stdout=log, stderr=log)
+        # QEMU waits for the console connection before running the guest,
+        # so no early output is lost.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                self.serial = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.serial.connect(self.serial_path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                self.serial.close()
+                if self.process.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"qemu did not start, see {self.run_dir}/qemu.log")
+                time.sleep(0.1)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        with open(self.log_path, "a", errors="replace") as log:
+            while True:
+                data = self.serial.recv(4096)
+                if not data:
+                    break
+                text = data.decode(errors="replace").replace("\r", "")
+                log.write(text)
+                log.flush()
+                with self.lock:
+                    self.output += text
+                    self.lock.notify_all()
+
+    def expect(self, pattern, timeout):
+        """Wait for pattern to appear after the last match and return the match."""
+        regex = re.compile(pattern)
+        deadline = time.monotonic() + timeout
+        with self.lock:
+            while True:
+                match = regex.search(self.output, self.cursor)
+                if match:
+                    self.cursor = match.end()
+                    return match
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self.process.poll() is not None:
+                    tail = self.output[-2000:]
+                    raise Timeout(f"no match for {pattern!r} within {timeout}s; last output:\n{tail}")
+                self.lock.wait(remaining)
+
+    def send(self, text):
+        self.serial.sendall(text.encode())
+
+    def stop(self):
+        """Kill the QEMU this object started, by its recorded PID."""
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        if self.serial:
+            self.serial.close()
