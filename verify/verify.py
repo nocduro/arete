@@ -20,6 +20,7 @@ What QEMU can't provide, and what stands in for it:
 import hashlib
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -239,6 +240,21 @@ class Session:
         self.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
                    done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
 
+    def ssh_host_key(self):
+        done = subprocess.run(["ssh-keyscan", "-T", "10", "-t", "ed25519", "-p", str(self.ssh_port),
+                               "127.0.0.1"], capture_output=True, text=True)
+        return " ".join(done.stdout.split()[1:]) if done.returncode == 0 else ""
+
+    def tls_cert(self):
+        try:
+            return ssl.get_server_certificate(("127.0.0.1", self.https_port), timeout=10)
+        except OSError:
+            return ""
+
+    def check_identity_kept(self, host_key, cert):
+        self.check("ssh host key unchanged", self.ssh_host_key() == host_key)
+        self.check("areted TLS certificate unchanged", self.tls_cert() == cert)
+
     def shell(self, command, timeout=30):
         return serial_run(self.vm, command, timeout)
 
@@ -264,6 +280,9 @@ def run_scenarios(installer, results):
         session.phase = "install"
         session.onie_install()
         session.boot_checks()
+        host_key, cert = session.ssh_host_key(), session.tls_cert()
+        session.check("ssh host key readable", host_key != "")
+        session.check("areted TLS certificate readable", cert != "")
 
         session.phase = "reboot"
         tag = str(time.monotonic_ns())
@@ -277,6 +296,7 @@ def run_scenarios(installer, results):
         persisted = session.shell("cat /mnt/config/verify-persist 2>/dev/null")
         session.check("a file written to /mnt/config survives reboot", persisted == tag,
                       persisted or "missing")
+        session.check_identity_kept(host_key, cert)
 
         session.phase = "reinstall"
         tag = str(time.monotonic_ns())
@@ -286,6 +306,7 @@ def run_scenarios(installer, results):
         session.boot_checks()
         marker = session.shell("cat /mnt/config/verify-marker 2>/dev/null")
         session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
+        session.check_identity_kept(host_key, cert)
     except Timeout as error:
         session.check("reached its last step", False, str(error).splitlines()[0])
     finally:
