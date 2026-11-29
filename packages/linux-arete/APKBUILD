@@ -9,7 +9,7 @@
 # than listed in source=, so editing them needs no checksum update.
 
 pkgname=linux-arete
-pkgver=6.18.39
+pkgver=6.18.65
 pkgrel=0
 pkgdesc="Linux LTS kernel for Arete (Mellanox Spectrum switches)"
 url="https://www.kernel.org"
@@ -64,5 +64,5 @@ package() {
 }
 
 sha512sums="
-36694e9fd18f59887a400ae4ec46b1d0b9a4eef49ca327d879259677062d75ad162d6b5e37a2d700c5a41c98a1ca23ef0f410afb44c871f6314c1b246e51a8f5  linux-6.18.39.tar.xz
+cce69bc8be802a31142b930415412fc7debf1cf8554d7709ee3fc37b748e0198c42dd97704c14e7823ab0789c7e098d3ca75ccd0f908030d47db9169ca41c0eb  linux-6.18.65.tar.xz
 "
