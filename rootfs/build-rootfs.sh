@@ -12,14 +12,21 @@
 #   - setup.sh   — runs inside the chroot after packages + overlay
 #
 # Usage:
-#   doas ./build-rootfs.sh
+#   doas ./build-rootfs.sh <local-repo> <output.tar.gz>
 #
-# Output:
-#   arete-rootfs.tar.gz
+# <local-repo> is abuild's output for this release, the directory
+# holding x86_64/APKINDEX.tar.gz (make passes out/v<release>/packages).
 
 set -eu
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+if [ $# -ne 2 ]; then
+    echo "Usage: $0 <local-repo> <output.tar.gz>" >&2
+    exit 1
+fi
+LOCAL_REPO="$1"
+output="$2"
 
 # =========================================================
 # Check prerequisites
@@ -39,7 +46,7 @@ fi
 # alpine-make-rootfs derives its working directory from the output
 # name: arete-rootfs.tar.gz -> arete-rootfs/. If that directory
 # exists, a previous build failed mid-run — don't build on top of it.
-work_dir="$script_dir/arete-rootfs"
+work_dir="${output%.tar.gz}"
 if [ -e "$work_dir" ]; then
     echo "ERROR: $work_dir exists (leftover from a failed build?)" >&2
     echo "Check for active mounts first:  mount | grep arete-rootfs" >&2
@@ -59,16 +66,6 @@ if [ -z "$ALPINE_VERSION" ]; then
     exit 1
 fi
 ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
-
-# When run with doas, $HOME is /root. Use the real user's home instead.
-REAL_HOME="$HOME"
-if [ -n "${DOAS_USER:-}" ]; then
-    REAL_HOME=$(getent passwd "$DOAS_USER" | cut -d: -f6)
-fi
-
-# Must match REPODEST in the top-level Makefile: abuild outputs
-# to $REPODEST/packages/<arch> ("packages" = the source parent dir).
-LOCAL_REPO="$REAL_HOME/packages/v${ALPINE_VERSION}/packages"
 
 # Packages to install. Split into groups for clarity.
 #
@@ -146,7 +143,7 @@ echo "========================="
 echo ""
 echo "  Alpine:     v${ALPINE_VERSION}"
 echo "  Local repo: ${LOCAL_REPO}"
-echo "  Output:     arete-rootfs.tar.gz"
+echo "  Output:     ${output}"
 echo ""
 
 "$script_dir/alpine-make-rootfs" \
@@ -156,11 +153,11 @@ echo ""
     --fs-skel-dir "$script_dir/overlay" \
     --fs-skel-chown root:root \
     --script-chroot \
-    "$script_dir/arete-rootfs.tar.gz" \
+    "$output" \
     "$script_dir/setup.sh" "$root_hash" "$ALPINE_MIRROR"
 
 echo ""
-echo "Build complete: arete-rootfs.tar.gz"
+echo "Build complete: ${output}"
 echo ""
 echo "Next steps:"
 echo "  1. Build the ONIE installer: make installer"

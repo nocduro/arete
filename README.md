@@ -34,7 +34,7 @@ abuild-keygen -a -i
 The build is driven by the top-level Makefile:
 
 ```sh
-# (Optional) Build the packages. They land in ~/packages/v<release>/packages.
+# (Optional) Build the packages. They land in out/v<release>/packages.
 # Skip this to use the pre-built packages on https://apk.shadowinter.net
 # (available over IPv6 only). See packages/linux-arete-lts/README.md
 # for kernel build details.
@@ -44,13 +44,13 @@ make packages    # other arete packages
 # Build the rootfs tarball and wrap it into an ONIE installer.
 # rootfs needs root (invokes doas).
 make installer
-# produces rootfs/arete-rootfs.tar.gz, then
-# onie/onie-installer-arete-x86_64-YYYYMMDD.bin
+# produces out/arete-rootfs.tar.gz, then
+# out/onie-installer-arete-x86_64-YYYYMMDD.bin
 
 # rename to a standard ONIE name so it is automatically installed
-mv onie/onie-installer-arete-x86_64-YYYYMMDD.bin onie-installer-x86_64
+mv out/onie-installer-arete-x86_64-YYYYMMDD.bin onie-installer-x86_64
 
 # copy the installer to a USB drive and select ONIE Install in GRUB
 ```
 
-`make installer` reuses an existing `rootfs/arete-rootfs.tar.gz` if present; run `make rootfs` to force a rebuild after changing rootfs inputs.
+All build outputs go in `out/`. `make installer` reuses an existing `out/arete-rootfs.tar.gz` while its inputs are unchanged; delete it to force a rebuild (e.g. to pick up new upstream Alpine packages).

@@ -10,13 +10,11 @@
 #   make packages    — firmware + areted packages
 #   make rootfs      — the Alpine rootfs tarball (needs doas)
 #
-# Forcing a rebuild:
-#   rm .build/<stamp>            — redo one package build
-#   rm rootfs/arete-rootfs.tar.gz — redo the rootfs (e.g. to pick up
-#                                   updated upstream Alpine packages,
-#                                   which make can't see)
-#   rm -rf .build                — after wiping ~/packages, so the
-#                                   stamps don't claim builds exist
+# Every output lands in out/ (gitignored). Forcing a rebuild:
+#   rm out/v<release>/stamps/<stamp> — redo one package build
+#   rm out/arete-rootfs.tar.gz       — redo the rootfs (e.g. to pick up
+#                                      updated upstream Alpine packages,
+#                                      which make can't see)
 #
 # Maintenance:
 #   make kernel-sync             — pull kernel APKBUILD/patches from aports
@@ -25,15 +23,18 @@
 # Single source of truth for the Alpine release, shared with
 # rootfs/build-rootfs.sh and packages/*/linux-arete-lts/sync-upstream.sh
 ALPINE_VERSION := $(shell cat ALPINE_VERSION)
-ROOTFS_TARBALL := rootfs/arete-rootfs.tar.gz
+OUT            := $(CURDIR)/out
+ROOTFS_TARBALL := $(OUT)/arete-rootfs.tar.gz
 DOAS           ?= doas
 
 # abuild writes packages to $REPODEST/<reponame>/<arch>, where
 # <reponame> is the parent directory of the package dir — here,
-# "packages". The result is ~/packages/v3.23/packages/x86_64,
-# matching the hosted repo convention /v<release>/<repo>/<arch>.
-# build-rootfs.sh expects this same path (LOCAL_REPO).
-REPODEST := $(HOME)/packages/v$(ALPINE_VERSION)
+# "packages". The result is out/v<release>/packages/x86_64.
+REPODEST  := $(OUT)/v$(ALPINE_VERSION)
+LOCAL_REPO := $(REPODEST)/packages
+
+# abuild's source download cache.
+SRCDEST := $(OUT)/distfiles
 
 # Source-download fallback for abuild. kernel.org removed the
 # pre-generated patch-x.y.z.xz files it used to host; Alpine's
@@ -59,9 +60,10 @@ AMR_VERSION := v0.8.1
 
 # abuild output filenames embed pkgver-pkgrel, so the .apk files
 # can't be make targets directly. Each package build touches a stamp
-# in .build/ instead; the stamp's prerequisites are the package's
-# real inputs.
-STAMPS := .build
+# instead; the stamp's prerequisites are the package's real inputs.
+# Stamps sit beside the packages they describe, so deleting the repo
+# or changing ALPINE_VERSION also resets them.
+STAMPS := $(REPODEST)/stamps
 
 # Kernel inputs: the config for our flavor and the patches. The other
 # lts.*.config files are in the APKBUILD's source= list, so touching
@@ -101,39 +103,40 @@ $(STAMPS):
 	mkdir -p $@
 
 $(STAMPS)/firmware: $(FIRMWARE_SRC) | $(STAMPS)
-	cd packages/arete-firmware && REPODEST=$(REPODEST) abuild -r
+	cd packages/arete-firmware && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -r
 	touch $@
 
 # arete-firmware is in the kernel's makedepends (the sync script
 # rewrites upstream's linux-firmware-any), so build it first.
 $(STAMPS)/kernel: $(STAMPS)/firmware $(KERNEL_SRC) | $(STAMPS)
-	cd packages/linux-arete-lts && REPODEST=$(REPODEST) \
+	cd packages/linux-arete-lts && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) \
 		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild -r
 	touch $@
 
 # arete-fwcheck is excluded until it's ready — build it manually
-# with: cd packages/arete-fwcheck && REPODEST=$(REPODEST) abuild -r
+# with: cd packages/arete-fwcheck && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -r
 # -f: make is the freshness checker. areted builds from ../../areted,
 # which is outside source=, so without -f abuild sees the existing
 # $pkgver-r$pkgrel.apk and skips ("Package is up to date").
 $(STAMPS)/areted: $(ARETED_SRC) | $(STAMPS)
-	cd packages/areted && REPODEST=$(REPODEST) abuild -f -r
+	cd packages/areted && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -f -r
 	touch $@
 
 $(ROOTFS_TARBALL): $(STAMPS)/kernel $(STAMPS)/firmware $(STAMPS)/areted \
 		$(ROOTFS_SRC)
-	cd rootfs && $(DOAS) ./build-rootfs.sh
+	$(DOAS) rootfs/build-rootfs.sh $(LOCAL_REPO) $@
 
 # The .bin name is date-stamped, so the target is a stamp, not the
 # file. If you delete a .bin without touching anything else, remove
-# .build/installer too so make rebuilds it.
+# the installer stamp too so make rebuilds it.
 $(STAMPS)/installer: $(ROOTFS_TARBALL) $(ONIE_SRC) | $(STAMPS)
-	cd onie && ./build-installer.sh ../$(ROOTFS_TARBALL)
+	onie/build-installer.sh $(ROOTFS_TARBALL) $(OUT)
 	touch $@
 
+# Keeps out/distfiles, so the next build doesn't re-download sources.
 clean:
-	rm -f $(ROOTFS_TARBALL) onie/onie-installer-arete-x86_64-*.bin
-	rm -rf $(STAMPS)
+	rm -f $(ROOTFS_TARBALL) $(OUT)/onie-installer-arete-x86_64-*.bin
+	rm -rf $(OUT)/v*/
 
 # Sync the kernel APKBUILD + patches from upstream aports (branch
 # from the ALPINE_VERSION file) and refresh checksums, which
@@ -142,7 +145,7 @@ clean:
 # kernel config options.
 kernel-sync:
 	cd packages/linux-arete-lts && ./sync-upstream.sh
-	cd packages/linux-arete-lts && \
+	cd packages/linux-arete-lts && SRCDEST=$(SRCDEST) \
 		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild checksum
 	@echo ""
 	@echo "Next steps:"

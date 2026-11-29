@@ -4,7 +4,7 @@
 #
 # Usage:
 #   1. Copy a new installer to the switch (any onie*.bin name):
-#      scp onie-installer-arete-x86_64-<date>.bin root@switch:/mnt/config/
+#      scp out/onie-installer-arete-x86_64-<date>.bin root@switch:/mnt/config/
 #   2. Run this script on the switch:
 #      arete-reinstall
 #
@@ -31,7 +31,7 @@ if [ -z "$INSTALLER" ]; then
     echo "No installer found in /mnt/config/ (any onie*.bin name works)."
     echo ""
     echo "Copy a build there first — from the repo root:"
-    echo "  scp onie/onie-installer-arete-x86_64-<date>.bin root@$(hostname):/mnt/config/"
+    echo "  scp out/onie-installer-arete-x86_64-<date>.bin root@$(hostname):/mnt/config/"
     echo ""
     echo "Then run arete-reinstall again."
     exit 1

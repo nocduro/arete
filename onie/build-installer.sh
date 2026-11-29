@@ -13,13 +13,13 @@
 # Build an ONIE installer .bin for Arete NOS
 #
 # Usage:
-#   ./build-installer.sh <rootfs-tarball>
+#   ./build-installer.sh <rootfs-tarball> <output-dir>
 #
 # Example:
-#   ./build-installer.sh ../rootfs/arete-rootfs.tar.gz
+#   ./build-installer.sh ../out/arete-rootfs.tar.gz ../out
 #
 # Output:
-#   onie-installer-arete-x86_64-YYYYMMDD.bin
+#   <output-dir>/onie-installer-arete-x86_64-YYYYMMDD.bin
 #
 # How the .bin file is structured:
 #
@@ -47,14 +47,15 @@ set -eu
 
 # --- Parse arguments ---
 
-if [ $# -lt 1 ]; then
-    echo "Usage: $0 <rootfs-tarball>" >&2
+if [ $# -ne 2 ]; then
+    echo "Usage: $0 <rootfs-tarball> <output-dir>" >&2
     echo "" >&2
-    echo "Example: $0 ../rootfs/arete-rootfs.tar.gz" >&2
+    echo "Example: $0 ../out/arete-rootfs.tar.gz ../out" >&2
     exit 1
 fi
 
 rootfs_tarball="$1"
+output_dir="$2"
 
 if [ ! -f "$rootfs_tarball" ]; then
     echo "ERROR: Rootfs tarball not found: $rootfs_tarball" >&2
@@ -77,6 +78,7 @@ done
 
 date_stamp=$(date -u '+%Y%m%d')
 output_name="onie-installer-arete-x86_64-${date_stamp}.bin"
+output_path="$output_dir/$output_name"
 
 # Create a temporary working directory. The trap cleans it up on exit.
 work_dir=$(mktemp -d /tmp/arete-build.XXXXXX)
@@ -143,18 +145,18 @@ echo "$payload_sha1"
 echo -n "Assembling installer... "
 
 sed "s/%%IMAGE_SHA1%%/$payload_sha1/" "$sharch_template" > "$work_dir/header.sh"
-cat "$work_dir/header.sh" "$work_dir/payload.tar" > "$output_name"
-chmod 755 "$output_name"
+cat "$work_dir/header.sh" "$work_dir/payload.tar" > "$output_path"
+chmod 755 "$output_path"
 
 echo "OK"
 
 # --- Done ---
 
-output_size=$(wc -c < "$output_name")
+output_size=$(wc -c < "$output_path")
 output_mb=$((output_size / 1048576))
 
 echo ""
-echo "Build complete: $output_name (${output_mb}MB)"
+echo "Build complete: $output_path (${output_mb}MB)"
 echo ""
 echo "To install via USB:"
 echo "  1. Format a USB drive as FAT32"
@@ -168,5 +170,5 @@ echo "  1. Place $output_name on an HTTP server"
 echo "  2. In ONIE: onie-nos-install http://server/$output_name"
 echo ""
 echo "To reinstall a running switch (no USB, no ONIE console):"
-echo "  1. From the repo root: scp onie/$output_name root@switch:/mnt/config/"
+echo "  1. scp $output_path root@switch:/mnt/config/"
 echo "  2. On the switch: arete-reinstall"
