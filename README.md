@@ -11,7 +11,7 @@ Based on [Alpine](https://alpinelinux.org) for the operating system, and a rust 
 After installation the switch runs the `areted` web UI on the management
 interface (HTTPS on 443, HTTP redirects). Default logins:
 
-* Web UI: `admin` / `arete` — change with `cd /etc/areted && areted-gen-users admin <new-password>`
+* Web UI: `admin` / `arete` — change with `cd /mnt/config/areted && areted-gen-users admin <new-password>`
 * SSH/serial: `root` / `arete` — change with `passwd`
 
 ## Project structure

@@ -196,7 +196,7 @@ fn bootstrap_section(boot: &BootConfig) -> Markup {
         h3 { "Bootstrap" }
         p { small {
             "Consumed once at startup and read-only while the daemon runs — edit "
-            code { "/etc/areted/config.json" }
+            code { "/mnt/config/areted/config.json" }
             " and restart areted to change these."
         } }
         table {

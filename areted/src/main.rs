@@ -11,8 +11,8 @@ use areted::config::{self, Config, ConfigStore};
 use areted::state::{self, ConfigReader, InjectState, SharedSwitch, Switch};
 use areted::{hwmon, mdns, pages, tcp, telemetry, tls};
 
-/// The daemon runs with /etc/areted as its working directory; the
-/// whole config lives in this one file.
+/// The daemon runs with /mnt/config/areted, on the config partition, as
+/// its working directory; the whole config lives in this one file.
 const CONFIG_PATH: &str = "config.json";
 
 #[derive(RustEmbed)]

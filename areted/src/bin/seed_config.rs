@@ -5,13 +5,26 @@
 //! networking and dhcpcd; ARETE_ROOT prefixes every path for manual
 //! testing against a scratch directory.
 
-use areted::seed::{Outcome, SeedPaths, run};
+use areted::seed::{Outcome, SeedPaths, ensure_config, run};
 
 fn main() {
     let paths = match std::env::var("ARETE_ROOT") {
         Ok(root) if !root.is_empty() => SeedPaths::under(root),
         _ => SeedPaths::live(),
     };
+    match ensure_config(&paths) {
+        Ok(true) => {
+            let line = "config.json copied from the image default".to_string();
+            println!("seed: {line}");
+            append_log(&paths, &[line]);
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("seed: ERROR: {e}");
+            append_log(&paths, &[format!("ERROR: {e}")]);
+            std::process::exit(1);
+        }
+    }
     match run(&paths) {
         Ok((Outcome::NoSeedFile, _)) => {}
         Ok((Outcome::Applied, log)) => {

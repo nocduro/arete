@@ -3,7 +3,7 @@
     "listen": "0.0.0.0",
     "https_port": 443,
     "http_port": 80,
-    "certs_dir": "/etc/areted/certs",
+    "certs_dir": "/mnt/config/areted/certs",
     "manage_dataplane": true,
     "manage_system": true,
     "mdns": true

@@ -85,6 +85,16 @@ impl SeedPaths {
     }
 
     fn config_json(&self) -> PathBuf {
+        self.path("mnt/config/areted/config.json")
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.path("mnt/config/areted")
+    }
+
+    /// The image's factory config, copied to the config partition on
+    /// first boot.
+    fn default_config_json(&self) -> PathBuf {
         self.path("etc/areted/config.json")
     }
 
@@ -500,6 +510,31 @@ pub enum Outcome {
     /// No seed file present; nothing to do.
     NoSeedFile,
     Applied,
+}
+
+/// Copy the image's default config.json to the config partition if it
+/// has none yet. Returns true when it copied.
+pub fn ensure_config(paths: &SeedPaths) -> Result<bool, SeedError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let json_path = paths.config_json();
+    if json_path.exists() {
+        return Ok(false);
+    }
+    let default_path = paths.default_config_json();
+    let data = std::fs::read(&default_path).context(ReadConfigSnafu {
+        path: default_path.clone(),
+    })?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(paths.config_dir())
+        .context(WriteConfigSnafu {
+            path: json_path.clone(),
+        })?;
+    atomic_write_private(&json_path, &data).context(WriteConfigSnafu {
+        path: json_path.clone(),
+    })?;
+    Ok(true)
 }
 
 /// Run the whole seed flow. Returns the log lines (also useful to the
@@ -1065,7 +1100,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("areted-seed-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for dir in [
-            "mnt/config",
+            "mnt/config/areted",
             "etc/areted",
             "proc/sys/kernel",
             "sys/class/net/eth0",
@@ -1079,6 +1114,24 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("etc/shadow"), "root:!::0:::::\n").unwrap();
         SeedPaths::under(root)
+    }
+
+    #[test]
+    fn ensure_config_copies_the_default_once() {
+        let paths = scratch("ensure");
+        std::fs::remove_dir_all(paths.config_dir()).unwrap();
+        std::fs::write(paths.default_config_json(), base_config_json()).unwrap();
+
+        assert!(ensure_config(&paths).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(paths.config_json()).unwrap(),
+            base_config_json()
+        );
+
+        std::fs::write(paths.config_json(), "{}").unwrap();
+        assert!(!ensure_config(&paths).unwrap());
+        assert_eq!(std::fs::read_to_string(paths.config_json()).unwrap(), "{}");
+        cleanup(&paths);
     }
 
     fn base_config_json() -> &'static str {

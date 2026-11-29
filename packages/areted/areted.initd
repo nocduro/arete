@@ -2,18 +2,20 @@
 
 # Arete web management daemon.
 #
-# Runs from /etc/areted because the daemon loads config.json from
-# its working directory. supervise-daemon restarts it if it crashes.
+# Runs from /mnt/config/areted because the daemon loads config.json
+# from its working directory, and the config partition is what
+# survives reboots. arete-firstboot creates it from the image default.
+# supervise-daemon restarts the daemon if it crashes.
 #
 # Default login: admin / arete — change it with:
-#   cd /etc/areted && areted-gen-users admin <new-password>
+#   cd /mnt/config/areted && areted-gen-users admin <new-password>
 #   rc-service areted restart
 # The restart matters: the running daemon keeps the config in memory
 # and would otherwise overwrite the new password on its next commit.
 
 description="Arete web management daemon"
 
-directory="/etc/areted"
+directory="/mnt/config/areted"
 command="/usr/sbin/areted"
 supervisor=supervise-daemon
 respawn_delay=5
@@ -25,4 +27,5 @@ depend() {
     # after dhcpcd: the startup reapply must not race the addressing
     # engine it will one day render config for.
     after arete-ports dhcpcd
+    need arete-firstboot
 }

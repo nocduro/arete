@@ -18,7 +18,7 @@ The resulting installer is a .bin file.
 Drop an `arete-config.txt` next to the installer .bin on the USB drive.
 The installer copies it to the config partition; the `arete-firstboot`
 service applies it on first boot: the seed merges into
-`/etc/areted/config.json` (the daemon's own config) and converges the
+`/mnt/config/areted/config.json` (the daemon's own config) and converges the
 OS from it — apply logic lives in `areted/src/seed.rs`, installed as
 `areted-seed-config`. CRLF line endings are handled, so editing the
 file on Windows is fine.
