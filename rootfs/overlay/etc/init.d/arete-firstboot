@@ -7,7 +7,7 @@
 # /mnt/config/arete-config.txt into it if present (dropped there by the
 # ONIE installer from the USB stick, or by hand). See areted/src/seed.rs.
 
-description="Apply arete-config.txt from the config partition"
+description="Apply the config partition to /etc and generate SSH host keys"
 
 depend() {
     need localmount
@@ -15,6 +15,15 @@ depend() {
 }
 
 start() {
+    ebegin "Generating missing SSH host keys on /mnt/config"
+    mkdir -p /mnt/config/ssh
+    chmod 700 /mnt/config/ssh
+    for type in ed25519 ecdsa rsa; do
+        key=/mnt/config/ssh/ssh_host_${type}_key
+        [ -f "$key" ] || ssh-keygen -q -t "$type" -N '' -f "$key"
+    done
+    eend $?
+
     ebegin "Applying the switch configuration"
     /usr/sbin/areted-seed-config
     # Never fail the boot: a failed seed logs to
