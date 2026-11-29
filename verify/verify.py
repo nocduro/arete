@@ -222,6 +222,8 @@ class Session:
         failed = set(self.shell("rc-status -a | awk '/stopped|crashed|failed/ {print $1}'").split())
         self.check("only the expected services failed", failed <= EXPECTED_FAILED_SERVICES,
                    " ".join(sorted(failed)))
+        status = self.shell("rc-service arete-config status 2>&1")
+        self.check("arete-config ran this boot", "started" in status, status)
 
         answered, detail = False, ""
         deadline = time.monotonic() + 60

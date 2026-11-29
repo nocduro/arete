@@ -37,10 +37,10 @@ package() {
 	install -Dm755 "$_srctree/target/release-lto/gen_users" \
 		"$pkgdir/usr/sbin/areted-gen-users"
 
-	# First-boot seed: applies /mnt/config/arete-config.txt, run by
-	# the arete-firstboot service in the rootfs.
-	install -Dm755 "$_srctree/target/release-lto/seed_config" \
-		"$pkgdir/usr/sbin/areted-seed-config"
+	# Boot-time config: rebuilds /etc from config.json, run every boot
+	# by the arete-config service in the rootfs.
+	install -Dm755 "$_srctree/target/release-lto/boot_config" \
+		"$pkgdir/usr/sbin/areted-boot-config"
 
 	install -Dm755 "$srcdir/areted.initd" "$pkgdir/etc/init.d/areted"
 

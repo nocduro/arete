@@ -2,7 +2,7 @@
 //! system apply.
 //!
 //! A thin main over [`areted::seed`], which owns the whole flow and its
-//! tests. Run every boot by the arete-firstboot service before
+//! tests. Run every boot by the arete-config service before
 //! hostname, networking, dhcpcd and sshd; ARETE_ROOT prefixes every path
 //! for manual testing against a scratch directory.
 
@@ -16,7 +16,7 @@ fn main() {
     match boot(&paths) {
         Ok((outcome, log)) => {
             for line in &log {
-                println!("seed: {line}");
+                println!("boot-config: {line}");
             }
             // The log file records changes, not every routine boot.
             if outcome == Outcome::Applied || log.len() > 1 {
@@ -24,7 +24,7 @@ fn main() {
             }
         }
         Err(e) => {
-            eprintln!("seed: ERROR: {e}");
+            eprintln!("boot-config: ERROR: {e}");
             append_log(&paths, &[format!("ERROR: {e}")]);
             std::process::exit(1);
         }

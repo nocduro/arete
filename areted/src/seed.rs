@@ -1,7 +1,7 @@
 //! Boot-time config: `config.json` on the config partition, applied to
 //! `/etc` every boot.
 //!
-//! Runs from the `arete-firstboot` service before hostname, networking,
+//! Runs from the `arete-config` service before hostname, networking,
 //! dhcpcd and sshd. The root filesystem is a fresh overlay each boot, so
 //! `/etc` is rebuilt from `config.json` every time. The flow:
 //!
@@ -81,7 +81,7 @@ impl SeedPaths {
     }
 
     pub fn log_file(&self) -> PathBuf {
-        self.path("mnt/config/arete-firstboot.log")
+        self.path("mnt/config/arete-config.log")
     }
 
     fn config_json(&self) -> PathBuf {

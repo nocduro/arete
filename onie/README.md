@@ -16,11 +16,11 @@ The resulting installer is a .bin file.
 ### Customizing installation
 
 Drop an `arete-config.txt` next to the installer .bin on the USB drive.
-The installer copies it to the config partition; the `arete-firstboot`
+The installer copies it to the config partition; the `arete-config`
 service applies it on first boot: the seed merges into
 `/mnt/config/areted/config.json` (the daemon's own config) and converges the
 OS from it — apply logic lives in `areted/src/seed.rs`, installed as
-`areted-seed-config`. CRLF line endings are handled, so editing the
+`areted-boot-config`. CRLF line endings are handled, so editing the
 file on Windows is fine.
 
 ```
@@ -43,8 +43,8 @@ SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... user@host   # may repeat
 After applying, the file is renamed to `arete-config.txt.applied` on the
 config partition with password lines redacted. To reconfigure later,
 drop a new `arete-config.txt` into `/mnt/config/` and reboot (or run
-`areted-seed-config` and restart areted). Failures are logged to
-`/mnt/config/arete-firstboot.log` and never block the boot — the image
+`areted-boot-config` and restart areted). Failures are logged to
+`/mnt/config/arete-config.log` and never block the boot — the image
 falls back to DHCP + SLAAC on eth0.
 
 Or have the webserver customize the script depending on the web servers inventory and the provided serial number.

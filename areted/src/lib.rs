@@ -1,6 +1,6 @@
 //! areted as a library: everything but the binaries' `main`s.
 //!
-//! The split exists so the helper binaries (`gen_users`, `seed_config`)
+//! The split exists so the helper binaries (`gen_users`, `boot_config`)
 //! and future fuzz targets can reuse the same [`persist`], [`config`]
 //! and apply code the daemon runs, instead of reimplementing file
 //! handling with different guarantees.

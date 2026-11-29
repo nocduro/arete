@@ -15,6 +15,13 @@ depend() {
 }
 
 start() {
+    # Refuse to run without the config partition: everything below
+    # would land in the tmpfs overlay and vanish on reboot.
+    if ! mountpoint -q /mnt/config; then
+        eerror "/mnt/config is not mounted; booting on image defaults"
+        return 1
+    fi
+
     ebegin "Generating missing SSH host keys on /mnt/config"
     mkdir -p /mnt/config/ssh
     chmod 700 /mnt/config/ssh
@@ -25,9 +32,9 @@ start() {
     eend $?
 
     ebegin "Applying the switch configuration"
-    /usr/sbin/areted-seed-config
-    # Never fail the boot: a failed seed logs to
-    # /mnt/config/arete-firstboot.log and retries next boot; the
-    # switch still comes up on its previous config.
+    /usr/sbin/areted-boot-config
+    # Never fail the boot: a failure logs to /mnt/config/arete-config.log
+    # and retries next boot; the switch still comes up on its previous
+    # config.
     eend 0
 }

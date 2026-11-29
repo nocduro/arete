@@ -1,3 +1,3 @@
-# Host keys are generated on /mnt/config by arete-firstboot, not in
+# Host keys are generated on /mnt/config by arete-config, not in
 # /etc/ssh by this service.
 sshd_disable_keygen="yes"
