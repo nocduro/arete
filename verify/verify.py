@@ -266,8 +266,17 @@ def run_scenarios(installer, results):
         session.boot_checks()
 
         session.phase = "reboot"
+        tag = str(time.monotonic_ns())
+        session.shell(f"echo {tag} > /etc/verify-ephemeral; echo {tag} > /mnt/config/verify-persist; sync")
         session.reboot()
         session.boot_checks()
+        root_fs = session.shell("awk '$2 == \"/\" {print $3}' /proc/mounts")
+        session.check("root filesystem is an overlay", root_fs == "overlay", root_fs)
+        ephemeral = session.shell("cat /etc/verify-ephemeral 2>/dev/null")
+        session.check("a file written under / is gone after reboot", ephemeral == "", ephemeral)
+        persisted = session.shell("cat /mnt/config/verify-persist 2>/dev/null")
+        session.check("a file written to /mnt/config survives reboot", persisted == tag,
+                      persisted or "missing")
 
         session.phase = "reinstall"
         tag = str(time.monotonic_ns())
