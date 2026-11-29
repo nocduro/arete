@@ -141,32 +141,30 @@ echo ""
 # Section 4: Remove existing NOS partitions
 # =========================================================
 #
-# If a NOS was previously installed, partitions 3+ exist.
-# We delete them to start fresh. sgdisk is the GPT partition
-# tool (like fdisk but for GPT tables).
+# If a NOS was previously installed, partitions 3+ exist. Delete
+# them all, except an Arete config partition (number 4, GPT name
+# ARETE-CONFIG), which a reinstall keeps. sgdisk is the GPT
+# partition tool (like fdisk but for GPT tables).
 #
 #   sgdisk -p /dev/sda     — print partition table
 #   sgdisk -d N /dev/sda   — delete partition N
-#
-# We work backwards (highest number first) to avoid any
-# renumbering issues. Errors are ignored with || true because
-# the partition might not exist.
 #
 # IMPORTANT: We never touch partitions 1-2 (ONIE).
 
 echo "=== Preparing disk ==="
 
-# Count how many partitions exist
-num_parts=$(sgdisk -p "$blk_dev" | grep -c '^ *[0-9]' || true)
-echo "Current partitions: $num_parts"
-
-# Delete partitions 3 and above
-part_num=$num_parts
-while [ "$part_num" -ge 3 ]; do
-    echo "  Removing partition $part_num"
-    sgdisk -d "$part_num" "$blk_dev" 2>/dev/null || true
-    part_num=$((part_num - 1))
-done
+config_kept=no
+sgdisk -p "$blk_dev" | awk '$1 ~ /^[0-9]+$/ { print $1, $NF }' > /tmp/arete-parts
+while read -r part_num part_name; do
+    [ "$part_num" -ge 3 ] || continue
+    if [ "$part_num" -eq 4 ] && [ "$part_name" = "ARETE-CONFIG" ]; then
+        echo "  Keeping partition 4 (ARETE-CONFIG)"
+        config_kept=yes
+        continue
+    fi
+    echo "  Removing partition $part_num ($part_name)"
+    sgdisk -d "$part_num" "$blk_dev"
+done < /tmp/arete-parts
 
 echo ""
 
@@ -174,7 +172,7 @@ echo ""
 # Section 5: Create Arete partitions
 # =========================================================
 #
-# We create two partitions:
+# Arete uses two partitions:
 #
 #   Partition 3 (ARETE-ROOT): The OS root filesystem.
 #     Gets all remaining disk space minus 512MB.
@@ -182,27 +180,27 @@ echo ""
 #
 #   Partition 4 (ARETE-CONFIG): Persistent configuration.
 #     512MB at the end of the disk.
-#     Contains: hostname, SSH keys, network config, etc.
-#     Survives OS reinstalls — when you upgrade, partition 3
-#     gets replaced but partition 4 stays.
+#     Survives reinstalls: partition 3 is replaced, partition 4 stays.
 #
 # sgdisk -n flags:
 #   -n PART:START:END — create partition
 #     START=0 means "next available sector"
 #     END=-512M means "512MB before the end of the disk"
-#     END=0 means "end of the disk"
+#     END=0 means "the end of the free space"
 #   -t PART:TYPE — partition type (8300 = Linux filesystem)
 #   -c PART:LABEL — GPT partition name (shows in sgdisk -p)
-#
-# We create both in one sgdisk command — this is an atomic
-# operation on the partition table.
 
 echo "Creating Arete partitions..."
 
-sgdisk \
-    -n 3:0:-512M -t 3:8300 -c 3:"ARETE-ROOT" \
-    -n 4:0:0     -t 4:8300 -c 4:"ARETE-CONFIG" \
-    "$blk_dev"
+if [ "$config_kept" = yes ]; then
+    # Partition 3 fills the free space before the kept partition 4.
+    sgdisk -n 3:0:0 -t 3:8300 -c 3:"ARETE-ROOT" "$blk_dev"
+else
+    sgdisk \
+        -n 3:0:-512M -t 3:8300 -c 3:"ARETE-ROOT" \
+        -n 4:0:0     -t 4:8300 -c 4:"ARETE-CONFIG" \
+        "$blk_dev"
+fi
 
 # Tell the kernel to re-read the partition table.
 # partprobe pokes the kernel so it sees the new partitions
@@ -236,8 +234,14 @@ echo "=== Formatting filesystems ==="
 echo "  ${blk_dev}${blk_suffix}3 -> ARETE-ROOT (ext4)"
 mkfs.ext4 -F -L ARETE-ROOT -q "${blk_dev}${blk_suffix}3"
 
-echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (ext4)"
-mkfs.ext4 -F -L ARETE-CONFIG -q "${blk_dev}${blk_suffix}4"
+if [ "$config_kept" = yes ]; then
+    # e2fsck -p exits 1 when it fixed something; above 1 is an error.
+    echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (kept, checking)"
+    e2fsck -p "${blk_dev}${blk_suffix}4" || [ $? -le 1 ]
+else
+    echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (ext4)"
+    mkfs.ext4 -F -L ARETE-CONFIG -q "${blk_dev}${blk_suffix}4"
+fi
 
 echo ""
 
@@ -431,6 +435,8 @@ if [ -n "$usb_config" ]; then
     fi
 
     echo "Saved to the config partition — applied on first boot."
+elif [ "$config_kept" = yes ]; then
+    echo "No USB config found (arete-config.txt) — the kept config partition is left as it is."
 else
     echo "No USB config found (arete-config.txt) — first boot uses defaults."
 
@@ -452,34 +458,38 @@ fi
 echo ""
 echo "  Configuration on first boot"
 echo "  ---------------------------"
-if [ -n "$cfg_hostname" ]; then
-    echo "  Hostname:  $cfg_hostname"
+if [ "$config_kept" = yes ] && [ -z "$usb_config" ]; then
+    echo "  Unchanged: kept from the existing config partition"
 else
-    echo "  Hostname:  arete (could not read the eth0 MAC for a default)"
-fi
-if [ -n "$cfg_domain" ]; then
-    echo "  Domain:    $cfg_domain"
-fi
-if [ -n "$cfg_mgmt_ip" ]; then
-    echo "  IPv4:      static $cfg_mgmt_ip${cfg_mgmt_gateway:+ via $cfg_mgmt_gateway} on $cfg_mgmt_iface"
-else
-    echo "  IPv4:      DHCP on $cfg_mgmt_iface"
-fi
-if [ -n "$cfg_mgmt_ip6" ]; then
-    echo "  IPv6:      static $cfg_mgmt_ip6${cfg_mgmt_gateway6:+ via $cfg_mgmt_gateway6} on $cfg_mgmt_iface"
-else
-    echo "  IPv6:      SLAAC on $cfg_mgmt_iface"
-fi
-if [ -n "$cfg_dns" ]; then
-    echo "  DNS:      $cfg_dns"
-fi
-echo "  SSH keys:  $ssh_key_count"
-if [ -n "$cfg_password" ]; then
-    echo "  Passwords: root + web admin set from PASSWORD"
-elif [ -n "$cfg_root_hash" ]; then
-    echo "  Passwords: root from ROOT_PASSWORD_HASH, web admin default"
-else
-    echo "  Passwords: defaults (root 'arete', web admin/arete)"
+    if [ -n "$cfg_hostname" ]; then
+        echo "  Hostname:  $cfg_hostname"
+    else
+        echo "  Hostname:  arete (could not read the eth0 MAC for a default)"
+    fi
+    if [ -n "$cfg_domain" ]; then
+        echo "  Domain:    $cfg_domain"
+    fi
+    if [ -n "$cfg_mgmt_ip" ]; then
+        echo "  IPv4:      static $cfg_mgmt_ip${cfg_mgmt_gateway:+ via $cfg_mgmt_gateway} on $cfg_mgmt_iface"
+    else
+        echo "  IPv4:      DHCP on $cfg_mgmt_iface"
+    fi
+    if [ -n "$cfg_mgmt_ip6" ]; then
+        echo "  IPv6:      static $cfg_mgmt_ip6${cfg_mgmt_gateway6:+ via $cfg_mgmt_gateway6} on $cfg_mgmt_iface"
+    else
+        echo "  IPv6:      SLAAC on $cfg_mgmt_iface"
+    fi
+    if [ -n "$cfg_dns" ]; then
+        echo "  DNS:      $cfg_dns"
+    fi
+    echo "  SSH keys:  $ssh_key_count"
+    if [ -n "$cfg_password" ]; then
+        echo "  Passwords: root + web admin set from PASSWORD"
+    elif [ -n "$cfg_root_hash" ]; then
+        echo "  Passwords: root from ROOT_PASSWORD_HASH, web admin default"
+    else
+        echo "  Passwords: defaults (root 'arete', web admin/arete)"
+    fi
 fi
 echo ""
 

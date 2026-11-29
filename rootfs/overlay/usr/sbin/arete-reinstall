@@ -52,7 +52,7 @@ echo ""
 # --- Confirm ---
 
 echo "This will ERASE and reinstall Arete NOS."
-echo "All data on the root and config partitions will be lost."
+echo "The root partition is erased; the config partition (/mnt/config) is kept."
 printf "Type 'reinstall' to confirm: "
 read -r answer
 if [ "$answer" != "reinstall" ]; then
