@@ -20,12 +20,15 @@ if [ ! -f "$CONFIG" ]; then
     exit 1
 fi
 
-# Required Mellanox Spectrum switch options.
-# Source: https://github.com/Mellanox/mlxsw/wiki/Installing-a-New-Kernel
+# Required options: the Mellanox Spectrum list from
+# https://github.com/Mellanox/mlxsw/wiki/Installing-a-New-Kernel, plus
+# OVERLAY_FS built in, which the initramfs needs to mount the
+# read-only root (overlaytmpfs=yes) before any module can load.
 #
 # Format: OPTION=required_value
 # Use =y for built-in, =m for module, =ym for either y or m.
 REQUIRED="
+CONFIG_OVERLAY_FS=y
 CONFIG_NET_IPIP=ym
 CONFIG_NET_IPGRE_DEMUX=ym
 CONFIG_NET_IPGRE=ym
@@ -109,6 +112,6 @@ if [ "$fail" -gt 0 ]; then
     echo "RESULT: $fail/$total checks failed ($pass passed)"
     exit 1
 else
-    echo "RESULT: All $total Mellanox required configs present."
+    echo "RESULT: All $total required configs present."
     exit 0
 fi

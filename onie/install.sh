@@ -305,6 +305,9 @@ echo ""
 #
 # pass (last column): order for fsck at boot.
 #   0 = don't check, 1 = check first (root), 2 = check after root.
+#
+# / has no line: the initramfs mounts ARETE-ROOT read-only under an
+# overlay (overlaytmpfs=yes on the kernel command line, below).
 
 echo "Writing /etc/fstab..."
 
@@ -313,7 +316,6 @@ mkdir -p "$rootfs_mnt/mnt/config"
 cat > "$rootfs_mnt/etc/fstab" << 'EOF'
 # Arete NOS filesystem table
 # <device>              <mount>       <type>   <options>          <dump> <pass>
-LABEL=ARETE-ROOT        /             ext4     defaults,noatime   0      1
 LABEL=ARETE-CONFIG      /mnt/config   ext4     defaults,noatime   0      2
 proc                    /proc         proc     defaults           0      0
 sysfs                   /sys          sysfs    defaults           0      0
@@ -547,6 +549,10 @@ echo "GRUB installed to MBR of $blk_dev"
 #
 # kernel command line (the "linux" line):
 #   root=LABEL=ARETE-ROOT — tells the kernel which partition is /
+#   overlaytmpfs=yes — Alpine's initramfs mounts that partition
+#     read-only at /media/root-ro and boots from an overlay with a
+#     tmpfs on top: writes under / last until the next reboot, and
+#     only /mnt/config persists
 #   console=ttyS0,115200n8 — kernel output goes to serial port
 #     (ttyS0 = first serial port, 115200 = baud, n = no parity,
 #      8 = 8 data bits)
@@ -608,7 +614,7 @@ menuentry "Arete NOS" {
     # search finds the partition with label ARETE-ROOT and sets it
     # as GRUB's root device (where to find kernel files)
     search --no-floppy --label --set=root ARETE-ROOT
-    linux /boot/$kernel_name root=LABEL=ARETE-ROOT rootfstype=ext4 console=ttyS0,115200n8 quiet
+    linux /boot/$kernel_name root=LABEL=ARETE-ROOT rootfstype=ext4 overlaytmpfs=yes console=ttyS0,115200n8 quiet
     initrd ${ucode_img}/boot/$initrd_name
 }
 
