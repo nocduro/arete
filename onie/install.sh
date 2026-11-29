@@ -261,6 +261,7 @@ echo "=== Installing Arete NOS ==="
 
 rootfs_mnt="/tmp/arete-rootfs"
 config_mnt="/tmp/arete-config"
+source_mnt="/tmp/arete-source"
 
 mkdir -p "$rootfs_mnt" "$config_mnt"
 
@@ -273,6 +274,7 @@ cleanup() {
     echo ""
     echo "Cleaning up mounts..."
     cd /
+    umount "$source_mnt" 2>/dev/null || true
     umount "$config_mnt" 2>/dev/null || true
     umount "$rootfs_mnt" 2>/dev/null || true
 }
@@ -340,18 +342,40 @@ echo ""
 
 echo "=== Checking for USB configuration ==="
 
+# ONIE copies an installer it finds on a local partition into /tmp and
+# unmounts the partition before running it, so mount it again here.
+# onie_exec_url says where the installer came from:
+#   file://dev/sdb1/onie-installer — found by discovery on /dev/sdb1
+#   /mnt/config/onie-installer.bin — a path given to onie-nos-install
+source_dir=""
+case "${onie_exec_url:-}" in
+    file://dev/*)
+        source_path="/${onie_exec_url#file://}"
+        source_dev="${source_path%/*}"
+        mkdir -p "$source_mnt"
+        if mount -o ro "$source_dev" "$source_mnt" 2>/dev/null; then
+            source_dir="$source_mnt"
+        else
+            echo "WARNING: could not mount $source_dev to look for arete-config.txt"
+        fi
+        ;;
+    /*)
+        source_dir="${onie_exec_url%/*}"
+        ;;
+esac
+
 # Also accept arete-config.txt.txt — the artifact of creating the
 # file on Windows, which hides file extensions by default.
 usb_config=""
-for dir in /mnt/usb* /mnt/onie-installer /tmp/onie-installer; do
+if [ -n "$source_dir" ]; then
     for name in arete-config.txt arete-config.txt.txt; do
-        if [ -f "$dir/$name" ]; then
-            usb_config="$dir/$name"
+        if [ -f "$source_dir/$name" ]; then
+            usb_config="$source_dir/$name"
             echo "Found: $usb_config"
-            break 2
+            break
         fi
     done
-done
+fi
 
 cfg_hostname=""
 cfg_domain=""
@@ -379,6 +403,7 @@ if [ -n "$usb_config" ]; then
     # up inside every value (hostname "leaf-01<CR>"), so strip it
     # before storing the copy that first boot will apply.
     tr -d '\r' < "$usb_config" > /tmp/arete-config.txt
+    umount "$source_mnt" 2>/dev/null || true
     cp /tmp/arete-config.txt "$config_mnt/arete-config.txt"
 
     while IFS='=' read -r key value; do
