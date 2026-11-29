@@ -12,6 +12,10 @@ installer:
 kernel:
     make kernel
 
+# Move the kernel to a newer point release (default: the newest of its series)
+kernel-bump *version:
+    packages/linux-arete/bump.sh {{version}}
+
 # Build the mlxsw firmware package
 firmware:
     make firmware

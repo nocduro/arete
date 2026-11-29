@@ -12,11 +12,11 @@ Mellanox option missing.
 
 ## Updating to a new point release
 
-1. Set `pkgver` in `APKBUILD`.
-2. Check the tarball's sha256 against
-   https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc, then record its
-   sha512: `SRCDEST=../../out/distfiles abuild checksum`.
-3. `make kernel`.
+`just kernel-bump [version]` moves to the newest release of the series (or the
+given one). It sets `pkgver`, checks the tarball's sha256 against kernel.org's
+`sha256sums.asc` over HTTPS (the file's GPG signature is not checked yet), records
+its sha512, and lists the config options new since the old version. Then
+`just kernel`, `just installer`, `just verify`.
 
 ## Changing the config
 
