@@ -174,7 +174,12 @@ class Session:
         self.key, public_key = make_ssh_key(self.run_dir)
         usb = make_usb(self.run_dir, installer, public_key)
         self.ssh_port, self.https_port = free_port(), free_port()
-        self.vm = Vm(self.run_dir, ONIE_DISK, usb_dir=usb, snapshot=True,
+        # A second, empty disk enumerates first (sda), so the installer
+        # has to find the ONIE disk rather than take the first one.
+        blank = os.path.join(self.run_dir, "blank.raw")
+        with open(blank, "wb") as f:
+            f.truncate(4 << 30)
+        self.vm = Vm(self.run_dir, ONIE_DISK, usb_dir=usb, snapshot=True, blank_disk=blank,
                      forwards={22: self.ssh_port, 443: self.https_port})
         self.phase = ""
 
@@ -266,7 +271,8 @@ class Session:
 
     def reinstall(self):
         """Run arete-reinstall with the USB drive's installer, as an operator would."""
-        copied = self.shell("modprobe vfat; mkdir -p /tmp/usb && mount -t vfat -o ro /dev/sdb1 /tmp/usb"
+        copied = self.shell("modprobe vfat; usb=$(grep -l 1 /sys/block/sd*/removable | cut -d/ -f4);"
+                            " mkdir -p /tmp/usb && mount -t vfat -o ro /dev/${usb}1 /tmp/usb"
                             " && cp /tmp/usb/onie-installer /mnt/config/onie-installer-arete-verify.bin"
                             " && echo copied; umount /tmp/usb", timeout=120)
         self.check("installer copied from the USB drive to /mnt/config", copied.endswith("copied"), copied)
@@ -283,6 +289,10 @@ def run_scenarios(installer, results):
         session.phase = "install"
         session.onie_install()
         session.boot_checks()
+        disks = session.shell("for l in ONIE-BOOT ARETE-ROOT; do p=$(findfs LABEL=$l | cut -d/ -f3);"
+                              " ls -d /sys/block/*/$p | cut -d/ -f4; done")
+        session.check("Arete is installed on the ONIE disk, not the first disk",
+                      len(set(disks.split())) == 1 and "sda" not in disks.split(), disks)
         host_key, cert = session.ssh_host_key(), session.tls_cert()
         session.check("ssh host key readable", host_key != "")
         session.check("areted TLS certificate readable", cert != "")

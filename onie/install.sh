@@ -85,9 +85,10 @@ echo ""
 # Alpine root filesystem containing the kernel, initramfs, areted,
 # and all system files.
 #
-# Detect the disk that ONIE is installed on. We scan /sys/block
-# for non-removable block devices, skipping loop and ram devices.
-# This is the same approach ONIE's own installer uses.
+# Install on the disk that holds ONIE: find the partition labelled
+# ONIE-BOOT and take its parent device from sysfs. The first disk
+# the kernel finds is not always the right one (a USB stick that
+# reports itself non-removable, a second SSD).
 #
 # Partition naming varies by device type:
 #   SATA/SCSI: /dev/sda  → partitions are /dev/sda1, /dev/sda2
@@ -108,22 +109,22 @@ if [ -z "$rootfs_tarball" ]; then
 fi
 echo "Rootfs: $(basename "$rootfs_tarball")"
 
-# Find the install disk: first non-removable block device
+# Find the install disk: the parent of the ONIE-BOOT partition.
+# blkid prints "/dev/sdb2: LABEL="ONIE-BOOT" ..."; ONIE's blkid may
+# be busybox's, which takes no options, so match its output. A
+# partition appears in sysfs as /sys/block/<disk>/<partition>.
+onie_part=$(blkid | grep 'LABEL="ONIE-BOOT"' | head -n 1 | cut -d: -f1)
 blk_dev=""
 for dev in /sys/block/*; do
-    name=$(basename "$dev")
-    # Skip virtual devices (loop, ram)
-    case "$name" in
-        loop*|ram*) continue ;;
-    esac
-    # Skip removable devices (USB drives)
-    [ "$(cat "$dev/removable" 2>/dev/null)" = "0" ] || continue
-    blk_dev="/dev/$name"
-    break
+    if [ -n "$onie_part" ] && [ -e "$dev/$(basename "$onie_part")" ]; then
+        blk_dev="/dev/$(basename "$dev")"
+        break
+    fi
 done
 
 if [ -z "$blk_dev" ] || [ ! -b "$blk_dev" ]; then
-    echo "ERROR: Could not detect install disk" >&2
+    echo "ERROR: Could not find the disk holding the ONIE-BOOT partition" >&2
+    blkid >&2
     exit 1
 fi
 

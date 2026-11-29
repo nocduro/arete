@@ -21,9 +21,13 @@ class Timeout(Exception):
 
 class Vm:
     def __init__(self, run_dir, disk, mac="52:54:00:a1:b2:c3", memory_mb=2048,
-                 cdrom=None, usb_dir=None, forwards=None, snapshot=False):
+                 cdrom=None, usb_dir=None, forwards=None, snapshot=False,
+                 blank_disk=None):
         self.run_dir = run_dir
         self.disk = disk
+        # An empty disk on the first SATA port, so the boot disk is not
+        # the first disk the kernel finds.
+        self.blank_disk = blank_disk
         self.mac = mac
         self.memory_mb = memory_mb
         self.cdrom = cdrom
@@ -55,10 +59,15 @@ class Vm:
             "-pidfile", self.pid_path,
             "-device", "ahci,id=ahci",
             "-drive", f"id=disk,file={self.disk},format=raw,if=none",
-            "-device", "ide-hd,drive=disk,bus=ahci.0,bootindex=1",
+            "-device", f"ide-hd,drive=disk,bus=ahci.{2 if self.blank_disk else 0},bootindex=1",
             "-netdev", netdev,
             "-device", f"e1000e,netdev=mgmt,mac={self.mac}",
         ]
+        if self.blank_disk:
+            args += [
+                "-drive", f"id=blank,file={self.blank_disk},format=raw,if=none",
+                "-device", "ide-hd,drive=blank,bus=ahci.0",
+            ]
         if self.snapshot:
             args += ["-snapshot"]
         if self.cdrom:
