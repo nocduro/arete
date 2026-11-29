@@ -155,19 +155,32 @@ def build_id_of(installer):
     return name[len(prefix):-len(".bin")] if name.startswith(prefix) else None
 
 
-def install_and_boot(installer, results):
-    run_dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
-    os.makedirs(run_dir)
-    key, public_key = make_ssh_key(run_dir)
-    usb = make_usb(run_dir, installer, public_key)
-    ssh_port, https_port = free_port(), free_port()
-    vm = Vm(run_dir, ONIE_DISK, usb_dir=usb, snapshot=True,
-            forwards={22: ssh_port, 443: https_port})
-    print(f"run: {run_dir}", flush=True)
-    vm.start()
-    try:
-        # ONIE
-        vm.expect(r"Please press Enter to activate this console", 120)
+class Session:
+    """One QEMU machine taken through install, reboots and reinstalls.
+
+    Disk writes go to a snapshot overlay, so they last across guest reboots
+    but the golden ONIE disk is never changed.
+    """
+
+    def __init__(self, installer, results):
+        self.installer = installer
+        self.results = results
+        self.run_dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(self.run_dir)
+        self.key, public_key = make_ssh_key(self.run_dir)
+        usb = make_usb(self.run_dir, installer, public_key)
+        self.ssh_port, self.https_port = free_port(), free_port()
+        self.vm = Vm(self.run_dir, ONIE_DISK, usb_dir=usb, snapshot=True,
+                     forwards={22: self.ssh_port, 443: self.https_port})
+        self.phase = ""
+
+    def check(self, name, ok, detail=""):
+        return self.results.check(f"{self.phase}: {name}", ok, detail)
+
+    def onie_install(self):
+        """Let ONIE discover and run the installer, as on the switch."""
+        vm = self.vm
+        vm.expect(r"Please press Enter to activate this console", 180)
         time.sleep(1)
         vm.send("\r")
         time.sleep(1)
@@ -175,63 +188,78 @@ def install_and_boot(installer, results):
                 f" -e 's/^onie_platform=.*/onie_platform={SN2410_PLATFORM}/'"
                 f" -e 's/^onie_machine=.*/onie_machine={SN2410_MACHINE}/'"
                 " /etc/machine.conf; onie-discovery-start\r")
-
-        # Install
         vm.expect(r"Arete NOS Installer", 300)
         platform = vm.expect(r"Platform: +(\S+)\n", 30).group(1)
-        results.check("installer sees the SN2410 platform", platform == SN2410_PLATFORM, platform)
+        self.check("installer sees the SN2410 platform", platform == SN2410_PLATFORM, platform)
         config = vm.expect(r"(Found: \S*arete-config\.txt|No USB config found)", 120).group(1)
-        results.check("installer finds arete-config.txt on the USB drive",
-                      config.startswith("Found:"), config)
+        self.check("installer finds arete-config.txt on the USB drive",
+                   config.startswith("Found:"), config)
         vm.expect(r"Arete NOS installation complete", 600)
-        results.check("installer completes", True)
+        self.check("installer completes", True)
 
-        # Boot
-        # The first GRUB menu after the install is the one install.sh wrote.
+    def boot_checks(self):
+        """Check a boot from the GRUB menu to a working system, and log in."""
+        vm = self.vm
         menu = vm.expect(r"(?s)GNU GRUB(.*?)executed automatically", 180).group(1)
-        results.check("GRUB menu lists Arete NOS and ONIE", "Arete NOS" in menu and "ONIE" in menu)
-        login = vm.expect(r"(\S+) login: ", 240)
-        hostname = login.group(1)
-        results.check("boots to a login prompt on ttyS0", True)
-        results.check("hostname comes from arete-config.txt", hostname == CONFIG_HOSTNAME, hostname)
+        self.check("GRUB menu lists Arete NOS and ONIE", "Arete NOS" in menu and "ONIE" in menu)
+        hostname = vm.expect(r"(\S+) login: ", 240).group(1)
+        self.check("boots to a login prompt on ttyS0", True)
+        self.check("hostname comes from arete-config.txt", hostname == CONFIG_HOSTNAME, hostname)
 
         serial_login(vm)
-        release = serial_run(vm, "cat /etc/arete-release")
-        expected_id = build_id_of(installer)
-        results.check("booted image has the installer's build id",
-                      f"ARETE_BUILD_ID={expected_id}" in release, release)
-        results.check("install recorded the platform",
-                      f"ARETE_PLATFORM={SN2410_PLATFORM}" in release, release)
-        grub = serial_run(vm, "grep -c ONIE /boot/grub/grub.cfg")
-        results.check("grub.cfg has the ONIE entry", grub.strip().isdigit() and int(grub) > 0, grub)
-        failed = serial_run(vm, "rc-status -a | awk '/stopped|crashed|failed/ {print $1}'")
-        failed_set = set(failed.split())
-        results.check("only the expected services failed", failed_set <= EXPECTED_FAILED_SERVICES,
-                      " ".join(sorted(failed_set)))
+        release = self.shell("cat /etc/arete-release")
+        self.check("booted image has the installer's build id",
+                   f"ARETE_BUILD_ID={build_id_of(self.installer)}" in release, release)
+        self.check("install recorded the platform",
+                   f"ARETE_PLATFORM={SN2410_PLATFORM}" in release, release)
+        grub = self.shell("grep -c ONIE /boot/grub/grub.cfg")
+        self.check("grub.cfg has the ONIE entry", grub.isdigit() and int(grub) > 0, grub)
+        failed = set(self.shell("rc-status -a | awk '/stopped|crashed|failed/ {print $1}'").split())
+        self.check("only the expected services failed", failed <= EXPECTED_FAILED_SERVICES,
+                   " ".join(sorted(failed)))
 
-        # Management access from the host
         answered, detail = False, ""
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and not answered:
             done = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}",
-                                   "--max-time", "5", f"https://127.0.0.1:{https_port}/"],
+                                   "--max-time", "5", f"https://127.0.0.1:{self.https_port}/"],
                                   capture_output=True, text=True)
             detail = done.stdout
             answered = done.stdout not in ("", "000")
             if not answered:
                 time.sleep(2)
-        results.check("areted answers HTTPS on the management port", answered, f"http {detail}")
-        done = subprocess.run(["ssh", "-i", key, "-p", str(ssh_port), "-o", "BatchMode=yes",
+        self.check("areted answers HTTPS on the management port", answered, f"http {detail}")
+        done = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ssh_port), "-o", "BatchMode=yes",
                                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                                "-o", "ConnectTimeout=10", "root@127.0.0.1", "true"],
                               capture_output=True, text=True)
-        results.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
-                      done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
+        self.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
+                   done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
+
+    def shell(self, command, timeout=30):
+        return serial_run(self.vm, command, timeout)
+
+    def reboot(self):
+        self.vm.send("reboot\r")
+
+
+def run_scenarios(installer, results):
+    session = Session(installer, results)
+    print(f"run: {session.run_dir}", flush=True)
+    session.vm.start()
+    try:
+        session.phase = "install"
+        session.onie_install()
+        session.boot_checks()
+
+        session.phase = "reboot"
+        session.reboot()
+        session.boot_checks()
     except Timeout as error:
-        results.check("run reached its last step", False, str(error).splitlines()[0])
+        session.check("reached its last step", False, str(error).splitlines()[0])
     finally:
-        vm.stop()
-        print(f"serial log: {vm.log_path}", flush=True)
+        session.vm.stop()
+        print(f"serial log: {session.vm.log_path}", flush=True)
 
 
 def newest_installer():
@@ -248,7 +276,7 @@ def main():
     fetch_onie_iso()
     make_onie_disk()
     results = Results()
-    install_and_boot(installer, results)
+    run_scenarios(installer, results)
     print(f"\n{len(results.failed)} failed" + (": " + ", ".join(results.failed) if results.failed else ""))
     sys.exit(len(results.failed))
 
