@@ -628,14 +628,13 @@ fi
 # Section 13: Write install metadata
 # =========================================================
 #
-# Record what was installed and when. Useful for debugging and
-# for the OS to know what platform it's running on.
+# Add the platform and install date to the image's build id in
+# /etc/arete-release.
 
 install_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-cat > "$rootfs_mnt/etc/arete-release" << EOF
+cat >> "$rootfs_mnt/etc/arete-release" << EOF
 ARETE_PLATFORM=$onie_platform
 ARETE_INSTALL_DATE=$install_date
-ARETE_INSTALLER_VERSION=1.0.0
 EOF
 
 echo "Install metadata written to /etc/arete-release"

@@ -11,12 +11,14 @@
 #
 # Arguments (passed by build-rootfs.sh):
 #   $1 — root password hash (crypt format, generated on the host)
-#   $2 — Alpine mirror base URL (e.g. http://.../alpine/v3.23)
+#   $2 — Alpine mirror base URL (e.g. http://.../alpine/v3.24)
+#   $3 — build id (date + git describe, from the Makefile)
 
 set -eu
 
 root_hash="$1"
 alpine_mirror="$2"
+build_id="$3"
 
 # --- APK repositories for the running system ---
 # The package phase used a repositories file that includes the
@@ -131,3 +133,10 @@ if [ -f /etc/ssh/sshd_config ]; then
     sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
 fi
 echo "  SSH: host keys on first boot, root login enabled"
+
+# --- Build identity ---
+# The installer appends the platform and install date to
+# /etc/arete-release.
+echo "ARETE_BUILD_ID=$build_id" > /etc/arete-release
+apk info -v 2>/dev/null | sort > /etc/arete-packages
+echo "  Build id: $build_id ($(wc -l < /etc/arete-packages) packages in /etc/arete-packages)"

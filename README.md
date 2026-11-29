@@ -45,10 +45,10 @@ make packages    # other arete packages
 # rootfs needs root (invokes doas).
 make installer
 # produces out/arete-rootfs.tar.gz, then
-# out/onie-installer-arete-x86_64-YYYYMMDD.bin
+# out/onie-installer-arete-x86_64-<build-id>.bin
 
 # rename to a standard ONIE name so it is automatically installed
-mv out/onie-installer-arete-x86_64-YYYYMMDD.bin onie-installer-x86_64
+mv out/onie-installer-arete-x86_64-<build-id>.bin onie-installer-x86_64
 
 # copy the installer to a USB drive and select ONIE Install in GRUB
 ```

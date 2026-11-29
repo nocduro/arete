@@ -27,6 +27,11 @@ OUT            := $(CURDIR)/out
 ROOTFS_TARBALL := $(OUT)/arete-rootfs.tar.gz
 DOAS           ?= doas
 
+# Names a build: UTC date plus git describe, with -dirty for an
+# uncommitted tree. Recorded in the image's /etc/arete-release when
+# the rootfs is built, and used in the installer's file name.
+BUILD_ID := $(shell date -u +%Y%m%d)-$(shell git describe --always --dirty)
+
 # abuild writes packages to $REPODEST/<reponame>/<arch>, where
 # <reponame> is the parent directory of the package dir — here,
 # "packages". The result is out/v<release>/packages/x86_64.
@@ -124,11 +129,11 @@ $(STAMPS)/areted: $(ARETED_SRC) | $(STAMPS)
 
 $(ROOTFS_TARBALL): $(STAMPS)/kernel $(STAMPS)/firmware $(STAMPS)/areted \
 		$(ROOTFS_SRC)
-	$(DOAS) rootfs/build-rootfs.sh $(LOCAL_REPO) $@
+	$(DOAS) rootfs/build-rootfs.sh $(LOCAL_REPO) $@ $(BUILD_ID)
 
-# The .bin name is date-stamped, so the target is a stamp, not the
-# file. If you delete a .bin without touching anything else, remove
-# the installer stamp too so make rebuilds it.
+# The .bin is named by the build id inside the rootfs, so the target
+# is a stamp, not the file. If you delete a .bin without touching
+# anything else, remove the installer stamp too so make rebuilds it.
 $(STAMPS)/installer: $(ROOTFS_TARBALL) $(ONIE_SRC) | $(STAMPS)
 	onie/build-installer.sh $(ROOTFS_TARBALL) $(OUT)
 	touch $@

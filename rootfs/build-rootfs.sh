@@ -12,7 +12,7 @@
 #   - setup.sh   — runs inside the chroot after packages + overlay
 #
 # Usage:
-#   doas ./build-rootfs.sh <local-repo> <output.tar.gz>
+#   doas ./build-rootfs.sh <local-repo> <output.tar.gz> <build-id>
 #
 # <local-repo> is abuild's output for this release, the directory
 # holding x86_64/APKINDEX.tar.gz (make passes out/v<release>/packages).
@@ -21,12 +21,13 @@ set -eu
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 
-if [ $# -ne 2 ]; then
-    echo "Usage: $0 <local-repo> <output.tar.gz>" >&2
+if [ $# -ne 3 ]; then
+    echo "Usage: $0 <local-repo> <output.tar.gz> <build-id>" >&2
     exit 1
 fi
 LOCAL_REPO="$1"
 output="$2"
+build_id="$3"
 
 # =========================================================
 # Check prerequisites
@@ -144,6 +145,7 @@ echo ""
 echo "  Alpine:     v${ALPINE_VERSION}"
 echo "  Local repo: ${LOCAL_REPO}"
 echo "  Output:     ${output}"
+echo "  Build id:   ${build_id}"
 echo ""
 
 "$script_dir/alpine-make-rootfs" \
@@ -154,7 +156,7 @@ echo ""
     --fs-skel-chown root:root \
     --script-chroot \
     "$output" \
-    "$script_dir/setup.sh" "$root_hash" "$ALPINE_MIRROR"
+    "$script_dir/setup.sh" "$root_hash" "$ALPINE_MIRROR" "$build_id"
 
 echo ""
 echo "Build complete: ${output}"

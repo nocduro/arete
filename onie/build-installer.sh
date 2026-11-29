@@ -19,7 +19,10 @@
 #   ./build-installer.sh ../out/arete-rootfs.tar.gz ../out
 #
 # Output:
-#   <output-dir>/onie-installer-arete-x86_64-YYYYMMDD.bin
+#   <output-dir>/onie-installer-arete-x86_64-<build-id>.bin
+#
+# The build id is read from the rootfs's /etc/arete-release, so the
+# name always matches what the installer contains.
 #
 # How the .bin file is structured:
 #
@@ -76,8 +79,13 @@ done
 
 # --- Setup ---
 
-date_stamp=$(date -u '+%Y%m%d')
-output_name="onie-installer-arete-x86_64-${date_stamp}.bin"
+build_id=$(tar -xzOf "$rootfs_tarball" ./etc/arete-release \
+    | sed -n 's/^ARETE_BUILD_ID=//p')
+if [ -z "$build_id" ]; then
+    echo "ERROR: no ARETE_BUILD_ID in $rootfs_tarball:/etc/arete-release" >&2
+    exit 1
+fi
+output_name="onie-installer-arete-x86_64-${build_id}.bin"
 output_path="$output_dir/$output_name"
 
 # Create a temporary working directory. The trap cleans it up on exit.
