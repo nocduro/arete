@@ -19,6 +19,7 @@ What QEMU can't provide, and what stands in for it:
 
 import hashlib
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -297,6 +298,29 @@ def run_scenarios(installer, results):
         session.check("a file written to /mnt/config survives reboot", persisted == tag,
                       persisted or "missing")
         session.check_identity_kept(host_key, cert)
+
+        session.phase = "apk"
+        grub_cfg = session.shell("md5sum /boot/grub/grub.cfg")
+        # Upgrade when the mirror has a newer intel-ucode; otherwise reinstall
+        # the current one. An image's own version eventually leaves the
+        # mirror, so "fix" alone stops writing /boot as the image ages.
+        fixed = session.shell("out=$(apk --no-progress upgrade intel-ucode 2>&1); echo \"$out\";"
+                              " case \"$out\" in *Upgrading*) ;;"
+                              " *) apk --no-progress fix intel-ucode 2>&1 ;; esac; echo rc=$?",
+                              timeout=300)
+        session.check("apk rewrites intel-ucode in /boot", fixed.endswith("rc=0"),
+                      fixed.splitlines()[-1] if fixed else "")
+        session.check("grub's trigger ran and left grub.cfg alone",
+                      re.search(r"Executing grub-\S+\.trigger", fixed) is not None
+                      and session.shell("md5sum /boot/grub/grub.cfg") == grub_cfg,
+                      fixed)
+        added = session.shell("apk --no-progress add tree 2>&1; echo rc=$?", timeout=300)
+        session.check("apk add succeeds on the read-only root", added.endswith("rc=0"),
+                      added.splitlines()[-1] if added else "")
+        session.reboot()
+        session.boot_checks()
+        gone = session.shell("apk info -e tree")
+        session.check("a package added with apk is gone after reboot", gone == "", gone)
 
         session.phase = "reinstall"
         tag = str(time.monotonic_ns())
