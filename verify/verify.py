@@ -100,7 +100,9 @@ def make_onie_disk():
         time.sleep(0.5)
         vm.send("\r")
         vm.expect(r"ONIE: Embedding ONIE", 30)
-        vm.expect(r"ONIE: Rebooting", 600)
+        # Stop only once the kernel restarts: ONIE is still writing and
+        # unmounting ONIE-BOOT after it prints "Rebooting".
+        vm.expect(r"reboot: Restarting system", 600)
     finally:
         vm.stop()
     os.rename(partial, ONIE_DISK)
