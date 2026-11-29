@@ -24,10 +24,6 @@ packages:
 rootfs:
     make rootfs
 
-# Pull the kernel APKBUILD and patches from aports
-kernel-sync:
-    make kernel-sync
-
 # Delete build outputs
 clean:
     make clean

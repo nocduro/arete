@@ -1,41 +1,15 @@
 #!/bin/sh
 # Verify that the kernel config has all required options for Mellanox
-# Spectrum switches. Run this after any config change to catch silent
-# dependency removals from olddefconfig.
+# Spectrum switches. The APKBUILD runs it on every build, after
+# olddefconfig, to catch options dropped by changed dependencies.
 #
-# NOTE: This script only works on full .config files, NOT on defconfigs.
-# Defconfigs omit options that match kernel defaults, so many required
-# options will appear missing even though they're fine. Always check
-# the expanded .config, not the defconfig.
+# It needs the expanded .config, not the defconfig: a defconfig omits
+# options that match kernel defaults, so they would look missing.
 #
 # Usage:
-#   ./check-config.sh src/build-arete.x86_64/.config
+#   ./check-config.sh src/build/.config
 #
-# === Workflow for modifying the kernel config ===
-#
-# Work in the APKBUILD directory:
-#   cd packages/linux-arete-lts
-#
-# Fetch and unpack the kernel source:
-#   FLAVOR=arete abuild fetch unpack prepare
-#
-# Create the build directory and generate the full .config:
-#   mkdir -p src/build-arete.x86_64
-#   cp arete.x86_64.config src/build-arete.x86_64/.config
-#   make -C src/linux-6.18 O="$(pwd)/src/build-arete.x86_64" ARCH=x86_64 olddefconfig
-#
-# Open menuconfig:
-#   make -C src/linux-6.18 O="$(pwd)/src/build-arete.x86_64" ARCH=x86_64 menuconfig
-#
-# Verify nothing critical was lost:
-#   ./check-config.sh src/build-arete.x86_64/.config
-#
-# Save the defconfig for the APKBUILD:
-#   make -C src/linux-6.18 O="$(pwd)/src/build-arete.x86_64" ARCH=x86_64 savedefconfig
-#   cp src/build-arete.x86_64/defconfig arete.x86_64.config
-#
-# Build:
-#   FLAVOR=arete abuild -r
+# README.md has the workflow for changing the config.
 
 set -eu
 

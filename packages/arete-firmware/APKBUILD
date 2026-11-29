@@ -31,7 +31,7 @@ options="!check"
 # Blobs the driver declares (modinfo -F firmware mlxsw_spectrum):
 # the minimum rev per ASIC generation, auto-flashed at probe if the
 # running firmware is older. Keep in sync with the kernel in
-# packages/linux-arete-lts; rootfs/setup.sh asserts these exist.
+# packages/linux-arete; rootfs/setup.sh asserts these exist.
 _fw_declared="
 	mlxsw_spectrum-13.2010.1006.mfa2
 	mlxsw_spectrum2-29.2010.1006.mfa2

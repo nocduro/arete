@@ -36,9 +36,9 @@ The build is driven by the top-level Makefile:
 ```sh
 # (Optional) Build the packages. They land in out/v<release>/packages.
 # Skip this to use the pre-built packages on https://apk.shadowinter.net
-# (available over IPv6 only). See packages/linux-arete-lts/README.md
+# (available over IPv6 only). See packages/linux-arete/README.md
 # for kernel build details.
-make kernel      # custom kernel package (takes a while)
+make kernel      # custom kernel package (~6 minutes)
 make packages    # other arete packages
 
 # Build the rootfs tarball and wrap it into an ONIE installer.

@@ -1,0 +1,68 @@
+# Arete kernel: the kernel.org LTS tarball built with arete.x86_64.config,
+# the Mellanox Spectrum config trimmed for the SN2410.
+#
+# The package layout matches Alpine's linux-lts flavors, which mkinitfs
+# and the installer rely on: /boot/vmlinuz-arete, /lib/modules/<release>/
+# and /usr/share/kernel/arete/kernel.release.
+#
+# arete.x86_64.config and check-config.sh are read from $startdir rather
+# than listed in source=, so editing them needs no checksum update.
+
+pkgname=linux-arete
+pkgver=6.18.39
+pkgrel=0
+pkgdesc="Linux LTS kernel for Arete (Mellanox Spectrum switches)"
+url="https://www.kernel.org"
+arch="x86_64"
+license="GPL-2.0-only"
+depends="initramfs-generator"
+makedepends="bash bc bison diffutils elfutils-dev findutils flex gmp-dev
+	installkernel linux-headers mawk mpc1-dev mpfr-dev openssl-dev perl
+	python3 zstd"
+options="!strip !check"
+source="https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz"
+builddir="$srcdir/linux-$pkgver"
+
+_flavor=arete
+_objdir="$srcdir/build"
+
+prepare() {
+	default_prepare
+
+	mkdir -p "$_objdir"
+	echo "-$pkgrel-$_flavor" > "$_objdir"/localversion-arete
+	cp "$startdir"/arete.x86_64.config "$_objdir"/.config
+	make -C "$builddir" O="$_objdir" ARCH=x86_64 olddefconfig
+
+	"$startdir"/check-config.sh "$_objdir"/.config
+}
+
+build() {
+	# abuild's hardening flags break parts of the kernel build.
+	unset CFLAGS CPPFLAGS CXXFLAGS LDFLAGS
+	make -C "$_objdir" ARCH=x86_64 AWK=mawk
+}
+
+package() {
+	cd "$_objdir"
+	local _release="$(make -s kernelrelease)"
+
+	mkdir -p "$pkgdir"/boot "$pkgdir"/lib/modules
+	make modules_install install \
+		ARCH=x86_64 \
+		INSTALL_MOD_PATH="$pkgdir" \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_PATH="$pkgdir"/boot
+
+	rm -f "$pkgdir"/lib/modules/"$_release"/build \
+		"$pkgdir"/lib/modules/"$_release"/source
+	rm -rf "$pkgdir"/lib/firmware
+
+	install -Dm644 include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+	ln -sf /boot/vmlinuz-$_flavor "$pkgdir"/lib/modules/"$_release"/vmlinuz
+}
+
+sha512sums="
+36694e9fd18f59887a400ae4ec46b1d0b9a4eef49ca327d879259677062d75ad162d6b5e37a2d700c5a41c98a1ca23ef0f410afb44c871f6314c1b246e51a8f5  linux-6.18.39.tar.xz
+"

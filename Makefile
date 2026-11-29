@@ -17,11 +17,10 @@
 #                                      which make can't see)
 #
 # Maintenance:
-#   make kernel-sync             — pull kernel APKBUILD/patches from aports
 #   make alpine-make-rootfs-sync — re-fetch the vendored rootfs tool
 
 # Single source of truth for the Alpine release, shared with
-# rootfs/build-rootfs.sh and packages/*/linux-arete-lts/sync-upstream.sh
+# rootfs/build-rootfs.sh
 ALPINE_VERSION := $(shell cat ALPINE_VERSION)
 OUT            := $(CURDIR)/out
 ROOTFS_TARBALL := $(OUT)/arete-rootfs.tar.gz
@@ -40,12 +39,6 @@ LOCAL_REPO := $(REPODEST)/packages
 
 # abuild's source download cache.
 SRCDEST := $(OUT)/distfiles
-
-# Source-download fallback for abuild. kernel.org removed the
-# pre-generated patch-x.y.z.xz files it used to host; Alpine's
-# distfiles mirror still carries everything (stored under abuild's
-# local filename), so abuild tries here first.
-DISTFILES_MIRROR := https://distfiles.alpinelinux.org/distfiles/v$(ALPINE_VERSION)
 
 # Parallelize with all cores. make exports MAKEFLAGS (with the -j
 # jobserver) into every recipe's environment, and the kernel's own
@@ -70,12 +63,9 @@ AMR_VERSION := v0.8.1
 # or changing ALPINE_VERSION also resets them.
 STAMPS := $(REPODEST)/stamps
 
-# Kernel inputs: the config for our flavor and the patches. The other
-# lts.*.config files are in the APKBUILD's source= list, so touching
-# them re-checksums the APKBUILD and triggers through that.
-KERNEL_SRC := packages/linux-arete-lts/APKBUILD \
-	packages/linux-arete-lts/arete.x86_64.config \
-	$(wildcard packages/linux-arete-lts/*.patch)
+KERNEL_SRC := packages/linux-arete/APKBUILD \
+	packages/linux-arete/arete.x86_64.config \
+	packages/linux-arete/check-config.sh
 
 FIRMWARE_SRC := $(wildcard packages/arete-firmware/*)
 
@@ -94,7 +84,7 @@ ROOTFS_SRC := rootfs/build-rootfs.sh rootfs/setup.sh \
 ONIE_SRC := onie/build-installer.sh onie/install.sh onie/sharch_body.sh
 
 .PHONY: all kernel firmware packages rootfs installer clean \
-	kernel-sync alpine-make-rootfs-sync
+	alpine-make-rootfs-sync
 
 all: installer
 
@@ -111,11 +101,8 @@ $(STAMPS)/firmware: $(FIRMWARE_SRC) | $(STAMPS)
 	cd packages/arete-firmware && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -r
 	touch $@
 
-# arete-firmware is in the kernel's makedepends (the sync script
-# rewrites upstream's linux-firmware-any), so build it first.
-$(STAMPS)/kernel: $(STAMPS)/firmware $(KERNEL_SRC) | $(STAMPS)
-	cd packages/linux-arete-lts && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) \
-		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild -r
+$(STAMPS)/kernel: $(KERNEL_SRC) | $(STAMPS)
+	cd packages/linux-arete && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -r
 	touch $@
 
 # arete-fwcheck is excluded until it's ready — build it manually
@@ -142,24 +129,6 @@ $(STAMPS)/installer: $(ROOTFS_TARBALL) $(ONIE_SRC) | $(STAMPS)
 clean:
 	rm -f $(ROOTFS_TARBALL) $(OUT)/onie-installer-arete-x86_64-*.bin
 	rm -rf $(OUT)/v*/
-
-# Sync the kernel APKBUILD + patches from upstream aports (branch
-# from the ALPINE_VERSION file) and refresh checksums, which
-# downloads the new kernel source tarball. The remaining steps are
-# interactive by design: reviewing the diff and answering new
-# kernel config options.
-kernel-sync:
-	cd packages/linux-arete-lts && ./sync-upstream.sh
-	cd packages/linux-arete-lts && SRCDEST=$(SRCDEST) \
-		DISTFILES_MIRROR=$(DISTFILES_MIRROR) FLAVOR=arete abuild checksum
-	@echo ""
-	@echo "Next steps:"
-	@echo "  1. Review the changes:  git diff packages/linux-arete-lts"
-	@echo "  2. Answer new kernel config options:"
-	@echo "     cd packages/linux-arete-lts && FLAVOR=arete abuild updateconfigs"
-	@echo "  3. Re-checksum the modified config:"
-	@echo "     cd packages/linux-arete-lts && FLAVOR=arete abuild checksum"
-	@echo "  4. Rebuild: make kernel"
 
 # Re-fetch the vendored alpine-make-rootfs at the pinned AMR_VERSION.
 # Downloads to a temp name first so a failed fetch can't truncate
