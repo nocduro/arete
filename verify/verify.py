@@ -179,7 +179,7 @@ class Session:
     def check(self, name, ok, detail=""):
         return self.results.check(f"{self.phase}: {name}", ok, detail)
 
-    def onie_install(self):
+    def onie_install(self, from_usb=True):
         """Let ONIE discover and run the installer, as on the switch."""
         vm = self.vm
         vm.expect(r"Please press Enter to activate this console", 180)
@@ -194,8 +194,9 @@ class Session:
         platform = vm.expect(r"Platform: +(\S+)\n", 30).group(1)
         self.check("installer sees the SN2410 platform", platform == SN2410_PLATFORM, platform)
         config = vm.expect(r"(Found: \S*arete-config\.txt|No USB config found)", 120).group(1)
-        self.check("installer finds arete-config.txt on the USB drive",
-                   config.startswith("Found:"), config)
+        if from_usb:
+            self.check("installer finds arete-config.txt on the USB drive",
+                       config.startswith("Found:"), config)
         vm.expect(r"Arete NOS installation complete", 600)
         self.check("installer completes", True)
 
@@ -244,6 +245,16 @@ class Session:
     def reboot(self):
         self.vm.send("reboot\r")
 
+    def reinstall(self):
+        """Run arete-reinstall with the USB drive's installer, as an operator would."""
+        copied = self.shell("modprobe vfat; mkdir -p /tmp/usb && mount -t vfat -o ro /dev/sdb1 /tmp/usb"
+                            " && cp /tmp/usb/onie-installer /mnt/config/onie-installer-arete-verify.bin"
+                            " && echo copied; umount /tmp/usb", timeout=120)
+        self.check("installer copied from the USB drive to /mnt/config", copied.endswith("copied"), copied)
+        self.vm.send("arete-reinstall\r")
+        self.vm.expect(r"Type 'reinstall' to confirm: ", 30)
+        self.vm.send("reinstall\r")
+
 
 def run_scenarios(installer, results):
     session = Session(installer, results)
@@ -257,6 +268,15 @@ def run_scenarios(installer, results):
         session.phase = "reboot"
         session.reboot()
         session.boot_checks()
+
+        session.phase = "reinstall"
+        tag = str(time.monotonic_ns())
+        session.shell(f"echo {tag} > /mnt/config/verify-marker")
+        session.reinstall()
+        session.onie_install(from_usb=False)
+        session.boot_checks()
+        marker = session.shell("cat /mnt/config/verify-marker 2>/dev/null")
+        session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
     except Timeout as error:
         session.check("reached its last step", False, str(error).splitlines()[0])
     finally:
