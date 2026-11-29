@@ -101,8 +101,11 @@ $(STAMPS)/firmware: $(FIRMWARE_SRC) | $(STAMPS)
 	cd packages/arete-firmware && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -r
 	touch $@
 
+# -f: make is the freshness checker. The config is read from the
+# package dir rather than source=, so abuild can't see it change and
+# would skip the build as "up to date".
 $(STAMPS)/kernel: $(KERNEL_SRC) | $(STAMPS)
-	cd packages/linux-arete && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -r
+	cd packages/linux-arete && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -f -r
 	touch $@
 
 # arete-fwcheck is excluded until it's ready — build it manually
