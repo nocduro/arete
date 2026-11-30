@@ -100,8 +100,6 @@ pub struct VerifiedImage {
     pub signed_by: Option<String>,
     /// The rootfs tarball, ready to extract into a slot.
     pub rootfs: Location,
-    /// The rootfs tarball's sha256 in the manifest.
-    pub rootfs_sha256: String,
 }
 
 /// Check the image at `path` and return what it holds.
@@ -173,14 +171,12 @@ pub fn verify(path: &Path, trust: Trust) -> Result<VerifiedImage, ImageError> {
         );
     }
 
-    let rootfs_sha256 = manifest.members[ROOTFS - LISTED].sha256.clone();
     Ok(VerifiedImage {
         path: path.to_owned(),
         file,
         manifest,
         signed_by,
         rootfs: members[ROOTFS],
-        rootfs_sha256,
     })
 }
 

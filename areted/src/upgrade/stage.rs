@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use snafu::prelude::*;
 
 use super::grubenv::{self, GrubEnvError};
@@ -171,41 +170,25 @@ fn is_mounted(dir: &Path) -> Result<bool, StageError> {
 }
 
 /// Extract the gzipped tarball read from `tarball` into `dir`,
-/// keeping permissions.
+/// keeping permissions. tar's own messages go to stderr.
 fn extract(tarball: &mut dyn Read, dir: &Path) -> Result<(), StageError> {
     let mut child = Command::new("tar")
         .args(["-xzpf", "-", "-C"])
         .arg(dir)
         .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .context(SpawnSnafu { command: "tar" })?;
-    // Drain stderr while feeding stdin, so tar never blocks on a
-    // full pipe.
-    let mut stderr = child.stderr.take().unwrap();
-    let drain = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = stderr.read_to_end(&mut text);
-        text
-    });
     let copied = std::io::copy(tarball, child.stdin.as_mut().unwrap());
     drop(child.stdin.take());
     let status = child.wait().context(SpawnSnafu { command: "tar" })?;
-    let stderr = drain.join().unwrap_or_default();
-    // A broken pipe means tar stopped reading: its own error says why.
-    if let Err(e) = &copied
-        && e.kind() != std::io::ErrorKind::BrokenPipe
-    {
-        return copied.map(drop).context(ExtractReadSnafu);
-    }
     ensure!(
         status.success(),
         CommandSnafu {
             command: "tar -xzpf -",
-            stderr: String::from_utf8_lossy(&stderr).trim().to_string()
+            stderr: "see its messages above"
         }
     );
-    copied.map(drop).context(ExtractReadSnafu)
+    copied.map(drop).context(SpawnSnafu { command: "tar" })
 }
 
 fn sync() -> Result<(), StageError> {
@@ -469,38 +452,12 @@ pub fn record(paths: &UpgradePaths, slot: Slot) -> Option<SlotRecord> {
     serde_json::from_slice(&data).ok()
 }
 
-/// Stream the rootfs member into `dir`, hashing it again on the way: a
-/// file changed after [`image::verify`] must not be staged.
+/// Extract the rootfs member of the verified file into `dir`.
 fn extract_rootfs(image: &VerifiedImage, dir: &Path) -> Result<(), StageError> {
     let mut file = &image.file;
     file.seek(SeekFrom::Start(image.rootfs.offset))
         .context(ReadSnafu { path: &image.path })?;
-    let mut reader = HashingReader {
-        inner: file.take(image.rootfs.size),
-        hasher: Sha256::new(),
-    };
-    extract(&mut reader, dir)?;
-    // Drain anything tar did not read, so the hash covers the member.
-    std::io::copy(&mut reader, &mut std::io::sink()).context(ReadSnafu { path: &image.path })?;
-    let digest = super::hex(&reader.hasher.finalize());
-    ensure!(
-        digest.eq_ignore_ascii_case(&image.rootfs_sha256),
-        ChangedSinceVerifySnafu
-    );
-    Ok(())
-}
-
-struct HashingReader<R> {
-    inner: R,
-    hasher: Sha256,
-}
-
-impl<R: Read> Read for HashingReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        self.hasher.update(&buf[..n]);
-        Ok(n)
-    }
+    extract(&mut file.take(image.rootfs.size), dir)
 }
 
 #[derive(Debug, Snafu)]
@@ -534,12 +491,6 @@ pub enum StageError {
 
     #[snafu(display("{command} failed: {stderr}"))]
     Command { command: String, stderr: String },
-
-    #[snafu(display("failed to feed the rootfs to tar: {source}"))]
-    ExtractRead { source: std::io::Error },
-
-    #[snafu(display("the image changed after it was verified; the slot is incomplete"))]
-    ChangedSinceVerify,
 
     #[snafu(display("{slot} holds no complete image; stage one first with arete-upgrade FILE"))]
     NothingStaged { slot: Slot },
