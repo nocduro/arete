@@ -644,6 +644,21 @@ def slot_try_scenario(session):
     session.boot_checks(slot="a")
 
 
+def onie_then_trial_scenario(session):
+    """With next_entry=ONIE and slot_try=b both set, ONIE boots first and the trial waits."""
+    session.boot_checks()
+    session.copy_a_into_b()
+    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b next_entry=ONIE")
+    session.reboot()
+    session.vm.expect(r"Please press Enter to activate this console", 240)
+    session.check("next_entry boots ONIE first", True)
+    time.sleep(1)
+    session.vm.send("\r")
+    time.sleep(1)
+    session.vm.send("onie-discovery-stop; reboot\r")
+    session.boot_checks(slot="b", trial="1")
+
+
 def damaged_grubenv_scenario(damage):
     """Return a scenario: damage grubenv with the shell command, then slot A still boots."""
     def scenario(session):
@@ -810,6 +825,7 @@ def upgrade_power_cut_scenario(session):
 SCENARIOS = [
     ("reboot", reboot_scenario),
     ("slot-try", slot_try_scenario),
+    ("onie-then-trial", onie_then_trial_scenario),
     ("grubenv-nonsense", damaged_grubenv_scenario(f"grub-editenv {GRUBENV} set slot_try=zzz slot_active=zzz")),
     ("grubenv-random", damaged_grubenv_scenario(f"head -c 1024 /dev/urandom > {GRUBENV}")),
     ("grubenv-empty", damaged_grubenv_scenario(f": > {GRUBENV}")),
