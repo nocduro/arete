@@ -23,9 +23,8 @@ current slot. --rollback makes the next boot try the image already in the other 
 --cancel drops a pending trial. --check only checks FILE. --status shows
 where the switch stands.
 
---dangerous-skip-signature  accept an image no trusted key signed. Every
-                            member is still checked against its sha256 in
-                            the manifest.
+--dangerous-skip-signature  accept an image no trusted key signed. The
+                            file is still checked against its sha256.
 
 exit codes:
   0  done
@@ -91,7 +90,7 @@ fn main() -> ExitCode {
                 println!(
                     "{}: build {}, {}",
                     file.display(),
-                    image.manifest.build_id,
+                    image.build_id,
                     signed(&image.signed_by)
                 );
                 return ExitCode::SUCCESS;

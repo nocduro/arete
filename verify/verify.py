@@ -173,60 +173,54 @@ def make_corrupt_usb(run_dir, installer):
     return usb
 
 
+def image_trailer(data):
+    """Return (offset of the arete-image line, the line, the signature text) of an installer's bytes."""
+    at = data.rindex(b"\narete-image ") + 1
+    line, _, signatures = bytes(data[at:]).decode().partition("\n")
+    return at, line, signatures
+
+
 def make_bad_installers(run_dir, usb, installer):
     """Put copies of the installer on the USB drive that arete-upgrade must refuse.
 
-    tampered.bin has one byte of its rootfs flipped. stub-tampered.bin has
-    a changed shell stub. appended.bin has a second install.sh after the
-    rootfs, which ONIE's tar would extract over the first. other-key.bin
-    has manifest.sig replaced by a valid signature from a key no switch
-    trusts; an Ed25519 signature line is always the same length, so the
-    tar layout is unchanged. bad-sig.bin has the release key's signature
-    changed. truncated.bin stops in the middle of the rootfs.
+    tampered.bin has one byte of its rootfs flipped, stub-tampered.bin a
+    changed shell stub. other-key.bin carries a valid signature from a key
+    no switch trusts instead of the release key's. bad-sig.bin has the
+    release key's signature changed. truncated.bin stops in the middle of
+    the rootfs.
     """
     data = bytearray(open(installer, "rb").read())
-    marker = b"\nexit_marker\n"
-    start = data.index(marker) + len(marker)
-    with tarfile.open(fileobj=io.BytesIO(bytes(data[start:]))) as tar:
-        members = {m.name: m for m in tar}
-    rootfs = members["installer/arete-rootfs.tar.gz"]
+    at, line, signatures = image_trailer(data)
+    fields = dict(f.split("=", 1) for f in line.split()[1:])
+    offset, size = map(int, fields["rootfs"].split(":"))
     tampered = bytearray(data)
-    tampered[start + rootfs.offset_data + rootfs.size // 2] ^= 1
+    tampered[offset + size // 2] ^= 1
     open(os.path.join(usb, "tampered.bin"), "wb").write(tampered)
 
+    marker = b"\nexit_marker\n"
+    start = data.index(marker) + len(marker)
     stub = data[:start].replace(b"Arete NOS ONIE installer", b"Arete NOS ONIE tampered!", 1)
     assert stub != data[:start]
     open(os.path.join(usb, "stub-tampered.bin"), "wb").write(stub + data[start:])
 
-    end = start + rootfs.offset_data + (rootfs.size + 511) // 512 * 512
-    script = b"#!/bin/sh\necho appended\n"
-    extra = tarfile.TarInfo("installer/install.sh")
-    extra.size, extra.mode = len(script), 0o755
-    member = extra.tobuf(tarfile.USTAR_FORMAT) + script + bytes(-len(script) % 512)
-    open(os.path.join(usb, "appended.bin"), "wb").write(data[:end] + member + data[end:])
-
-    manifest, sig = members["installer/manifest.json"], members["installer/manifest.sig"]
     key = os.path.join(run_dir, "other-key.pem")
     subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", key], check=True,
                    capture_output=True)
     der = subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"],
                          check=True, capture_output=True).stdout
-    manifest_path = os.path.join(run_dir, "manifest.json")
-    open(manifest_path, "wb").write(data[start + manifest.offset_data:][:manifest.size])
-    signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", manifest_path],
+    line_path = os.path.join(run_dir, "image-line")
+    open(line_path, "w").write(line)
+    signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", line_path],
                                check=True, capture_output=True).stdout
-    line = f"{hashlib.sha256(der).hexdigest()[:16]} {base64.b64encode(signature).decode()}\n".encode()
-    assert len(line) == sig.size, (len(line), sig.size)
-    other = bytearray(data)
-    other[start + sig.offset_data:start + sig.offset_data + sig.size] = line
-    open(os.path.join(usb, "other-key.bin"), "wb").write(other)
+    other_line = f"{hashlib.sha256(der).hexdigest()[:16]} {base64.b64encode(signature).decode()}\n"
+    open(os.path.join(usb, "other-key.bin"), "wb").write(bytes(data[:at]) + f"{line}\n{other_line}".encode())
 
-    bad_sig = bytearray(data)
-    at = start + sig.offset_data + 17 + 10  # a base64 character after "<key id> "
-    bad_sig[at] = ord("A") if bad_sig[at] != ord("A") else ord("B")
-    open(os.path.join(usb, "bad-sig.bin"), "wb").write(bad_sig)
+    key_id, _, sig = signatures.strip().partition(" ")
+    changed = ("A" if sig[10] != "A" else "B")
+    bad_line = f"{key_id} {sig[:10]}{changed}{sig[11:]}\n"
+    open(os.path.join(usb, "bad-sig.bin"), "wb").write(bytes(data[:at]) + f"{line}\n{bad_line}".encode())
 
-    open(os.path.join(usb, "truncated.bin"), "wb").write(data[:start + rootfs.offset_data + rootfs.size // 2])
+    open(os.path.join(usb, "truncated.bin"), "wb").write(data[:offset + size // 2])
 
 
 def make_ssh_key(run_dir):
@@ -281,10 +275,9 @@ def dev(name):
     return f"$(findfs LABEL=ARETE-BOOT | sed 's/3$/{PARTITION[name]}/')"
 
 
-# The installer payload's members, in order. manifest.json lists the
-# sha256 and size of the others; manifest.sig signs manifest.json.
-PAYLOAD_MEMBERS = ["installer/manifest.json", "installer/manifest.sig", "installer/install.sh",
-                   "installer/grub.cfg", "installer/arete-rootfs.tar.gz"]
+# The installer payload's members, in order. sha256sums lists the others.
+PAYLOAD_MEMBERS = ["installer/arete-rootfs.tar.gz", "installer/sha256sums", "installer/install.sh",
+                   "installer/grub.cfg"]
 
 
 def payload_members(installer):
@@ -297,56 +290,42 @@ def payload_members(installer):
 
 
 def check_payload(installer, results):
-    """Check the payload's members, manifest hashes and release signature, without a VM."""
+    """Check the payload, sha256sums and the signed arete-image line, without a VM."""
     check = lambda name, ok, detail="": results.check(f"payload: {name}", ok, detail)  # noqa: E731
     members = payload_members(installer)
     names = [name for name, _ in members]
     check("members are exactly the expected files, in order", names == PAYLOAD_MEMBERS, " ".join(names))
     content = dict(members)
-    if "installer/manifest.json" not in content:
-        return
-    manifest = json.loads(content["installer/manifest.json"])
-    check("manifest format 1, arete, x86_64",
-          (manifest.get("format"), manifest.get("product"), manifest.get("arch")) == (1, "arete", "x86_64"),
-          str(manifest))
-    check("manifest build id matches the file name", manifest.get("build_id") == build_id_of(installer),
-          str(manifest.get("build_id")))
+    sums = dict(reversed(line.split("  ", 1)) for line in content.get("installer/sha256sums", b"").decode().splitlines())
+    bad = [name for name in PAYLOAD_MEMBERS if name != "installer/sha256sums"
+           and sums.get(name) != hashlib.sha256(content.get(name) or b"").hexdigest()]
+    check("sha256sums matches every other member", not bad, " ".join(bad))
     data = open(installer, "rb").read()
-    marker = b"\nexit_marker\n"
-    stub = data[:data.index(marker) + len(marker)]
-    listed_stub = manifest.get("stub", {})
-    check("manifest lists the shell stub's size and sha256",
-          listed_stub.get("size") == len(stub) and listed_stub.get("sha256") == hashlib.sha256(stub).hexdigest(),
-          str(listed_stub))
-    rootfs = content.get("installer/arete-rootfs.tar.gz")
-    if rootfs:
-        with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
-            image_version = int(tar.extractfile("./usr/share/areted/config-version").read())
-        check("manifest config_version is the image's areted's", manifest.get("config_version") == image_version,
-              f"manifest {manifest.get('config_version')}, image {image_version}")
-    listed = {m["name"]: m for m in manifest.get("members", [])}
-    check("manifest lists every member but itself and the signature",
-          sorted(listed) == sorted(PAYLOAD_MEMBERS[2:]), " ".join(sorted(listed)))
-    bad = [name for name, m in listed.items()
-           if content.get(name) is None or len(content[name]) != m["size"]
-           or hashlib.sha256(content[name]).hexdigest() != m["sha256"]]
-    check("every member matches its manifest size and sha256", not bad, " ".join(bad))
-    lines = content.get("installer/manifest.sig", b"").decode().split("\n")
+    at, line, signatures = image_trailer(data)
+    fields = dict(f.split("=", 1) for f in line.split()[1:])
+    check("arete-image format 1, arete, x86_64",
+          (fields.get("format"), fields.get("product"), fields.get("arch")) == ("1", "arete", "x86_64"), line)
+    check("arete-image build id matches the file name", fields.get("build") == build_id_of(installer), line)
+    check("arete-image sha256 covers every byte before the line",
+          fields.get("sha256") == hashlib.sha256(data[:at]).hexdigest(), line)
+    offset, size = map(int, fields.get("rootfs", "0:0").split(":"))
+    check("arete-image rootfs offset holds the rootfs member",
+          data[offset:offset + size] == content.get("installer/arete-rootfs.tar.gz"), fields.get("rootfs", ""))
     verified = []
-    for line in filter(None, lines):
-        key_id, _, signature = line.partition(" ")
+    for sig_line in filter(None, signatures.split("\n")):
+        key_id, _, signature = sig_line.partition(" ")
         pub = os.path.join(REPO, "keys", f"release-{key_id}.pub")
         if not os.path.exists(pub):
             continue
-        sig_path = os.path.join(VERIFY_OUT, "manifest.sig.bin")
-        man_path = os.path.join(VERIFY_OUT, "manifest.json")
+        sig_path = os.path.join(VERIFY_OUT, "image-line.sig")
+        line_path = os.path.join(VERIFY_OUT, "image-line")
         open(sig_path, "wb").write(base64.b64decode(signature))
-        open(man_path, "wb").write(content["installer/manifest.json"])
+        open(line_path, "w").write(line)
         done = subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", pub,
-                               "-in", man_path, "-sigfile", sig_path], capture_output=True, text=True)
+                               "-in", line_path, "-sigfile", sig_path], capture_output=True, text=True)
         if done.returncode == 0:
             verified.append(key_id)
-    check("manifest is signed by a key in keys/", bool(verified), " ".join(lines))
+    check("the arete-image line is signed by a key in keys/", bool(verified), signatures)
 
 
 def rootfs_files(installer):
@@ -944,10 +923,9 @@ def upgrade_refused_scenario(session):
                            " && echo kept > /tmp/b/verify-marker && echo written; umount /tmp/b")
     session.check("marker written into slot B", marker == "written", marker)
     for name, why in (("tampered.bin", "does not match its sha256"),
-                      ("stub-tampered.bin", "the stub does not match"),
-                      ("appended.bin", "data after the last payload member"),
-                      ("other-key.bin", "does not trust"),
-                      ("bad-sig.bin", "does not match manifest.json"),
+                      ("stub-tampered.bin", "does not match its sha256"),
+                      ("other-key.bin", "not signed by a key this switch trusts"),
+                      ("bad-sig.bin", "does not match the arete-image line"),
                       ("truncated.bin", "incomplete download")):
         session.copy_from_usb(name, f"/mnt/config/upgrade/{name}")
         code, out = session.upgrade(f"/mnt/config/upgrade/{name}")
@@ -955,7 +933,7 @@ def upgrade_refused_scenario(session):
                       f"rc={code} {out}")
         kept = session.on_slot_b("cat /tmp/b/verify-marker")
         session.check(f"{name}: slot B untouched", kept == "kept", kept)
-    for name in ("tampered.bin", "stub-tampered.bin", "appended.bin"):
+    for name in ("tampered.bin", "stub-tampered.bin"):
         session.shell(f"cp /mnt/config/upgrade/{name} /mnt/config/onie-installer-{name}")
         out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
         session.check(f"arete-reinstall refuses {name} before leaving Arete",
@@ -1054,7 +1032,7 @@ def corrupt_installer_scenario(session):
             f" -e 's/^onie_platform=.*/onie_platform={SN2410_PLATFORM}/'"
             f" -e 's/^onie_machine=.*/onie_machine={SN2410_MACHINE}/'"
             " /etc/machine.conf; onie-discovery-start\r")
-    out = vm.expect(r"(?s)Checking the payload against manifest.json\.\.\. (.*?)(Arete NOS Installer|corrupted)",
+    out = vm.expect(r"(?s)Checking the payload against sha256sums\.\.\. (.*?)(Arete NOS Installer|corrupted)",
                     300)
     session.check("the stub refuses the corrupt installer before install.sh runs",
                   out.group(1).startswith("FAILED") and out.group(2) == "corrupted", out.group(0)[-300:])

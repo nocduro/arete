@@ -12,13 +12,13 @@
 #
 # Arete NOS — ONIE self-extracting archive wrapper
 #
-# build-installer.sh appends the tar payload after the exit_marker line
-# at the bottom and changes nothing else: the manifest lists this
-# file's sha256.
+# build-installer.sh appends the tar payload and a signed arete-image
+# line after the exit_marker line at the bottom; the line's sha256
+# covers this script too.
 #
 # When ONIE runs the resulting .bin file, this script:
 #   1. Extracts the tar to a tmpfs directory
-#   2. Checks every member against installer/manifest.json
+#   2. Checks every member against installer/sha256sums
 #   3. Runs installer/install.sh
 #
 # The trick: this file is both a shell script AND a binary archive.
@@ -71,14 +71,12 @@ echo ""
 
 # --- Step 3: Check the payload ---
 #
-# Check every member against manifest.json before running any of them,
-# so a corrupt download or USB copy stops here. ONIE does not check the
-# signature; arete-upgrade and arete-reinstall do.
+# Check every member against installer/sha256sums before running any
+# of them, so a corrupt download or USB copy stops here. ONIE does not
+# check the signature; arete-upgrade and arete-reinstall do.
 
-echo -n "Checking the payload against manifest.json... "
-sed -n 's|^ *{"name": "\(installer/[^"/]*\)", "size": [0-9]*, "sha256": "\([0-9a-f]*\)"},*$|\2  \1|p' \
-    installer/manifest.json > sums
-if [ "$(wc -l < sums)" -ne 3 ] || ! sha256sum -c sums > sums.out 2>&1; then
+echo -n "Checking the payload against sha256sums... "
+if [ "$(wc -l < installer/sha256sums)" -ne 3 ] || ! sha256sum -c installer/sha256sums > sums.out 2>&1; then
     echo "FAILED"
     cat sums.out >&2
     echo "ERROR: the installer is corrupted. Try re-downloading or re-copying it." >&2

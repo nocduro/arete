@@ -48,15 +48,6 @@ package() {
 
 	install -Dm755 "$srcdir/areted.initd" "$pkgdir/etc/init.d/areted"
 
-	# The config.json format version this build reads and writes, for
-	# the installer's manifest (see areted/src/config/mod.rs).
-	local config_version
-	config_version=$(sed -n 's/^pub const CONFIG_VERSION: u32 = \([0-9]*\);$/\1/p' \
-		"$_srctree/src/config/mod.rs")
-	[ -n "$config_version" ] || die "CONFIG_VERSION not found in src/config/mod.rs"
-	mkdir -p "$pkgdir/usr/share/areted"
-	echo "$config_version" > "$pkgdir/usr/share/areted/config-version"
-
 	# Default config with admin/arete credentials (matches the OS
 	# default root password). Contains the password hash, so 600.
 	install -Dm600 "$srcdir/default-config.json" \

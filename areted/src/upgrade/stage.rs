@@ -241,7 +241,7 @@ pub fn upgrade(
     arm(paths, target)?;
     Ok(Upgraded {
         slot: target,
-        build_id: image.manifest.build_id.clone(),
+        build_id: image.build_id.clone(),
         signed_by: image.signed_by.clone(),
     })
 }

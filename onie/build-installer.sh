@@ -33,11 +33,13 @@
 #   +---------------------------+
 #   | payload.tar (ustar)       |  <-- binary tar data
 #   |   installer/              |
-#   |     manifest.json         |
-#   |     manifest.sig          |
+#   |     arete-rootfs.tar.gz   |
+#   |     sha256sums            |
 #   |     install.sh            |
 #   |     grub.cfg              |
-#   |     arete-rootfs.tar.gz   |
+#   +---------------------------+
+#   | arete-image ... sha256=   |  <-- signed line: hash of all above
+#   | <key-id> <signature>      |
 #   +---------------------------+
 #
 # ONIE file naming:
@@ -96,11 +98,6 @@ if [ -z "$build_id" ]; then
     echo "ERROR: no ARETE_BUILD_ID in $rootfs_tarball:/etc/arete-release" >&2
     exit 1
 fi
-config_version=$(tar -xzOf "$rootfs_tarball" ./usr/share/areted/config-version)
-if [ -z "$config_version" ]; then
-    echo "ERROR: no /usr/share/areted/config-version in $rootfs_tarball" >&2
-    exit 1
-fi
 output_name="onie-installer-arete-x86_64-${build_id}.bin"
 output_path="$output_dir/$output_name"
 
@@ -132,82 +129,60 @@ cp "$rootfs_tarball" "$work_dir/installer/arete-rootfs.tar.gz"
 
 echo "OK"
 
-# --- Step 1b: Write and sign the manifest ---
+# --- Step 2: Create the payload tar ---
 #
-# manifest.json records the build, the config.json version its areted
-# reads, and the size and sha256 of the shell stub and every other
-# member; manifest.sig signs manifest.json. arete-upgrade reads the same
-# .bin as data: it checks the signature, then the stub and each member
-# against the manifest, before writing anything. manifest.sig holds one
-# "<key-id> <base64 Ed25519 signature>" line per signing key; the key id
-# is the first 16 hex digits of the public key's sha256.
+# Tar up the installer/ directory. No compression (-cf not -czf)
+# because the rootfs inside is already gzip-compressed. Plain ustar,
+# with the rootfs first, so it starts one 512-byte header after the
+# stub. sha256sums lists the other members for the stub's check.
 
-echo -n "Signing manifest... "
+echo -n "Creating payload tar... "
 
-size_sha256() {
-    printf '"size": %s, "sha256": "%s"' \
-        "$(wc -c < "$1" | tr -d ' ')" "$(sha256sum "$1" | cut -d' ' -f1)"
-}
-member() {
-    printf '    {"name": "installer/%s", %s}' "$1" "$(size_sha256 "$work_dir/installer/$1")"
-}
-{
-    printf '{\n  "format": 1,\n  "product": "arete",\n  "arch": "x86_64",\n'
-    printf '  "build_id": "%s",\n  "config_version": %s,\n' "$build_id" "$config_version"
-    printf '  "stub": {%s},\n  "members": [\n' "$(size_sha256 "$sharch_template")"
-    member install.sh
-    printf ',\n'
-    member grub.cfg
-    printf ',\n'
-    member arete-rootfs.tar.gz
-    printf '\n  ]\n}\n'
-} > "$work_dir/installer/manifest.json"
+(cd "$work_dir/installer" && sha256sum arete-rootfs.tar.gz install.sh grub.cfg \
+    | sed 's|  |  installer/|') > "$work_dir/installer/sha256sums"
+tar -C "$work_dir" --format=ustar --owner=0 --group=0 --numeric-owner \
+    -cf "$work_dir/payload.tar" \
+    installer/arete-rootfs.tar.gz installer/sha256sums installer/install.sh installer/grub.cfg
 
+echo "OK"
+
+# --- Step 3: Build and sign the .bin file ---
+#
+# The shell script, then the tar payload, then one signed text line:
+#
+#   arete-image format=1 product=arete arch=x86_64 build=<id> rootfs=<offset>:<size> sha256=<hex>
+#   <key-id> <base64 Ed25519 signature of that line>
+#
+# The sha256 covers every byte before the line, so the signature covers
+# the script ONIE runs and everything it extracts. arete-upgrade reads
+# the .bin as data: it checks the signature and the hash before writing
+# anything, and takes the rootfs at the offset the line gives. The key
+# id is the first 16 hex digits of the public key's sha256. ONIE's tar
+# stops at the end of the archive, before the text.
+
+echo -n "Assembling and signing installer... "
+
+cat "$sharch_template" "$work_dir/payload.tar" > "$work_dir/body"
+printf '\n' >> "$work_dir/body"
+rootfs_offset=$(( $(wc -c < "$sharch_template") + 512 ))
+rootfs_size=$(wc -c < "$work_dir/installer/arete-rootfs.tar.gz" | tr -d ' ')
+line="arete-image format=1 product=arete arch=x86_64 build=$build_id"
+line="$line rootfs=$rootfs_offset:$rootfs_size sha256=$(sha256sum "$work_dir/body" | cut -d' ' -f1)"
+printf '%s' "$line" > "$work_dir/line"
 key_id=$(openssl pkey -in "$release_key" -pubout -outform DER | sha256sum | cut -c1-16)
-openssl pkeyutl -sign -rawin -inkey "$release_key" \
-    -in "$work_dir/installer/manifest.json" -out "$work_dir/manifest.sig.bin"
-printf '%s %s\n' "$key_id" "$(openssl base64 -A -in "$work_dir/manifest.sig.bin")" \
-    > "$work_dir/installer/manifest.sig"
+openssl pkeyutl -sign -rawin -inkey "$release_key" -in "$work_dir/line" -out "$work_dir/line.sig"
+{
+    cat "$work_dir/body"
+    printf '%s\n' "$line"
+    printf '%s %s\n' "$key_id" "$(openssl base64 -A -in "$work_dir/line.sig")"
+} > "$output_path"
+chmod 755 "$output_path"
 
 echo "OK (key $key_id)"
 if [ ! -f "$script_dir/../keys/release-$key_id.pub" ]; then
     echo "WARNING: keys/release-$key_id.pub is not in this tree, so images" >&2
     echo "  built from it will not trust this key. Commit it there." >&2
 fi
-
-# --- Step 2: Create the payload tar ---
-#
-# Tar up the installer/ directory. No compression (-cf not -czf)
-# because the rootfs inside is already gzip-compressed. The members
-# go in a fixed order, manifest first, in plain ustar format, so
-# arete-upgrade can check the manifest before reading the rest.
-
-echo -n "Creating payload tar... "
-
-tar -C "$work_dir" --format=ustar --owner=0 --group=0 --numeric-owner \
-    -cf "$work_dir/payload.tar" \
-    installer/manifest.json installer/manifest.sig installer/install.sh \
-    installer/grub.cfg installer/arete-rootfs.tar.gz
-
-echo "OK"
-
-# --- Step 3: Build the .bin file ---
-#
-# Concatenate the shell script + tar payload. The result is a single
-# file that is:
-#   - A valid shell script (the sharch part, up to exit_marker)
-#   - Followed by binary tar data (ignored by the shell interpreter)
-#
-# cat just concatenates bytes — it doesn't care that the second
-# file is binary. The shell stops at "exit 0" and never tries to
-# parse the binary data.
-
-echo -n "Assembling installer... "
-
-cat "$sharch_template" "$work_dir/payload.tar" > "$output_path"
-chmod 755 "$output_path"
-
-echo "OK"
 
 # --- Done ---
 

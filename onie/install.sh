@@ -109,13 +109,6 @@ if [ ! -f "$rootfs_tarball" ]; then
 fi
 echo "Rootfs: $(basename "$rootfs_tarball")"
 
-build_id=$(sed -n 's/^  "build_id": "\([^"]*\)",$/\1/p' "$install_dir/manifest.json")
-config_version=$(sed -n 's/^  "config_version": \([0-9]*\),$/\1/p' "$install_dir/manifest.json")
-if [ -z "$build_id" ] || [ -z "$config_version" ]; then
-    echo "ERROR: no build_id or config_version in manifest.json" >&2
-    exit 1
-fi
-
 # Find the install disk: the parent of the ONIE-BOOT partition.
 # blkid prints "/dev/sdb2: LABEL="ONIE-BOOT" ..."; ONIE's blkid may
 # be busybox's, which takes no options, so match its output. A
@@ -586,6 +579,7 @@ EOF
 
 echo "Install metadata written to /mnt/config/arete-install"
 
+build_id=$(sed -n 's/^ARETE_BUILD_ID=//p' "$rootfs_mnt/etc/arete-release")
 echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') install ok: build $build_id in ARETE-A" >> "$config_mnt/arete-upgrade.log"
 
 # Tell ONIE a NOS is installed, as ONIE's own demo NOS installer does.

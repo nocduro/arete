@@ -7,20 +7,20 @@
 //! # The image
 //!
 //! There is one artifact per build: `onie-installer-arete-x86_64-<id>.bin`.
-//! ONIE executes it; a running switch only ever reads it as data. Its
-//! tar payload holds, in this order, `manifest.json`, `manifest.sig`,
-//! `install.sh`, `grub.cfg` and `arete-rootfs.tar.gz` (see
-//! onie/build-installer.sh). The manifest records the build and the
-//! size and sha256 of the shell stub and every other member;
-//! `manifest.sig` holds one `<key-id> <base64 Ed25519 signature>` line
-//! per signing key. Nothing may follow the last member but zero blocks.
+//! ONIE executes it; a running switch only ever reads it as data. It is
+//! a shell stub, a tar payload (`arete-rootfs.tar.gz` first, then
+//! `sha256sums`, `install.sh`, `grub.cfg`), and a signed text trailer:
+//! an `arete-image` line with the build, the rootfs offset and the
+//! sha256 of every byte before the line, then one
+//! `<key-id> <base64 Ed25519 signature>` line per signing key (see
+//! [`image`] and onie/build-installer.sh).
 //!
 //! Trust: an image is accepted when one of its signature lines is a
-//! valid signature over `manifest.json` by a trusted key, and every
-//! member matches the manifest. Checking the signature can be skipped
-//! for a home-built image; the member hashes are always checked.
-//! None of the file's code runs, and a slot is extracted from the open
-//! file that passed both checks.
+//! valid signature of the `arete-image` line by a trusted key, and the
+//! file matches its sha256. Checking the signature can be skipped for a
+//! home-built image; the hash is always checked. None of the file's
+//! code runs, and a slot is extracted from the open file that passed
+//! both checks.
 //!
 //! # Storage
 //!
