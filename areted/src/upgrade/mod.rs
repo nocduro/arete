@@ -67,6 +67,8 @@
 //! - **The trial clears before it boots.** GRUB clears `slot_try`
 //!   before booting the trial, so a trial that dies returns to the
 //!   active slot.
+//! - **One at a time.** stage and activate hold `upgrade/lock`
+//!   (flock) from before they read anything until they return.
 //! - **Never write the slot the next reboot goes to.** Staging is
 //!   refused outside Steady and Armed, and in Armed `slot_try` goes
 //!   first.

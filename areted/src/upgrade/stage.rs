@@ -5,6 +5,7 @@
 //! pending: [`activate`] sets `slot_try` just before the reboot, so an
 //! unplanned reboot never boots a staged image by surprise.
 
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -59,6 +60,10 @@ impl UpgradePaths {
     }
 
     /// The record that `slot` holds a complete image.
+    pub fn lock(&self) -> PathBuf {
+        self.upgrade_dir().join("lock")
+    }
+
     pub fn record(&self, slot: Slot) -> PathBuf {
         self.upgrade_dir()
             .join(format!("slot-{}.json", slot.name()))
@@ -251,6 +256,7 @@ pub fn stage(
     trust: Trust,
 ) -> Result<Staged, StageError> {
     let booted = read_booted(paths)?;
+    let _lock = lock(paths)?;
     let image = image::verify(image_path, trust).context(ImageSnafu)?;
     let target = booted.slot.other();
     // Staging is allowed only while running the active slot. When the
@@ -269,9 +275,6 @@ pub fn stage(
         .fail(),
     })?;
 
-    std::fs::create_dir_all(paths.upgrade_dir()).context(WriteSnafu {
-        path: paths.upgrade_dir(),
-    })?;
     match std::fs::remove_file(paths.record(target)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -331,6 +334,7 @@ pub struct Activated {
 /// reboots.
 pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, StageError> {
     let booted = read_booted(paths)?;
+    let _lock = lock(paths)?;
     let target = booted.slot.other();
     let staged = record(paths, target).context(NothingStagedSnafu { slot: target })?;
     let from_build = paths.build_id().context(NoBuildIdSnafu)?;
@@ -387,6 +391,24 @@ fn with_grubenv(
     changed?;
     synced?;
     unmounted
+}
+
+/// Take the upgrade lock; it is held until the returned file is
+/// dropped.
+fn lock(paths: &UpgradePaths) -> Result<File, StageError> {
+    let path = paths.lock();
+    std::fs::create_dir_all(paths.upgrade_dir()).context(WriteSnafu { path: &path })?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .context(WriteSnafu { path: &path })?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => BusySnafu.fail(),
+        Err(std::fs::TryLockError::Error(e)) => Err(e).context(WriteSnafu { path }),
+    }
 }
 
 /// Unmount `dir` if a killed run left something mounted there.
@@ -565,6 +587,9 @@ pub enum StageError {
 
     #[snafu(display("{action} refused: {state}"))]
     WrongState { action: &'static str, state: State },
+
+    #[snafu(display("another arete-upgrade is staging or activating"))]
+    Busy,
 }
 
 #[cfg(test)]
@@ -800,6 +825,23 @@ mod tests {
             .unwrap();
         let err = extract_rootfs(&mut FakeHost::default(), &image, &paths.slot_mount()).unwrap_err();
         assert!(matches!(err, StageError::ChangedSinceVerify), "{err}");
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
+    fn a_second_upgrade_is_refused_while_one_runs() {
+        let signer = signer();
+        let (paths, image) = scratch("busy", "a", &signer);
+        let held = lock(&paths).unwrap();
+        let mut host = FakeHost::default();
+        let err = stage(&paths, &mut host, &image, Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(matches!(err, StageError::Busy), "{err}");
+        assert!(host.calls.is_empty(), "{:?}", host.calls);
+        drop(held);
+        let paths = activatable("busy-activate");
+        let _held = lock(&paths).unwrap();
+        let err = activate(&paths, &mut FakeHost::default()).unwrap_err();
+        assert!(matches!(err, StageError::Busy), "{err}");
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 
