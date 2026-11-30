@@ -829,9 +829,13 @@ def upgrade_refused_scenario(session):
 
 
 def upgrade_power_cut_scenario(session):
-    """QEMU killed while slot B is being written: A still boots and B cannot be activated."""
+    """QEMU killed while an armed slot B is restaged: A still boots and B cannot be activated."""
     session.boot_checks()
     session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    session.check("slot B staged once", code == 0, out)
+    # Armed, as --activate leaves it before its reboot.
+    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b")
     session.vm.send(f"arete-upgrade --no-reboot {UPGRADE_BIN}\r")
     deadline = time.monotonic() + 120
     writing = False
@@ -840,6 +844,12 @@ def upgrade_power_cut_scenario(session):
         if not writing:
             time.sleep(0.2)
     session.check("slot B was being written when the power went", writing)
+    record = session.ssh("ls /mnt/config/upgrade/slot-b.json 2>&1")
+    session.check("the old record is gone while slot B is written", "No such file" in record, record)
+    env = session.ssh("mkdir -p /tmp/env && mount -o ro $(findfs LABEL=ARETE-BOOT) /tmp/env"
+                      f" && grub-editenv /tmp/env/grub/grubenv list; umount /tmp/env").split()
+    session.check("slot_try is unset while slot B is written",
+                  "slot_active=a" in env and not any(v.startswith("slot_try=b") for v in env), " ".join(env))
     session.vm.stop()
     session.vm.start()
     session.boot_checks()
@@ -847,7 +857,6 @@ def upgrade_power_cut_scenario(session):
     session.check("no completion record for the half-written slot", "No such file" in record, record)
     code, out = session.upgrade("--activate")
     session.check("--activate refuses the half-written slot", code == 10, f"rc={code} {out}")
-    session.check("no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()))
     code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
     session.check("staging again succeeds", code == 0, out)
 
