@@ -291,8 +291,10 @@ def run_scenarios(installer, results):
         session.boot_checks()
         disks = session.shell("for l in ONIE-BOOT ARETE-ROOT; do p=$(findfs LABEL=$l | cut -d/ -f3);"
                               " ls -d /sys/block/*/$p | cut -d/ -f4; done")
-        session.check("Arete is installed on the ONIE disk, not the first disk",
-                      len(set(disks.split())) == 1 and "sda" not in disks.split(), disks)
+        # The guest kernel may name the disks in either order, so compare
+        # parents rather than expect sdb.
+        session.check("Arete is installed on the ONIE disk, not the blank one",
+                      len(disks.split()) == 2 and len(set(disks.split())) == 1, disks)
         host_key, cert = session.ssh_host_key(), session.tls_cert()
         session.check("ssh host key readable", host_key != "")
         session.check("areted TLS certificate readable", cert != "")
