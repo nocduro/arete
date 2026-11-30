@@ -45,6 +45,23 @@
 //!   confirmed. The file on disk is therefore always the config to
 //!   fall back to, and a crash or reboot reverts through the ordinary
 //!   boot path with no recovery code.
+//!
+//! # Compatibility
+//!
+//! Two images can read the same file: after an A/B rollback, an older
+//! image boots with a config.json that a newer one wrote. The file
+//! carries a top-level `config_version`, and a build refuses a file
+//! whose version is higher than [`CONFIG_VERSION`]. A file without the
+//! field predates it and is version 1.
+//!
+//! Most changes need no bump: a new field with a serde default reads
+//! fine in a newer build, and an older build ignores it (most structs
+//! accept unknown fields; it is dropped on the older build's next
+//! save). Bump [`CONFIG_VERSION`] for any change an older build cannot
+//! parse: a new enum variant, a renamed or retyped field, or a new
+//! field in a `deny_unknown_fields` struct. Every released version
+//! keeps a sample file under `config/fixtures/` that current code must
+//! still load.
 
 pub mod bootstrap;
 pub mod dataplane;
@@ -72,6 +89,29 @@ use crate::state::{ConfigPublisher, PendingPublisher, PendingView};
 /// system section derives in-band link names from it. Bridge
 /// *attributes* stay configurable in [`dataplane::BridgeConfig`].
 pub const BRIDGE_NAME: &str = "bridge";
+
+/// The config file format this build reads and writes. See the
+/// module doc's Compatibility section for when to bump it.
+pub const CONFIG_VERSION: u32 = 1;
+
+/// The version field of a config file, read before the rest.
+#[derive(Deserialize)]
+struct FileVersion {
+    #[serde(default = "first_version")]
+    config_version: u32,
+}
+
+fn first_version() -> u32 {
+    1
+}
+
+/// A config as written to disk: the version first, then the sections.
+#[derive(Serialize)]
+struct VersionedConfig<'a> {
+    config_version: u32,
+    #[serde(flatten)]
+    config: &'a Config,
+}
 
 /// The complete desired state of the switch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -103,6 +143,14 @@ impl Config {
                 });
             }
         };
+        let version: FileVersion = serde_json::from_str(&data).context(ParseSnafu { path })?;
+        ensure!(
+            version.config_version <= CONFIG_VERSION,
+            TooNewSnafu {
+                found: version.config_version,
+                path
+            }
+        );
         let config: Self = serde_json::from_str(&data).context(ParseSnafu { path })?;
         // Bootstrap and system stay fatal: the daemon can't listen on a
         // bad bootstrap, and a box nobody can log in to must not boot
@@ -142,7 +190,11 @@ impl Config {
     /// Persist to `path`. Atomic and owner-only readable (the system
     /// section holds password hashes) — see [`atomic_write_private`].
     pub fn save(&self, path: &Path) -> Result<(), PersistError> {
-        let json = serde_json::to_vec_pretty(self).context(SerializeSnafu)?;
+        let versioned = VersionedConfig {
+            config_version: CONFIG_VERSION,
+            config: self,
+        };
+        let json = serde_json::to_vec_pretty(&versioned).context(SerializeSnafu)?;
         atomic_write_private(path, &json).context(WriteFileSnafu { path })
     }
 
@@ -684,6 +736,14 @@ pub enum PersistError {
     #[snafu(display("invalid config {}: {source}", path.display()))]
     Validate { source: SystemError, path: PathBuf },
 
+    #[snafu(display(
+        "config {} is version {found}, newer than this build reads ({}); \
+         it was written by a newer image",
+        path.display(),
+        CONFIG_VERSION
+    ))]
+    TooNew { found: u32, path: PathBuf },
+
     #[snafu(display("invalid config {}: {source}", path.display()))]
     ValidateBootstrap { source: BootError, path: PathBuf },
 
@@ -867,6 +927,52 @@ mod tests {
         let err = Config::load(&path).unwrap_err();
 
         assert!(matches!(err, PersistError::Parse { .. }), "got {err}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn save_writes_the_config_version() {
+        let path = temp_path("version-written");
+        base_config().save(&path).unwrap();
+
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+        assert_eq!(written["config_version"], CONFIG_VERSION);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn config_without_a_version_loads_as_version_1() {
+        let path = temp_path("version-missing");
+        base_config().save(&path).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("config_version");
+        std::fs::write(&path, json.to_string()).unwrap();
+
+        assert_eq!(Config::load(&path).unwrap().unwrap(), base_config());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Checked before the rest of the file is parsed, so a newer file
+    /// that this build cannot parse still reports why.
+    #[test]
+    fn config_from_a_newer_build_is_refused() {
+        let path = temp_path("version-newer");
+        base_config().save(&path).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        json["config_version"] = (CONFIG_VERSION + 1).into();
+        json["system"]["management"]["field_from_the_future"] = true.into();
+        std::fs::write(&path, json.to_string()).unwrap();
+
+        let err = Config::load(&path).unwrap_err();
+
+        assert!(
+            matches!(err, PersistError::TooNew { found, .. } if found == CONFIG_VERSION + 1),
+            "got {err}"
+        );
         std::fs::remove_file(&path).unwrap();
     }
 
