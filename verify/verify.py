@@ -772,6 +772,29 @@ def upgrade_scenario(session):
     session.boot_checks(slot="a")
 
 
+def upgrade_during_trial_scenario(session):
+    """During a trial of B, staging is refused: A is where the next reboot goes."""
+    session.boot_checks()
+    build = build_id_of(session.installer)
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: steady on A after the install", "steady on ARETE-A" in status, status)
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    session.check("staged into B", code == 0, out)
+    session.vm.send("arete-upgrade --activate\r")
+    session.boot_checks(slot="b", trial="1")
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: trial of B", "trial of ARETE-B" in status, status)
+    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    session.check("staging during the trial is refused with exit code 11",
+                  code == 11 and "staging refused" in out, f"rc={code} {out}")
+    record = session.shell("cat /mnt/config/upgrade/slot-a.json")
+    session.check("slot A's record kept", f'"build_id": "{build}"' in record, record)
+    session.shell("mkdir -p /tmp/a && mount -o ro $(findfs LABEL=ARETE-A) /tmp/a")
+    session.installed_rootfs_matches_image("/tmp/a", "slot A")
+    session.shell("umount /tmp/a")
+
+
 def upgrade_refused_scenario(session):
     """A tampered image and one signed by an unknown key leave slot B and grubenv alone."""
     session.boot_checks()
@@ -842,6 +865,7 @@ SCENARIOS = [
     ("apk", apk_scenario),
     ("reinstall", reinstall_scenario),
     ("upgrade", upgrade_scenario),
+    ("upgrade-during-trial", upgrade_during_trial_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
 ]
