@@ -454,7 +454,7 @@ class Session:
         label = f"ARETE-{slot.upper()}"
         cmdline = self.shell("cat /proc/cmdline").split()
         self.check(f"booted slot {slot.upper()}" + (" as a trial" if trial == "1" else ""),
-                   {f"root=LABEL={label}", f"arete.slot={slot}", f"arete.trial={trial}"} <= set(cmdline),
+                   {f"root=LABEL={label}", f"arete.slot={slot}", f"arete.trial={trial}", "panic=30"} <= set(cmdline),
                    " ".join(cmdline))
         root_dev = self.shell("awk '$2 == \"/media/root-ro\" {print $1}' /proc/mounts; findfs LABEL=" + label)
         self.check(f"the read-only root is {label}", len(set(root_dev.split())) == 1, root_dev)

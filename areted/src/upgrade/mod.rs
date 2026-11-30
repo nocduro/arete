@@ -78,8 +78,8 @@
 //!
 //! A slot whose kernel is missing falls back to the other slot (GRUB's
 //! `fallback`). A trial that panics or hangs returns to the active slot
-//! only once something reboots it: `panic=30` and the watchdog, neither
-//! in place yet. A slot written
+//! once something reboots it: `panic=30` (slot.cfg) for a panic; the
+//! watchdog is not in place yet. A slot written
 //! by any later image stays readable by the GRUB installed once in the
 //! MBR because every slot gets the same pinned ext4 features.
 
