@@ -42,7 +42,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vm import Vm, Timeout  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(REPO, "out")
+# Resolved, so the serial socket paths stay under AF_UNIX's 108 bytes.
+OUT = os.path.realpath(os.path.join(REPO, "out"))
 VERIFY_OUT = os.path.join(OUT, "verify")
 
 ONIE_ISO_URL = "http://switchdev.mellanox.com/onie/onie-recovery-x86_64-mlnx_x86-r0.iso"
@@ -348,8 +349,16 @@ class Run:
     def __init__(self, installer, results):
         self.installer = installer
         self.results = results
-        self.dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
-        os.makedirs(self.dir)
+        name = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+        self.dir, n = name, 1
+        while True:
+            try:
+                os.makedirs(self.dir)
+                break
+            except FileExistsError:
+                n += 1
+                self.dir = f"{name}-{n}"
+
         self.key, public_key = make_ssh_key(self.dir)
         self.usb = make_usb(self.dir, installer, public_key)
         # Filled in by the install scenario.
