@@ -127,6 +127,12 @@ if ! (cd "$install_dir" && sha256sum -c /tmp/arete-sums) > /tmp/arete-sums.out 2
     exit 1
 fi
 echo "OK"
+build_id=$(sed -n 's/^  "build_id": "\([^"]*\)",$/\1/p' "$install_dir/manifest.json")
+config_version=$(sed -n 's/^  "config_version": \([0-9]*\),$/\1/p' "$install_dir/manifest.json")
+if [ -z "$build_id" ] || [ -z "$config_version" ]; then
+    echo "ERROR: no build_id or config_version in manifest.json" >&2
+    exit 1
+fi
 
 # Find the install disk: the parent of the ONIE-BOOT partition.
 # blkid prints "/dev/sdb2: LABEL="ONIE-BOOT" ..."; ONIE's blkid may
@@ -337,6 +343,11 @@ cleanup() {
     umount "$rootfs_mnt" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+# Forget what the previous install's slots held, config copies
+# included: both are formatted above.
+rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json" \
+    "$config_mnt"/upgrade/config-*.json
 
 echo "Extracting rootfs into slot A..."
 tar -xzpf "$rootfs_tarball" -C "$rootfs_mnt"
@@ -596,14 +607,9 @@ EOF
 echo "Install metadata written to /mnt/config/arete-install"
 
 # Record slot A as holding this whole image, so arete-upgrade can roll
-# back to it, and forget what the previous install's slots held, config
-# copies included: both were just formatted. The record says what manifest.json says; ONIE
-# does not check the signature (signed_by null).
-build_id=$(sed -n 's/^  "build_id": "\(.*\)",$/\1/p' "$install_dir/manifest.json")
-config_version=$(sed -n 's/^  "config_version": \([0-9]*\),$/\1/p' "$install_dir/manifest.json")
+# back to it. The record says what manifest.json says; ONIE does not
+# check the signature (signed_by null).
 mkdir -p "$config_mnt/upgrade"
-rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json" \
-    "$config_mnt"/upgrade/config-*.json
 cat > "$config_mnt/upgrade/slot-a.json" << EOF
 {
   "build_id": "$build_id",

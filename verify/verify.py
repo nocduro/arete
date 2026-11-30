@@ -629,10 +629,11 @@ def install_scenario(session):
                              " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
     session.check("ONIE knows a NOS is installed (onie_nos_mode=yes)",
                   "onie_nos_mode=yes" in onie_env.split(), onie_env)
-    records = session.shell("cat /mnt/config/upgrade/slot-a.json; ls /mnt/config/upgrade/slot-b.json 2>&1")
+    # --status parses the records, so a malformed one reads as missing.
+    status = session.shell("arete-upgrade --status")
     session.check("the install records slot A as this build, and slot B as empty",
-                  f'"build_id": "{build_id_of(session.installer)}"' in records and "No such file" in records,
-                  records)
+                  f"ARETE-A: build {build_id_of(session.installer)} " in status
+                  and "ARETE-B: no complete image" in status, status)
     run.host_key, run.cert = session.ssh_host_key(), session.tls_cert()
     session.check("ssh host key readable", run.host_key != "")
     session.check("areted TLS certificate readable", run.cert != "")
