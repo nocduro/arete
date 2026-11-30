@@ -124,8 +124,8 @@ pub trait Host {
     fn device_of(&mut self, label: &str) -> Result<PathBuf, StageError>;
     /// Make an empty ext4 filesystem labelled `label` on `device`.
     fn mkfs(&mut self, device: &Path, label: &str) -> Result<(), StageError>;
-    fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
-    fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
+    /// Mount `device` at `dir` with mount options (`-o`), if any.
+    fn mount(&mut self, device: &Path, dir: &Path, options: &[&str]) -> Result<(), StageError>;
     fn umount(&mut self, dir: &Path) -> Result<(), StageError>;
     /// Return the name of the disk that holds the partition `device`.
     fn disk_of(&mut self, device: &Path) -> Result<String, StageError>;
@@ -167,12 +167,12 @@ impl Host for System {
         .map(drop)
     }
 
-    fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
-        run(Command::new("mount").arg(device).arg(dir)).map(drop)
-    }
-
-    fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
-        run(Command::new("mount").args(["-o", "ro"]).arg(device).arg(dir)).map(drop)
+    fn mount(&mut self, device: &Path, dir: &Path, options: &[&str]) -> Result<(), StageError> {
+        let mut command = Command::new("mount");
+        if !options.is_empty() {
+            command.arg("-o").arg(options.join(","));
+        }
+        run(command.arg(device).arg(dir)).map(drop)
     }
 
     fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
@@ -297,7 +297,8 @@ pub fn stage(
     );
     unmount_stale(host, &paths.slot_mount())?;
     host.mkfs(&device, target.label())?;
-    host.mount(&device, &paths.slot_mount())?;
+    // Setuid bits and device nodes stay inert while the slot is written.
+    host.mount(&device, &paths.slot_mount(), &["nosuid", "nodev"])?;
     let extracted = extract_rootfs(host, &image, &paths.slot_mount());
     let synced = host.sync();
     let unmounted = host.umount(&paths.slot_mount());
@@ -378,7 +379,7 @@ fn with_grubenv(
 ) -> Result<(), StageError> {
     let device = host.device_of("ARETE-BOOT")?;
     unmount_stale(host, &paths.boot_mount())?;
-    host.mount(&device, &paths.boot_mount())?;
+    host.mount(&device, &paths.boot_mount(), &[])?;
     let mut env = grubenv::read(&paths.grubenv()).unwrap_or_default();
     let changed = change(&mut env).and_then(|write| {
         if write {
@@ -482,7 +483,7 @@ fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
 fn read_grubenv(paths: &UpgradePaths, host: &mut dyn Host) -> Result<grubenv::GrubEnv, StageError> {
     let device = host.device_of("ARETE-BOOT")?;
     unmount_stale(host, &paths.boot_mount())?;
-    host.mount_read_only(&device, &paths.boot_mount())?;
+    host.mount(&device, &paths.boot_mount(), &["ro"])?;
     let env = grubenv::read(&paths.grubenv()).unwrap_or_default();
     host.umount(&paths.boot_mount())?;
     Ok(env)
@@ -618,8 +619,12 @@ mod tests {
                 .push(format!("mkfs {} {label}", device.display()));
             Ok(())
         }
-        fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
-            self.calls.push(format!("mount {}", device.display()));
+        fn mount(&mut self, device: &Path, dir: &Path, options: &[&str]) -> Result<(), StageError> {
+            let mut call = format!("mount {}", device.display());
+            if !options.is_empty() {
+                call = format!("{call} {}", options.join(","));
+            }
+            self.calls.push(call);
             ensure!(
                 !self.mounted.iter().any(|d| d == dir),
                 CommandSnafu {
@@ -628,11 +633,6 @@ mod tests {
                 }
             );
             self.mounted.push(dir.to_owned());
-            Ok(())
-        }
-        fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
-            self.mount(device, dir)?;
-            self.calls.last_mut().unwrap().push_str(" ro");
             Ok(())
         }
         fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
@@ -731,7 +731,7 @@ mod tests {
                 "device_of ARETE-B",
                 "device_of ARETE-BOOT",
                 "mkfs /dev/ARETE-B ARETE-B",
-                "mount /dev/ARETE-B",
+                "mount /dev/ARETE-B nosuid,nodev",
                 "extract",
                 "sync",
                 "umount"
