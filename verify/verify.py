@@ -153,7 +153,43 @@ def make_usb(run_dir, installer, public_key):
     with open(os.path.join(usb, "arete-config.txt"), "w") as f:
         f.write(f"HOSTNAME={CONFIG_HOSTNAME}\n")
         f.write(f"SSH_AUTHORIZED_KEY={public_key}\n")
+    make_bad_installers(run_dir, usb, installer)
     return usb
+
+
+def make_bad_installers(run_dir, usb, installer):
+    """Put two copies of the installer on the USB drive that arete-upgrade must refuse.
+
+    tampered.bin has one byte of its rootfs flipped. other-key.bin has
+    manifest.sig replaced by a valid signature from a key no switch trusts;
+    an Ed25519 signature line is always the same length, so the tar
+    layout is unchanged.
+    """
+    data = bytearray(open(installer, "rb").read())
+    marker = b"\nexit_marker\n"
+    start = data.index(marker) + len(marker)
+    with tarfile.open(fileobj=io.BytesIO(bytes(data[start:]))) as tar:
+        members = {m.name: m for m in tar}
+    rootfs = members["installer/arete-rootfs.tar.gz"]
+    tampered = bytearray(data)
+    tampered[start + rootfs.offset_data + rootfs.size // 2] ^= 1
+    open(os.path.join(usb, "tampered.bin"), "wb").write(tampered)
+
+    manifest, sig = members["installer/manifest.json"], members["installer/manifest.sig"]
+    key = os.path.join(run_dir, "other-key.pem")
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", key], check=True,
+                   capture_output=True)
+    der = subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"],
+                         check=True, capture_output=True).stdout
+    manifest_path = os.path.join(run_dir, "manifest.json")
+    open(manifest_path, "wb").write(data[start + manifest.offset_data:][:manifest.size])
+    signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", manifest_path],
+                               check=True, capture_output=True).stdout
+    line = f"{hashlib.sha256(der).hexdigest()[:16]} {base64.b64encode(signature).decode()}\n".encode()
+    assert len(line) == sig.size, (len(line), sig.size)
+    other = bytearray(data)
+    other[start + sig.offset_data:start + sig.offset_data + sig.size] = line
+    open(os.path.join(usb, "other-key.bin"), "wb").write(other)
 
 
 def make_ssh_key(run_dir):
@@ -539,6 +575,20 @@ class Session:
                             f" && cp /tmp/usb/{name} {dest} && echo copied; umount /tmp/usb", timeout=120)
         self.check(f"{name} copied from the USB drive to {dest}", copied.endswith("copied"), copied)
 
+    def grubenv(self):
+        return self.on_boot_partition("grub-editenv /mnt/arete-boot/grub/grubenv list").split()
+
+    def on_slot_b(self, command):
+        """Run a command with ARETE-B mounted read-only at /tmp/b."""
+        return self.shell("mkdir -p /tmp/b && mount -o ro $(findfs LABEL=ARETE-B) /tmp/b"
+                          f" && {{ {command}; }}; umount /tmp/b", timeout=120)
+
+    def upgrade(self, args, timeout=300):
+        """Run arete-upgrade and return (exit code, output)."""
+        out = self.shell(f"arete-upgrade {args} 2>&1; echo rc=$?", timeout=timeout)
+        body, _, code = out.rpartition("rc=")
+        return int(code) if code.isdigit() else None, body.strip()
+
     def reinstall(self):
         """Run arete-reinstall with the USB drive's installer, as an operator would."""
         self.copy_from_usb("onie-installer", "/mnt/config/onie-installer-arete-verify.bin")
@@ -569,10 +619,10 @@ def install_scenario(session):
     boot_dev = session.shell("findfs LABEL=ARETE-BOOT")
     session.check("ARETE-BOOT is partition 3, where GRUB's core looks", boot_dev.endswith("3"), boot_dev)
     session.installed_rootfs_matches_image()
-    mountpoints = session.shell("for d in mnt/config mnt/arete-boot; do"
+    mountpoints = session.shell("for d in mnt/config mnt/arete-boot mnt/slot; do"
                                 " [ -d /media/root-ro/$d ] && echo $d; done")
     session.check("the image ships its own mount points",
-                  mountpoints.split() == ["mnt/config", "mnt/arete-boot"], mountpoints)
+                  mountpoints.split() == ["mnt/config", "mnt/arete-boot", "mnt/slot"], mountpoints)
     for label in LAYOUT:
         features = set(session.shell(f"dumpe2fs -h $(findfs LABEL={label}) 2>/dev/null"
                                      " | sed -n 's/^Filesystem features: *//p'").split())
@@ -659,6 +709,94 @@ def reinstall_scenario(session):
     session.check_identity_kept(session.run.host_key, session.run.cert)
 
 
+UPGRADE_BIN = "/mnt/config/upgrade/verify.bin"
+
+
+def upgrade_scenario(session):
+    """Stage the installed .bin into slot B, boot it once, then return to A."""
+    session.boot_checks()
+    build = build_id_of(session.installer)
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
+    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    session.check("arete-upgrade stages the image", code == 0 and f"staged build {build} in ARETE-B" in out, out)
+    session.check("staging sets no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()),
+                  " ".join(session.grubenv()))
+    record = session.shell("cat /mnt/config/upgrade/slot-b.json")
+    session.check("slot B has a completion record for the build", f'"build_id": "{build}"' in record, record)
+    session.shell("mkdir -p /tmp/b && mount -o ro $(findfs LABEL=ARETE-B) /tmp/b")
+    session.installed_rootfs_matches_image("/tmp/b", "slot B")
+    session.shell("umount /tmp/b")
+    session.installed_rootfs_matches_image()
+    features = set(session.shell("dumpe2fs -h $(findfs LABEL=ARETE-B) 2>/dev/null"
+                                 " | sed -n 's/^Filesystem features: *//p'").split()) - {"needs_recovery"}
+    session.check("slot B has the pinned ext4 features", features == EXT4_FEATURES, " ".join(sorted(features)))
+
+    session.vm.send("arete-upgrade --activate\r")
+    session.boot_checks(slot="b", trial="1")
+    session.check_identity_kept(session.run.host_key, session.run.cert)
+    session.check("grub.cfg on ARETE-BOOT unchanged by the upgrade",
+                  session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg)
+    snapshot = session.shell(f"cmp /mnt/config/upgrade/config-{build}.json /mnt/config/areted/config.json"
+                             " && echo same")
+    session.check("config.json saved for the build that activated", snapshot == "same", snapshot)
+    last = session.shell("cat /mnt/config/upgrade/last.json")
+    session.check("last.json records the activation", '"action": "activate"' in last and '"ok": true' in last,
+                  last)
+    # No boot confirmation yet: the trial is not kept.
+    session.reboot()
+    session.boot_checks(slot="a")
+
+
+def upgrade_refused_scenario(session):
+    """A tampered image and one signed by an unknown key leave slot B and grubenv alone."""
+    session.boot_checks()
+    marker = session.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
+                           " && echo kept > /tmp/b/verify-marker && echo written; umount /tmp/b")
+    session.check("marker written into slot B", marker == "written", marker)
+    for name, expected_code, why in (("tampered.bin", 6, "does not match its sha256"),
+                                     ("other-key.bin", 4, "does not trust")):
+        session.copy_from_usb(name, f"/mnt/config/upgrade/{name}")
+        code, out = session.upgrade(f"--no-reboot /mnt/config/upgrade/{name}")
+        session.check(f"{name} refused with exit code {expected_code}", code == expected_code and why in out,
+                      f"rc={code} {out}")
+        kept = session.on_slot_b("cat /tmp/b/verify-marker")
+        session.check(f"{name}: slot B untouched", kept == "kept", kept)
+        session.check(f"{name}: no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()))
+        last = session.shell("cat /mnt/config/upgrade/last.json")
+        session.check(f"{name}: last.json records the refusal", '"ok": false' in last, last)
+    code, out = session.upgrade("--dangerous-skip-signature --no-reboot /mnt/config/upgrade/other-key.bin")
+    session.check("--dangerous-skip-signature stages the other key's image with a warning",
+                  code == 0 and "WARNING: not checking the signature" in out and "signature not checked" in out,
+                  f"rc={code} {out}")
+    record = session.shell("cat /mnt/config/upgrade/slot-b.json")
+    session.check("its record says it was not signature-checked", '"signed_by": null' in record, record)
+
+
+def upgrade_power_cut_scenario(session):
+    """QEMU killed while slot B is being written: A still boots and B cannot be activated."""
+    session.boot_checks()
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    session.vm.send(f"arete-upgrade --no-reboot {UPGRADE_BIN}\r")
+    deadline = time.monotonic() + 120
+    writing = False
+    while time.monotonic() < deadline and not writing:
+        writing = session.ssh("grep -c ' /mnt/slot ' /proc/mounts").strip() == "1"
+        if not writing:
+            time.sleep(0.2)
+    session.check("slot B was being written when the power went", writing)
+    session.vm.stop()
+    session.vm.start()
+    session.boot_checks()
+    record = session.shell("ls /mnt/config/upgrade/slot-b.json 2>&1")
+    session.check("no completion record for the half-written slot", "No such file" in record, record)
+    code, out = session.upgrade("--activate")
+    session.check("--activate refuses the half-written slot", code == 10, f"rc={code} {out}")
+    session.check("no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()))
+    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    session.check("staging again succeeds", code == 0, out)
+
+
 # Each runs in its own VM on its own overlay of the installed disk.
 SCENARIOS = [
     ("reboot", reboot_scenario),
@@ -666,6 +804,9 @@ SCENARIOS = [
     ("newer-config", newer_config_scenario),
     ("apk", apk_scenario),
     ("reinstall", reinstall_scenario),
+    ("upgrade", upgrade_scenario),
+    ("upgrade-refused", upgrade_refused_scenario),
+    ("upgrade-power-cut", upgrade_power_cut_scenario),
 ]
 
 

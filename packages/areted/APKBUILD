@@ -42,6 +42,10 @@ package() {
 	install -Dm755 "$_srctree/target/release-lto/boot_config" \
 		"$pkgdir/usr/sbin/areted-boot-config"
 
+	# Stages a signed installer .bin into the other A/B slot.
+	install -Dm755 "$_srctree/target/release-lto/arete_upgrade" \
+		"$pkgdir/usr/sbin/arete-upgrade"
+
 	install -Dm755 "$srcdir/areted.initd" "$pkgdir/etc/init.d/areted"
 
 	# The config.json format version this build reads and writes, for

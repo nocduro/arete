@@ -379,7 +379,7 @@ pub enum ImageError {
 
     #[snafu(display(
         "signed by key {key_ids:?}, which this switch does not trust \
-         (add it with arete-trust-key, or use --dangerous-skip-signature)"
+         (install it through ONIE, or use --dangerous-skip-signature)"
     ))]
     Untrusted { key_ids: String },
 

@@ -135,7 +135,7 @@ repos_file=$(mktemp /tmp/arete-repos.XXXXXX)
 skel_dir=$(mktemp -d /tmp/arete-skel.XXXXXX)
 trap 'rm -f "$repos_file"; rm -rf "$skel_dir"' EXIT
 cp -a "$script_dir/overlay/." "$skel_dir/"
-mkdir -p "$skel_dir/mnt/config" "$skel_dir/mnt/arete-boot"
+mkdir -p "$skel_dir/mnt/config" "$skel_dir/mnt/arete-boot" "$skel_dir/mnt/slot"
 cat > "$repos_file" << EOF
 $LOCAL_REPO
 ${ALPINE_MIRROR}/main
