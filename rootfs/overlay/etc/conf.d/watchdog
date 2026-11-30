@@ -1,0 +1,5 @@
+# busybox watchdog: feeds /dev/watchdog every 10 s, so the hardware
+# resets the switch once userspace stops for 60 s (twice that on Intel's
+# TCO). A trial that hangs this way returns to the active slot.
+WATCHDOG_OPTS="-T 60 -t 10"
+WATCHDOG_DEV="/dev/watchdog"

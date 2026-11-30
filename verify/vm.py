@@ -50,6 +50,8 @@ class Vm:
         args = [
             "qemu-system-x86_64",
             "-machine", "q35,accel=kvm", "-cpu", "host",
+            # The ICH9 TCO watchdog resets the machine, as on the switch.
+            "-global", "ICH9-LPC.noreboot=off", "-watchdog-action", "reset",
             "-m", str(self.memory_mb), "-smp", "2",
             "-display", "none", "-monitor", "none",
             "-serial", f"unix:{self.serial_path},server=on,wait=on",

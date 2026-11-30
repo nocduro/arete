@@ -891,6 +891,21 @@ def trial_timeout_scenario(session):
     session.boot_checks(slot="a")
 
 
+def watchdog_scenario(session):
+    """A trial whose userspace stops is reset by the watchdog and returns to the active slot."""
+    session.boot_checks()
+    status = session.shell("rc-service watchdog status 2>&1; ls /dev/watchdog")
+    session.check("the watchdog runs", "started" in status and "/dev/watchdog" in status, status)
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.check("slot B written and armed", code == 0, out)
+    session.reboot()
+    session.boot_checks(slot="b", trial="1")
+    # The daemon dies without the magic close, as in a hang.
+    session.shell("kill -9 $(cat /run/watchdog.pid)")
+    session.boot_checks(slot="a")
+
+
 def confirm_scenario(session):
     """A confirmed trial of B stays; a rollback to A that is not confirmed returns to B and says so."""
     session.boot_checks()
@@ -1021,6 +1036,7 @@ SCENARIOS = [
     ("upgrade", upgrade_scenario),
     ("confirm", confirm_scenario),
     ("trial-timeout", trial_timeout_scenario),
+    ("watchdog", watchdog_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
     ("upgrade-interrupted", upgrade_interrupted_scenario),
