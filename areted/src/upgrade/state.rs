@@ -13,8 +13,8 @@ pub enum State {
     Steady { active: Slot },
     /// Running the active slot; the next boot tries `target` once.
     Armed { active: Slot, target: Slot },
-    /// A trial boot of `trying`; the next reboot returns to `active`
-    /// unless the trial is confirmed.
+    /// A trial boot of `trying`, which is not `active`; the next reboot
+    /// returns to `active` unless the trial is confirmed.
     Trial { active: Slot, trying: Slot },
     /// Running a slot that is not active and not on trial: GRUB fell
     /// back past a broken active slot, or the slot was picked by hand.
@@ -26,7 +26,8 @@ pub enum State {
 
 /// Return the state for a boot and its grubenv. Reads values the way
 /// onie/grub.cfg does: anything but `b` in slot_active is slot A, and a
-/// slot_try that is not a slot name is unset.
+/// slot_try that is not the other slot's name is unset. A trial boot of
+/// the active slot (after a confirm) is not a Trial.
 pub fn derive(booted: Booted, env: &GrubEnv) -> State {
     let active = if env.get("slot_active") == Some("b") {
         Slot::B
@@ -36,7 +37,7 @@ pub fn derive(booted: Booted, env: &GrubEnv) -> State {
     if env.get("next_entry").is_some_and(|e| !e.is_empty()) {
         return State::ReinstallPending;
     }
-    if booted.trial {
+    if booted.trial && booted.slot != active {
         return State::Trial {
             active,
             trying: booted.slot,
@@ -124,7 +125,7 @@ mod tests {
                             };
                             let expected = if next == Some("ONIE") {
                                 State::ReinstallPending
-                            } else if trial {
+                            } else if trial && booted != active_slot {
                                 State::Trial {
                                     active: active_slot,
                                     trying: booted,
@@ -180,7 +181,13 @@ mod tests {
                 trying: Slot::B
             }
         );
+        // Confirmed: arete.trial=1 stays on the command line until the
+        // next reboot.
         let confirmed = env(&[("slot_active", "b"), ("slot_try", "")]);
+        assert_eq!(
+            derive(boot(Slot::B, true), &confirmed),
+            State::Steady { active: Slot::B }
+        );
         assert_eq!(
             derive(boot(Slot::B, false), &confirmed),
             State::Steady { active: Slot::B }

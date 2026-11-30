@@ -675,6 +675,18 @@ def slot_try_scenario(session):
     session.boot_checks(slot="a")
 
 
+def slot_try_active_scenario(session):
+    """slot_try naming the active slot boots it normally, not as a trial, and is cleared."""
+    session.boot_checks()
+    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=a")
+    session.reboot()
+    session.boot_checks(slot="a", trial="0")
+    left = session.grubenv()
+    session.check("GRUB cleared slot_try=a", "slot_try=" in left, " ".join(left))
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: steady on A", "steady on ARETE-A" in status, status)
+
+
 def onie_then_trial_scenario(session):
     """With next_entry=ONIE and slot_try=b both set, ONIE boots first and the trial waits."""
     session.boot_checks()
@@ -953,6 +965,7 @@ def upgrade_interrupted_scenario(session):
 SCENARIOS = [
     ("reboot", reboot_scenario),
     ("slot-try", slot_try_scenario),
+    ("slot-try-active", slot_try_active_scenario),
     ("onie-then-trial", onie_then_trial_scenario),
     ("grubenv-nonsense", damaged_grubenv_scenario(f"grub-editenv {GRUBENV} set slot_try=zzz slot_active=zzz")),
     ("grubenv-random", damaged_grubenv_scenario(f"head -c 1024 /dev/urandom > {GRUBENV}")),
