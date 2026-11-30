@@ -99,16 +99,6 @@ impl UpgradePaths {
             .find_map(|line| line.strip_prefix("ARETE_BUILD_ID="))
             .map(Into::into)
     }
-
-    pub fn config_json(&self) -> PathBuf {
-        self.path("mnt/config/areted/config.json")
-    }
-
-    /// The copy of config.json saved for `build_id` when it activated
-    /// another image: what that build restores after a rollback.
-    pub fn config_snapshot(&self, build_id: &str) -> PathBuf {
-        self.upgrade_dir().join(format!("config-{build_id}.json"))
-    }
 }
 
 /// What a completion record says about a slot.
@@ -330,13 +320,12 @@ pub fn stage(
 pub struct Activated {
     pub slot: Slot,
     pub record: SlotRecord,
-    /// The running build, whose config.json was saved.
+    /// The running build.
     pub from_build: String,
 }
 
-/// Make the next boot try the staged slot once: save config.json for
-/// the running build, then set `slot_try` in grubenv. The caller
-/// reboots.
+/// Make the next boot try the staged slot once by setting `slot_try`
+/// in grubenv. The caller reboots.
 pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, StageError> {
     let booted = read_booted(paths)?;
     let _lock = lock(paths)?;
@@ -355,12 +344,6 @@ pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, 
                 .fail();
             }
         }
-        let config = std::fs::read(paths.config_json()).context(ReadSnafu {
-            path: paths.config_json(),
-        })?;
-        atomic_write(&paths.config_snapshot(&from_build), &config, 0o600).context(WriteSnafu {
-            path: paths.config_snapshot(&from_build),
-        })?;
         env.set("slot_try", target.name()).context(GrubEnvSnafu)?;
         Ok(true)
     })?;
@@ -909,21 +892,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A root booted from slot A with B staged, a config.json, and the
-    /// installer's grubenv.
+    /// A root booted from slot A with B staged and the installer's
+    /// grubenv.
     fn activatable(tag: &str) -> UpgradePaths {
         let signer = signer();
         let (paths, _) = scratch(tag, "a", &signer);
         old_record(&paths, Slot::B);
         std::fs::create_dir_all(paths.root.join("etc")).unwrap();
         std::fs::write(paths.release(), "ARETE_BUILD_ID=20261129-running\n").unwrap();
-        std::fs::create_dir_all(paths.config_json().parent().unwrap()).unwrap();
-        std::fs::write(paths.config_json(), r#"{"system": {}}"#).unwrap();
         paths
     }
 
     #[test]
-    fn activate_saves_the_config_and_sets_slot_try() {
+    fn activate_sets_slot_try() {
         let paths = activatable("activate");
         let mut host = FakeHost::default();
 
@@ -943,10 +924,6 @@ mod tests {
         let env = grubenv::read(&paths.grubenv()).unwrap();
         assert_eq!(env.get("slot_try"), Some("b"));
         assert_eq!(env.get("slot_active"), Some("a"));
-        assert_eq!(
-            std::fs::read_to_string(paths.config_snapshot("20261129-running")).unwrap(),
-            r#"{"system": {}}"#
-        );
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 
@@ -1047,7 +1024,7 @@ mod tests {
             ),
             "{err}"
         );
-        assert!(!paths.config_snapshot("20261129-running").exists());
+        assert_eq!(grubenv::read(&paths.grubenv()).unwrap().get("slot_try"), None);
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 

@@ -31,7 +31,6 @@
 //! | `next_entry` | grubenv | arete-reinstall (`grub-reboot`); GRUB clears | a normal boot |
 //! | `arete.slot`, `arete.trial` | kernel command line, from grub.cfg via slot.cfg | GRUB | not an A/B boot: everything refuses |
 //! | slot record | `/mnt/config/upgrade/slot-<a or b>.json` | stage; the installer writes A's and removes B's | the slot holds no whole image |
-//! | config copy | `/mnt/config/upgrade/config-<build>.json` | activate; the restore renames it; the installer removes it | no restore after a rollback |
 //! | outcome | `/mnt/config/upgrade/last.json` | arete-upgrade | nothing: report only |
 //! | `onie_nos_mode` | ONIE's grubenv on ONIE-BOOT | installer | ONIE thinks no OS is installed |
 //!
@@ -72,10 +71,6 @@
 //! - **Never write the slot the next reboot goes to.** Staging is
 //!   refused outside Steady and Armed, and in Armed `slot_try` goes
 //!   first.
-//! - **The config copy is read only for a newer config.json, once.** A
-//!   build restores `config-<own build>.json` only when config.json's
-//!   `config_version` is newer than it reads and the boot is not a
-//!   trial, and renames the copy when it does (seed.rs).
 //!
 //! # Backstops
 //!

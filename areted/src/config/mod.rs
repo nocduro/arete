@@ -62,6 +62,11 @@
 //! field in a `deny_unknown_fields` struct. Every released version
 //! keeps a sample file under `config/fixtures/` that current code must
 //! still load.
+//!
+//! Before the first bump: a build running an unconfirmed A/B trial must
+//! not save config.json in its new format, so a trial that is not kept
+//! returns to a file the old build reads. Nothing enforces that yet;
+//! `config_version_is_still_1` fails on the bump as the reminder.
 
 pub mod bootstrap;
 pub mod dataplane;
@@ -842,6 +847,13 @@ pub enum RevertError {
 
 #[cfg(test)]
 mod tests {
+    /// Fails on the first CONFIG_VERSION bump: build the trial rule in
+    /// the module doc's Compatibility section, then change this test.
+    #[test]
+    fn config_version_is_still_1() {
+        assert_eq!(CONFIG_VERSION, 1);
+    }
+
     use super::*;
     use crate::config::dataplane::PortConfig;
     use crate::config::system::{Addressing, Inband, OobIface, UserEntry};

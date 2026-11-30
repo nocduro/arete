@@ -783,8 +783,7 @@ def reinstall_scenario(session):
     tag = str(time.monotonic_ns())
     session.shell(f"echo {tag} > /mnt/config/verify-marker")
     session.shell("echo '{\"build_id\": \"stale\", \"config_version\": 1, \"signed_by\": null}'"
-                  " > /mnt/config/upgrade/slot-b.json; cp /mnt/config/areted/config.json"
-                  " /mnt/config/upgrade/config-stale.json")
+                  " > /mnt/config/upgrade/slot-b.json")
     # As a killed earlier run would leave it.
     session.shell("mount /mnt/arete-boot")
     session.reinstall()
@@ -794,8 +793,6 @@ def reinstall_scenario(session):
     session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
     stale = session.shell("ls /mnt/config/upgrade/slot-b.json 2>&1")
     session.check("reinstall forgets the old slot B record", "No such file" in stale, stale)
-    stale = session.shell("ls /mnt/config/upgrade/config-stale.json 2>&1")
-    session.check("reinstall removes the old config copies", "No such file" in stale, stale)
     session.check_identity_kept(session.run.host_key, session.run.cert)
 
 
@@ -827,47 +824,12 @@ def upgrade_scenario(session):
     session.check_identity_kept(session.run.host_key, session.run.cert)
     session.check("grub.cfg on ARETE-BOOT unchanged by the upgrade",
                   session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg)
-    snapshot = session.shell(f"cmp /mnt/config/upgrade/config-{build}.json /mnt/config/areted/config.json"
-                             " && echo same")
-    session.check("config.json saved for the build that activated", snapshot == "same", snapshot)
     last = session.shell("cat /mnt/config/upgrade/last.json")
     session.check("last.json records the activation", '"action": "activate"' in last and '"ok": true' in last,
                   last)
     # No boot confirmation yet: the trial is not kept.
     session.reboot()
     session.boot_checks(slot="a")
-
-
-def rollback_restore_scenario(session):
-    """A trial leaves a newer config.json: a second trial keeps it, the rollback restores the copy."""
-    session.boot_checks()
-    build = build_id_of(session.installer)
-    copy = f"/mnt/config/upgrade/config-{build}.json"
-    session.copy_from_usb("onie-installer", UPGRADE_BIN)
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
-    session.check("staged into B", code == 0, out)
-    session.vm.send("arete-upgrade --activate\r")
-    session.boot_checks(slot="b", trial="1")
-    saved = session.shell(f"md5sum < {copy}")
-    newer = session.write_newer_config()
-    # A second trial of B, which the same build's copy must not touch.
-    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b")
-    session.reboot()
-    session.boot_checks(slot="b", trial="1", areted=False)
-    session.check("a trial boot leaves the newer config.json alone",
-                  session.shell("md5sum /mnt/config/areted/config.json") == newer)
-    log = session.shell("cat /mnt/config/arete-config.log")
-    session.check("arete-config logged why it did not restore", "this is a trial boot" in log, log[-400:])
-    session.reboot()
-    session.boot_checks(slot="a")
-    restored = session.shell("md5sum < /mnt/config/areted/config.json")
-    session.check("the rollback restored the copy saved at activation", restored == saved,
-                  f"{restored} vs {saved}")
-    aside = session.shell("md5sum /mnt/config/upgrade/config-from-newer-v99.json | cut -d' ' -f1")
-    session.check("the newer config.json is kept aside", newer.startswith(aside + " "), f"{aside} vs {newer}")
-    used = session.shell(f"[ -e {copy} ] || echo gone; [ -e /mnt/config/upgrade/config-{build}.restored.json ]"
-                         " && echo renamed")
-    session.check("the copy is used once", used.split() == ["gone", "renamed"], used)
 
 
 def upgrade_during_trial_scenario(session):
@@ -1003,7 +965,6 @@ SCENARIOS = [
     ("reinstall", reinstall_scenario),
     ("upgrade", upgrade_scenario),
     ("upgrade-during-trial", upgrade_during_trial_scenario),
-    ("rollback-restore", rollback_restore_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
     ("upgrade-interrupted", upgrade_interrupted_scenario),

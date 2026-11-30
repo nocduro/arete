@@ -344,10 +344,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Forget what the previous install's slots held, config copies
-# included: both are formatted above.
-rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json" \
-    "$config_mnt"/upgrade/config-*.json
+# Forget what the previous install's slots held: both are formatted
+# above.
+rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json"
 
 echo "Extracting rootfs into slot A..."
 tar -xzpf "$rootfs_tarball" -C "$rootfs_mnt"
