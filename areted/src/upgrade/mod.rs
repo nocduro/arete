@@ -15,5 +15,7 @@
 //! Nothing from the file is extracted, and none of its code runs,
 //! before both checks pass.
 
+pub mod grubenv;
 pub mod image;
 pub mod keys;
+pub mod slot;
