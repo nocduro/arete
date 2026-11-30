@@ -98,12 +98,15 @@ class Vm:
                 if self.process.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError(f"qemu did not start, see {self.run_dir}/qemu.log")
                 time.sleep(0.1)
-        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._read, args=(self.serial,), daemon=True).start()
 
-    def _read(self):
+    def _read(self, serial):
         with open(self.log_path, "a", errors="replace") as log:
             while True:
-                data = self.serial.recv(4096)
+                try:
+                    data = serial.recv(4096)
+                except OSError:  # stop() closed it
+                    break
                 if not data:
                     break
                 text = data.decode(errors="replace").replace("\r", "")

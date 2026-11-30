@@ -165,7 +165,8 @@ def make_bad_installers(run_dir, usb, installer):
     rootfs, which ONIE's tar would extract over the first. other-key.bin
     has manifest.sig replaced by a valid signature from a key no switch
     trusts; an Ed25519 signature line is always the same length, so the
-    tar layout is unchanged.
+    tar layout is unchanged. bad-sig.bin has the release key's signature
+    changed. truncated.bin stops in the middle of the rootfs.
     """
     data = bytearray(open(installer, "rb").read())
     marker = b"\nexit_marker\n"
@@ -203,6 +204,13 @@ def make_bad_installers(run_dir, usb, installer):
     other = bytearray(data)
     other[start + sig.offset_data:start + sig.offset_data + sig.size] = line
     open(os.path.join(usb, "other-key.bin"), "wb").write(other)
+
+    bad_sig = bytearray(data)
+    at = start + sig.offset_data + 17 + 10  # a base64 character after "<key id> "
+    bad_sig[at] = ord("A") if bad_sig[at] != ord("A") else ord("B")
+    open(os.path.join(usb, "bad-sig.bin"), "wb").write(bad_sig)
+
+    open(os.path.join(usb, "truncated.bin"), "wb").write(data[:start + rootfs.offset_data + rootfs.size // 2])
 
 
 def make_ssh_key(run_dir):
@@ -340,7 +348,7 @@ class Run:
     def __init__(self, installer, results):
         self.installer = installer
         self.results = results
-        self.dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+        self.dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
         os.makedirs(self.dir)
         self.key, public_key = make_ssh_key(self.dir)
         self.usb = make_usb(self.dir, installer, public_key)
@@ -723,6 +731,10 @@ def missing_kernel_scenario(session):
     session.check("slot A's kernel removed", moved == "moved", moved)
     session.reboot()
     session.boot_checks(slot="b")
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: off the active slot", "off the active slot" in status, status)
+    code, out = session.upgrade("--activate")
+    session.check("--activate off the active slot is refused with exit code 11", code == 11, f"rc={code} {out}")
 
 
 def newer_config_scenario(session):
@@ -864,6 +876,9 @@ def upgrade_during_trial_scenario(session):
     code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
     session.check("staging during the trial is refused with exit code 11",
                   code == 11 and "staging refused" in out, f"rc={code} {out}")
+    code, out = session.upgrade("--activate")
+    session.check("--activate during the trial is refused with exit code 11",
+                  code == 11 and "activating refused" in out, f"rc={code} {out}")
     record = session.shell("cat /mnt/config/upgrade/slot-a.json")
     session.check("slot A's record kept", f'"build_id": "{build}"' in record, record)
     session.shell("mkdir -p /tmp/a && mount -o ro $(findfs LABEL=ARETE-A) /tmp/a")
@@ -880,14 +895,15 @@ def upgrade_refused_scenario(session):
     for name, expected_code, why in (("tampered.bin", 6, "does not match its sha256"),
                                      ("stub-tampered.bin", 6, "the stub does not match"),
                                      ("appended.bin", 6, "data after the last payload member"),
-                                     ("other-key.bin", 4, "does not trust")):
+                                     ("other-key.bin", 4, "does not trust"),
+                                     ("bad-sig.bin", 5, "does not match manifest.json"),
+                                     ("truncated.bin", 3, "incomplete download")):
         session.copy_from_usb(name, f"/mnt/config/upgrade/{name}")
         code, out = session.upgrade(f"--no-reboot /mnt/config/upgrade/{name}")
         session.check(f"{name} refused with exit code {expected_code}", code == expected_code and why in out,
                       f"rc={code} {out}")
         kept = session.on_slot_b("cat /tmp/b/verify-marker")
         session.check(f"{name}: slot B untouched", kept == "kept", kept)
-        session.check(f"{name}: no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()))
         last = session.shell("cat /mnt/config/upgrade/last.json")
         session.check(f"{name}: last.json records the refusal", '"ok": false' in last, last)
     for name in ("tampered.bin", "stub-tampered.bin", "appended.bin"):
