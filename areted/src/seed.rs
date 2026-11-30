@@ -46,6 +46,7 @@ use ipnet::{Ipv4Net, Ipv6Net};
 
 use crate::config::system::{
     Addressing, Inband, Ipv4Mode, Ipv6Mode, OobIface, SystemConfig, valid_domain, valid_hostname,
+    valid_root_hash, valid_ssh_key,
 };
 use crate::config::{BRIDGE_NAME, CONFIG_VERSION, Config, file_version};
 use crate::converge::system::SystemFiles;
@@ -663,9 +664,8 @@ fn root_access_of(raw: &Value) -> SystemConfig {
     if let Some(hostname) = text("/system/hostname").filter(|h| valid_hostname(h)) {
         system.hostname = hostname.into();
     }
-    // A ':' or newline would break /etc/shadow.
     system.root_password_hash = text("/system/root_password_hash")
-        .filter(|h| h.starts_with('$') && !h.contains([':', '\n']))
+        .filter(|h| valid_root_hash(h))
         .map(Into::into);
     system.ssh_authorized_keys = raw
         .pointer("/system/ssh_authorized_keys")
@@ -673,7 +673,7 @@ fn root_access_of(raw: &Value) -> SystemConfig {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|key| !key.trim().is_empty() && !key.contains('\n'))
+        .filter(|key| valid_ssh_key(key))
         .map(Into::into)
         .collect();
     system
@@ -1497,6 +1497,35 @@ mod tests {
         assert!(
             !paths.path("etc/dhcpcd.conf").exists(),
             "an unreadable management section must leave the image's networking"
+        );
+        cleanup(&paths);
+    }
+
+    /// The root-access fallback keeps a locked root locked, and skips a
+    /// key line that validate would refuse.
+    #[test]
+    fn fallback_keeps_a_locked_root() {
+        let paths = scratch("locked");
+        std::fs::write(paths.path("etc/shadow"), "root:$6$image$default::0:::::\n").unwrap();
+        let mut config: Value = serde_json::from_str(base_config_json()).unwrap();
+        config["config_version"] = json!(crate::config::CONFIG_VERSION + 1);
+        config["system"]["root_password_hash"] = json!("!");
+        config["system"]["ssh_authorized_keys"] =
+            json!(["ssh-ed25519 AAAA a@b", "ssh-ed25519 BBBB c@d\rssh-rsa CCCC"]);
+        config["system"]["management"] = json!({ "field_from_the_future": true });
+        std::fs::write(paths.config_json(), config.to_string()).unwrap();
+
+        let (_, log) = boot(&paths).unwrap();
+
+        assert!(
+            std::fs::read_to_string(paths.path("etc/shadow"))
+                .unwrap()
+                .starts_with("root:!:"),
+            "{log:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.path("root/.ssh/authorized_keys")).unwrap(),
+            "ssh-ed25519 AAAA a@b\n"
         );
         cleanup(&paths);
     }

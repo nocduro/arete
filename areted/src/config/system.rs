@@ -239,20 +239,10 @@ impl SystemConfig {
             }
         );
         if let Some(hash) = &self.root_password_hash {
-            // A colon or newline would corrupt the shadow line format;
-            // requiring a crypt prefix or lock marker catches the
-            // likelier mistake of pasting the plaintext password.
-            ensure!(
-                (hash.starts_with('$') || hash == "!" || hash == "*")
-                    && !hash.contains([':', '\n']),
-                RootHashSnafu
-            );
+            ensure!(valid_root_hash(hash), RootHashSnafu);
         }
         for key in &self.ssh_authorized_keys {
-            ensure!(
-                !key.trim().is_empty() && !key.contains(['\n', '\r']),
-                SshKeySnafu { key: key.clone() }
-            );
+            ensure!(valid_ssh_key(key), SshKeySnafu { key: key.clone() });
         }
         if let Some(oob) = &self.management.oob {
             ensure!(
@@ -356,6 +346,20 @@ pub(crate) fn valid_hostname(hostname: &str) -> bool {
 /// labels within the 253-byte name limit. Shared with the settings form.
 pub(crate) fn valid_domain(domain: &str) -> bool {
     domain.is_empty() || (domain.len() <= 253 && domain.split('.').all(valid_label))
+}
+
+/// Whether `hash` can be root's password field in /etc/shadow: a crypt
+/// hash (`$...`) or a lock marker (`!` or `*`).
+pub(crate) fn valid_root_hash(hash: &str) -> bool {
+    // A colon or newline would corrupt the shadow line format;
+    // requiring a crypt prefix or lock marker catches the likelier
+    // mistake of pasting the plaintext password.
+    (hash.starts_with('$') || hash == "!" || hash == "*") && !hash.contains([':', '\n'])
+}
+
+/// Whether `key` is one non-empty authorized_keys line.
+pub(crate) fn valid_ssh_key(key: &str) -> bool {
+    !key.trim().is_empty() && !key.contains(['\n', '\r'])
 }
 
 #[derive(Debug, Snafu)]
