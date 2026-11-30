@@ -51,10 +51,9 @@
 //!
 //! FILE from Steady: Armed. Reboot (GRUB clears `slot_try`):
 //! Unconfirmed. --confirm: Steady on the new slot. Any reboot before
-//! that returns to the active slot. Rolling
-//! back is the same path with the image already in the other slot.
-//! A pending arete-reinstall (`next_entry`) changes nothing here: ONIE
-//! erases both slots anyway.
+//! that returns to the active slot. Rolling back is the same path with
+//! the image already in the other slot. A pending arete-reinstall
+//! (`next_entry`) changes nothing here: ONIE erases both slots anyway.
 //!
 //! # Rules
 //!
@@ -68,21 +67,32 @@
 //! - **The trial clears before it boots.** GRUB clears `slot_try`
 //!   before booting the trial, so a trial that dies returns to the
 //!   active slot.
-//! - **One at a time.** arete-upgrade's commands and arete-reinstall's grubenv
-//!   write hold an flock on `/run/arete-upgrade.lock`.
+//! - **ARETE-BOOT is read-only** from boot on (fstab); a grubenv write
+//!   remounts it read-write for the write alone.
+//! - **One at a time.** arete-upgrade's commands and arete-reinstall's
+//!   grubenv write hold an flock on `/run/arete-upgrade.lock`.
 //! - **Never write the slot the next reboot goes to.** FILE is refused
 //!   unless the running slot is the active one, and removes `slot_try`
 //!   before it touches the other slot.
+//! - **The operator confirms.** A trial is kept only by
+//!   `arete-upgrade --confirm`, typed by someone who reached the switch
+//!   (or a script over ssh). No local health check decides it: the
+//!   failure that matters on a remote switch is a management network
+//!   that did not come back, which the switch cannot see from inside.
+//! - **One config version.** No config.json is copied or restored
+//!   across slots; config/mod.rs states the rule for the first
+//!   `CONFIG_VERSION` bump.
 //!
 //! # Backstops
 //!
-//! A slot whose kernel is missing falls back to the other slot (GRUB's
-//! `fallback`). A trial that panics or hangs returns to the active slot
-//! once something reboots it: `panic=30` (slot.cfg) for a panic, and
-//! init.d/arete-trial for a trial nobody confirms within ten minutes,
-//! and the watchdog (conf.d/watchdog) for a userspace that stops. A slot written
-//! by any later image stays readable by the GRUB installed once in the
-//! MBR because every slot gets the same pinned ext4 features.
+//! A slot whose kernel is missing, or that has no label, falls back to
+//! the other slot (GRUB's `fallback`). A trial returns to the active
+//! slot once something reboots it: `panic=30` (slot.cfg) after a panic,
+//! the watchdog (conf.d/watchdog) when userspace stops, and
+//! init.d/arete-trial when nobody confirms it within ten minutes. A
+//! slot written by any later image stays readable by the GRUB installed
+//! once in the MBR because every slot gets the same pinned ext4
+//! features.
 
 /// Return `bytes` as lowercase hex.
 pub(crate) fn hex(bytes: &[u8]) -> String {
