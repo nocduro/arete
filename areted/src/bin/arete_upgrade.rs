@@ -30,7 +30,7 @@ exit codes:
   0  done
   1  usage
   2  refused: nothing was changed (the message says why)
-  3  failed part-way: the other slot is erased
+  3  failed part-way: the other slot is erased, or written but not armed
 ";
 
 /// What the command line asks for.
@@ -63,10 +63,10 @@ fn parse(args: &[String]) -> Option<(Mode, bool)> {
     Some((mode, skip))
 }
 
-/// Return 3 when `error` left the other slot erased, else 2.
+/// Return 3 when `error` came after the other slot was erased, else 2.
 fn exit_code(error: &StageError) -> u8 {
     match error {
-        StageError::Erased { .. } => 3,
+        StageError::Erased { .. } | StageError::NotArmed { .. } => 3,
         _ => 2,
     }
 }

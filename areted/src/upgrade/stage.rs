@@ -238,7 +238,10 @@ pub fn upgrade(
         slot: target,
         source: Box::new(source),
     })?;
-    arm(paths, target)?;
+    arm(paths, target).map_err(|source| StageError::NotArmed {
+        slot: target,
+        source: Box::new(source),
+    })?;
     Ok(Upgraded {
         slot: target,
         build_id: image.build_id.clone(),
@@ -509,4 +512,10 @@ pub enum StageError {
 
     #[snafu(display("{slot} is erased and holds no usable image: {source}"))]
     Erased { slot: Slot, source: Box<StageError> },
+
+    #[snafu(display(
+        "{slot} holds the new image, but the next boot was not set to try it: {source} \
+         (arm it with arete-upgrade --rollback)"
+    ))]
+    NotArmed { slot: Slot, source: Box<StageError> },
 }
