@@ -11,8 +11,9 @@
 //! tar payload holds, in this order, `manifest.json`, `manifest.sig`,
 //! `install.sh`, `grub.cfg` and `arete-rootfs.tar.gz` (see
 //! onie/build-installer.sh). The manifest records the build and the
-//! size and sha256 of every other member; `manifest.sig` holds one
-//! `<key-id> <base64 Ed25519 signature>` line per signing key.
+//! size and sha256 of the shell stub and every other member;
+//! `manifest.sig` holds one `<key-id> <base64 Ed25519 signature>` line
+//! per signing key. Nothing may follow the last member but zero blocks.
 //!
 //! Trust: an image is accepted when one of its signature lines is a
 //! valid signature over `manifest.json` by a trusted key, and every

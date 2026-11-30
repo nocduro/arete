@@ -12,15 +12,14 @@
 #
 # Arete NOS — ONIE self-extracting archive wrapper
 #
-# This file is a template. build-installer.sh does two things to it:
-#   1. Replaces %%IMAGE_SHA1%% with the real SHA1 hash of the payload
-#   2. Appends the tar payload after the exit_marker line at the bottom
+# build-installer.sh appends the tar payload after the exit_marker line
+# at the bottom and changes nothing else: the manifest lists this
+# file's sha256.
 #
 # When ONIE runs the resulting .bin file, this script:
-#   1. Computes SHA1 of the bytes after exit_marker (the tar payload)
-#   2. Compares it against the embedded hash — catches corrupt downloads/USB
-#   3. Extracts the tar to a tmpfs directory
-#   4. Runs installer/install.sh from the extracted payload
+#   1. Extracts the tar to a tmpfs directory
+#   2. Runs installer/install.sh from the extracted payload, which
+#      checks the other members against the manifest
 #
 # The trick: this file is both a shell script AND a binary archive.
 # The shell only sees the text up to "exit 0". The tar data after
@@ -30,9 +29,6 @@
 #
 
 set -e
-
-# The build script substitutes this placeholder with the real hash
-image_sha1="%%IMAGE_SHA1%%"
 
 echo "Arete NOS ONIE installer"
 echo "========================"
@@ -52,30 +48,7 @@ if [ -z "$marker_line" ]; then
 fi
 payload_start=$((marker_line + 1))
 
-# --- Step 2: Verify the payload checksum ---
-#
-# tail -n +N prints everything from line N onward — so this extracts
-# just the binary tar data. We pipe it through sha1sum to get a hash.
-#
-# Why SHA1: it's fast, available everywhere (even BusyBox), and we're
-# checking for accidental corruption not malicious tampering.
-
-echo -n "Verifying image checksum... "
-actual_sha1=$(tail -n +"$payload_start" "$0" | sha1sum | awk '{print $1}')
-
-if [ "$actual_sha1" != "$image_sha1" ]; then
-    echo "FAILED"
-    echo ""
-    echo "ERROR: Checksum mismatch — the installer image is corrupted." >&2
-    echo "  Expected: $image_sha1" >&2
-    echo "  Got:      $actual_sha1" >&2
-    echo "" >&2
-    echo "Try re-downloading or re-copying the installer." >&2
-    exit 1
-fi
-echo "OK"
-
-# --- Step 3: Extract the payload to a temp directory ---
+# --- Step 2: Extract the payload to a temp directory ---
 #
 # mktemp -d creates a unique temporary directory in /tmp.
 # ONIE runs from RAM (tmpfs), so /tmp has limited space — but our
@@ -91,11 +64,12 @@ echo -n "Extracting installer... "
 # Save this script's path before we cd away
 archive_path=$(realpath "$0")
 cd "$tmp_dir"
+# tail -n +N prints everything from line N onward: the tar data.
 tail -n +"$payload_start" "$archive_path" | tar xf -
 echo "OK"
 echo ""
 
-# --- Step 4: Hand off to the real installer ---
+# --- Step 3: Hand off to the real installer ---
 #
 # The tar contains an installer/ directory with install.sh and the
 # rootfs tarball. install.sh does all the real work: partitioning,

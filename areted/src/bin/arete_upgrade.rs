@@ -47,7 +47,9 @@ fn exit_code(error: &StageError) -> u8 {
             ImageError::Truncated { .. } => 3,
             ImageError::Untrusted { .. } => 4,
             ImageError::BadSignature { .. } => 5,
-            ImageError::HashMismatch { .. } | ImageError::SizeMismatch { .. } => 6,
+            ImageError::HashMismatch { .. }
+            | ImageError::SizeMismatch { .. }
+            | ImageError::TrailingData => 6,
             ImageError::UnknownFormat { .. } => 7,
             ImageError::Read { .. } => 8,
             _ => 2,

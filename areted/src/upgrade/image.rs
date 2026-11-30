@@ -1,11 +1,13 @@
 //! Read and check an installer `.bin` as data.
 //!
-//! The `.bin` is ONIE's sharch format: a shell script, a line holding
-//! only `exit_marker`, then an uncompressed ustar archive. [`verify`]
-//! finds the archive, walks its headers by hand and accepts exactly the
-//! members in [`MEMBERS`], in order, as regular files. Then it checks
-//! the signature over `manifest.json`, the manifest itself, and every
-//! other member's size and sha256 against it.
+//! The `.bin` is ONIE's sharch format: a shell script (the stub), a
+//! line holding only `exit_marker`, then an uncompressed ustar archive.
+//! [`verify`] finds the archive, walks its headers by hand and accepts
+//! exactly the members in [`MEMBERS`], in order, as regular files,
+//! followed by nothing but zero blocks. Then it checks the signature
+//! over `manifest.json`, the manifest itself, and the stub's and every
+//! other member's size and sha256 against it. Every byte ONIE would
+//! run or extract is covered.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -53,7 +55,15 @@ pub struct Manifest {
     pub arch: String,
     pub build_id: String,
     pub config_version: u32,
+    /// The shell script before the payload, `exit_marker` line included.
+    pub stub: Blob,
     pub members: Vec<ManifestMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Blob {
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -110,6 +120,22 @@ pub fn verify(path: &Path, trust: Trust) -> Result<VerifiedImage, ImageError> {
             arch: manifest.arch.clone()
         }
     );
+    ensure!(
+        manifest.stub.size == payload,
+        SizeMismatchSnafu {
+            member: "the stub",
+            manifest: manifest.stub.size,
+            actual: payload
+        }
+    );
+    let stub = Location {
+        offset: 0,
+        size: payload,
+    };
+    ensure!(
+        sha256_of(&mut file, path, stub)?.eq_ignore_ascii_case(&manifest.stub.sha256),
+        HashMismatchSnafu { member: "the stub" }
+    );
     let listed: Vec<&str> = manifest.members.iter().map(|m| m.name.as_str()).collect();
     ensure!(
         listed == MEMBERS[2..],
@@ -159,7 +185,8 @@ fn find_payload(file: &mut File, path: &Path) -> Result<u64, ImageError> {
 }
 
 /// Walk the tar headers from `offset` and return where each member in
-/// [`MEMBERS`] lies.
+/// [`MEMBERS`] lies. After the last one the file must hold only zero
+/// bytes, at least the two blocks that end an archive.
 fn read_members(
     file: &mut File,
     path: &Path,
@@ -209,6 +236,23 @@ fn read_members(
             size: header.size,
         };
         offset = data + header.size.div_ceil(BLOCK) * BLOCK;
+    }
+    ensure!(
+        offset + 2 * BLOCK <= len,
+        TruncatedSnafu {
+            member: "the end of the archive"
+        }
+    );
+    file.seek(SeekFrom::Start(offset))
+        .context(ReadSnafu { path })?;
+    let mut rest = file.by_ref().take(len - offset);
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        let n = rest.read(&mut buf).context(ReadSnafu { path })?;
+        if n == 0 {
+            break;
+        }
+        ensure!(buf[..n].iter().all(|&b| b == 0), TrailingDataSnafu);
     }
     Ok(found)
 }
@@ -410,6 +454,9 @@ pub enum ImageError {
 
     #[snafu(display("{member} does not match its sha256 in the manifest: corrupt or changed"))]
     HashMismatch { member: String },
+
+    #[snafu(display("data after the last payload member: changed"))]
+    TrailingData,
 }
 
 /// Builders for test images, shared with the other upgrade modules' tests.
@@ -458,10 +505,15 @@ pub(crate) mod testing {
         h
     }
 
-    /// A sharch-style file: a script, the marker, then a ustar archive
-    /// of `members`.
+    /// The shell stub of every test image.
+    pub const STUB: &[u8] = b"#!/bin/sh\necho installer\nexit 0\nexit_marker\n";
+
+    fn hex_sha256(data: &[u8]) -> String {
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A sharch-style file: [`STUB`], then a ustar archive of `members`.
     pub fn bin(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let script = b"#!/bin/sh\necho installer\nexit 0\nexit_marker\n";
         let mut tar = Vec::new();
         for (name, data) in members {
             tar.extend_from_slice(&ustar_header(name, data.len(), b'0'));
@@ -469,7 +521,7 @@ pub(crate) mod testing {
             tar.resize(tar.len().div_ceil(512) * 512, 0);
         }
         tar.extend_from_slice(&[0; 1024]);
-        [script.as_slice(), &tar].concat()
+        [STUB, &tar].concat()
     }
 
     pub fn manifest_for(members: &[(&str, Vec<u8>)], format: u32) -> Vec<u8> {
@@ -479,7 +531,7 @@ pub(crate) mod testing {
                 serde_json::json!({
                     "name": name,
                     "size": data.len(),
-                    "sha256": Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                    "sha256": hex_sha256(data),
                 })
             })
             .collect();
@@ -489,6 +541,7 @@ pub(crate) mod testing {
             "arch": "x86_64",
             "build_id": "20261130-test",
             "config_version": 1,
+            "stub": { "size": STUB.len(), "sha256": hex_sha256(STUB) },
             "members": listed,
         }))
         .unwrap()
@@ -649,6 +702,53 @@ mod tests {
         data.extend_from_slice(&[0; 1024]);
         let err = check("symlink", &data, Trust::Keys(&[signer.trusted])).unwrap_err();
         assert!(matches!(err, ImageError::NotAFile { .. }), "{err}");
+    }
+
+    /// The stub is what ONIE runs: one changed byte refuses the image.
+    #[test]
+    fn a_changed_stub_is_refused() {
+        let signer = signer();
+        let mut data = bin(&signed_members(&signer, MANIFEST_FORMAT, None));
+        data[12] = b'X';
+        let err = check("changed-stub", &data, Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(
+            matches!(&err, ImageError::HashMismatch { member } if member == "the stub"),
+            "{err}"
+        );
+    }
+
+    /// ONIE's tar would extract a member after the fifth, and a later
+    /// install.sh would replace the checked one.
+    #[test]
+    fn a_member_after_the_fifth_is_refused() {
+        let signer = signer();
+        let mut data = bin(&signed_members(&signer, MANIFEST_FORMAT, None));
+        data.truncate(data.len() - 1024);
+        let script = b"#!/bin/sh\necho changed\n";
+        data.extend_from_slice(&ustar_header(MEMBERS[2], script.len(), b'0'));
+        data.extend_from_slice(script);
+        data.resize(data.len().div_ceil(512) * 512 + 1024, 0);
+        let err = check("appended", &data, Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(matches!(err, ImageError::TrailingData), "{err}");
+    }
+
+    #[test]
+    fn a_nonzero_byte_in_the_end_blocks_is_refused() {
+        let signer = signer();
+        let mut data = bin(&signed_members(&signer, MANIFEST_FORMAT, None));
+        let last = data.len() - 1;
+        data[last] = 1;
+        let err = check("end-blocks", &data, Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(matches!(err, ImageError::TrailingData), "{err}");
+    }
+
+    #[test]
+    fn an_archive_without_its_end_blocks_is_refused() {
+        let signer = signer();
+        let mut data = bin(&signed_members(&signer, MANIFEST_FORMAT, None));
+        data.truncate(data.len() - 1024);
+        let err = check("no-end", &data, Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(matches!(err, ImageError::Truncated { .. }), "{err}");
     }
 
     #[test]

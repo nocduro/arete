@@ -8,9 +8,8 @@
 #   2. Run this script on the switch:
 #      arete-reinstall [--dangerous-skip-signature]
 #
-# The installer is checked first (signature and every member's sha256,
-# as arete-upgrade does); --dangerous-skip-signature skips only the
-# signature.
+# The installer is checked first, as arete-upgrade does;
+# --dangerous-skip-signature skips only the signature.
 #
 # What happens:
 #   - The installer is renamed to onie-installer.bin — ONIE's

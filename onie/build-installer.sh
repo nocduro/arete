@@ -27,15 +27,17 @@
 # How the .bin file is structured:
 #
 #   +---------------------------+
-#   | sharch_body.sh            |  <-- shell script (text)
-#   | (with SHA1 hash filled in)|
+#   | sharch_body.sh            |  <-- shell script (text), unchanged
 #   | ...                       |
 #   | exit_marker               |  <-- marks end of script
 #   +---------------------------+
-#   | payload.tar               |  <-- binary tar data
+#   | payload.tar (ustar)       |  <-- binary tar data
 #   |   installer/              |
+#   |     manifest.json         |
+#   |     manifest.sig          |
 #   |     install.sh            |
-#   |     arete-rootfs-*.tar.gz |
+#   |     grub.cfg              |
+#   |     arete-rootfs.tar.gz   |
 #   +---------------------------+
 #
 # ONIE file naming:
@@ -133,23 +135,26 @@ echo "OK"
 # --- Step 1b: Write and sign the manifest ---
 #
 # manifest.json records the build, the config.json version its areted
-# reads, and the size and sha256 of every other member; manifest.sig signs manifest.json. arete-upgrade reads
-# the same .bin as data: it checks the signature, then each member
-# against the manifest, before writing anything. manifest.sig holds
-# one "<key-id> <base64 Ed25519 signature>" line per signing key; the
-# key id is the first 16 hex digits of the public key's sha256.
+# reads, and the size and sha256 of the shell stub and every other
+# member; manifest.sig signs manifest.json. arete-upgrade reads the same
+# .bin as data: it checks the signature, then the stub and each member
+# against the manifest, before writing anything. manifest.sig holds one
+# "<key-id> <base64 Ed25519 signature>" line per signing key; the key id
+# is the first 16 hex digits of the public key's sha256.
 
 echo -n "Signing manifest... "
 
+size_sha256() {
+    printf '"size": %s, "sha256": "%s"' \
+        "$(wc -c < "$1" | tr -d ' ')" "$(sha256sum "$1" | cut -d' ' -f1)"
+}
 member() {
-    f="$work_dir/installer/$1"
-    printf '    {"name": "installer/%s", "size": %s, "sha256": "%s"}' \
-        "$1" "$(wc -c < "$f" | tr -d ' ')" "$(sha256sum "$f" | cut -d' ' -f1)"
+    printf '    {"name": "installer/%s", %s}' "$1" "$(size_sha256 "$work_dir/installer/$1")"
 }
 {
     printf '{\n  "format": 1,\n  "product": "arete",\n  "arch": "x86_64",\n'
-    printf '  "build_id": "%s",\n  "config_version": %s,\n  "members": [\n' \
-        "$build_id" "$config_version"
+    printf '  "build_id": "%s",\n  "config_version": %s,\n' "$build_id" "$config_version"
+    printf '  "stub": {%s},\n  "members": [\n' "$(size_sha256 "$sharch_template")"
     member install.sh
     printf ',\n'
     member grub.cfg
@@ -186,24 +191,10 @@ tar -C "$work_dir" --format=ustar --owner=0 --group=0 --numeric-owner \
 
 echo "OK"
 
-# --- Step 3: Compute SHA1 checksum ---
+# --- Step 3: Build the .bin file ---
 #
-# The sharch wrapper verifies this hash at install time to detect
-# corrupted downloads or bad USB drives. SHA1 is fine here — we're
-# guarding against accidental corruption, not cryptographic attacks.
-
-echo -n "Computing checksum... "
-
-payload_sha1=$(sha1sum "$work_dir/payload.tar" | awk '{print $1}')
-
-echo "$payload_sha1"
-
-# --- Step 4: Build the .bin file ---
-#
-# Replace the %%IMAGE_SHA1%% placeholder in sharch_body.sh with
-# the real hash, then concatenate the shell script + tar payload.
-#
-# The result is a single file that is:
+# Concatenate the shell script + tar payload. The result is a single
+# file that is:
 #   - A valid shell script (the sharch part, up to exit_marker)
 #   - Followed by binary tar data (ignored by the shell interpreter)
 #
@@ -213,8 +204,7 @@ echo "$payload_sha1"
 
 echo -n "Assembling installer... "
 
-sed "s/%%IMAGE_SHA1%%/$payload_sha1/" "$sharch_template" > "$work_dir/header.sh"
-cat "$work_dir/header.sh" "$work_dir/payload.tar" > "$output_path"
+cat "$sharch_template" "$work_dir/payload.tar" > "$output_path"
 chmod 755 "$output_path"
 
 echo "OK"

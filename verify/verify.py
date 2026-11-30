@@ -158,12 +158,14 @@ def make_usb(run_dir, installer, public_key):
 
 
 def make_bad_installers(run_dir, usb, installer):
-    """Put two copies of the installer on the USB drive that arete-upgrade must refuse.
+    """Put copies of the installer on the USB drive that arete-upgrade must refuse.
 
-    tampered.bin has one byte of its rootfs flipped. other-key.bin has
-    manifest.sig replaced by a valid signature from a key no switch trusts;
-    an Ed25519 signature line is always the same length, so the tar
-    layout is unchanged.
+    tampered.bin has one byte of its rootfs flipped. stub-tampered.bin has
+    a changed shell stub. appended.bin has a second install.sh after the
+    rootfs, which ONIE's tar would extract over the first. other-key.bin
+    has manifest.sig replaced by a valid signature from a key no switch
+    trusts; an Ed25519 signature line is always the same length, so the
+    tar layout is unchanged.
     """
     data = bytearray(open(installer, "rb").read())
     marker = b"\nexit_marker\n"
@@ -174,6 +176,17 @@ def make_bad_installers(run_dir, usb, installer):
     tampered = bytearray(data)
     tampered[start + rootfs.offset_data + rootfs.size // 2] ^= 1
     open(os.path.join(usb, "tampered.bin"), "wb").write(tampered)
+
+    stub = data[:start].replace(b"Arete NOS ONIE installer", b"Arete NOS ONIE tampered!", 1)
+    assert stub != data[:start]
+    open(os.path.join(usb, "stub-tampered.bin"), "wb").write(stub + data[start:])
+
+    end = start + rootfs.offset_data + (rootfs.size + 511) // 512 * 512
+    script = b"#!/bin/sh\necho appended\n"
+    extra = tarfile.TarInfo("installer/install.sh")
+    extra.size, extra.mode = len(script), 0o755
+    member = extra.tobuf(tarfile.USTAR_FORMAT) + script + bytes(-len(script) % 512)
+    open(os.path.join(usb, "appended.bin"), "wb").write(data[:end] + member + data[end:])
 
     manifest, sig = members["installer/manifest.json"], members["installer/manifest.sig"]
     key = os.path.join(run_dir, "other-key.pem")
@@ -264,6 +277,13 @@ def check_payload(installer, results):
           str(manifest))
     check("manifest build id matches the file name", manifest.get("build_id") == build_id_of(installer),
           str(manifest.get("build_id")))
+    data = open(installer, "rb").read()
+    marker = b"\nexit_marker\n"
+    stub = data[:data.index(marker) + len(marker)]
+    listed_stub = manifest.get("stub", {})
+    check("manifest lists the shell stub's size and sha256",
+          listed_stub.get("size") == len(stub) and listed_stub.get("sha256") == hashlib.sha256(stub).hexdigest(),
+          str(listed_stub))
     rootfs = content.get("installer/arete-rootfs.tar.gz")
     if rootfs:
         with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
@@ -804,6 +824,8 @@ def upgrade_refused_scenario(session):
                            " && echo kept > /tmp/b/verify-marker && echo written; umount /tmp/b")
     session.check("marker written into slot B", marker == "written", marker)
     for name, expected_code, why in (("tampered.bin", 6, "does not match its sha256"),
+                                     ("stub-tampered.bin", 6, "the stub does not match"),
+                                     ("appended.bin", 6, "data after the last payload member"),
                                      ("other-key.bin", 4, "does not trust")):
         session.copy_from_usb(name, f"/mnt/config/upgrade/{name}")
         code, out = session.upgrade(f"--no-reboot /mnt/config/upgrade/{name}")
@@ -814,14 +836,15 @@ def upgrade_refused_scenario(session):
         session.check(f"{name}: no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()))
         last = session.shell("cat /mnt/config/upgrade/last.json")
         session.check(f"{name}: last.json records the refusal", '"ok": false' in last, last)
-    session.shell("cp /mnt/config/upgrade/tampered.bin /mnt/config/onie-installer-tampered.bin")
-    out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
-    session.check("arete-reinstall refuses the tampered installer before leaving Arete",
-                  out.endswith("rc=1") and "did not pass the check" in out, out[-300:])
-    session.check("arete-reinstall left grubenv alone",
-                  not any(v.startswith("next_entry=") and v != "next_entry=" for v in session.grubenv()),
-                  " ".join(session.grubenv()))
-    session.shell("rm /mnt/config/onie-installer-tampered.bin")
+    for name in ("tampered.bin", "stub-tampered.bin", "appended.bin"):
+        session.shell(f"cp /mnt/config/upgrade/{name} /mnt/config/onie-installer-{name}")
+        out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
+        session.check(f"arete-reinstall refuses {name} before leaving Arete",
+                      out.endswith("rc=1") and "did not pass the check" in out, out[-300:])
+        session.check(f"arete-reinstall left grubenv alone ({name})",
+                      not any(v.startswith("next_entry=") and v != "next_entry=" for v in session.grubenv()),
+                      " ".join(session.grubenv()))
+        session.shell(f"rm /mnt/config/onie-installer-{name}")
     code, out = session.upgrade("--dangerous-skip-signature --no-reboot /mnt/config/upgrade/other-key.bin")
     session.check("--dangerous-skip-signature stages the other key's image with a warning",
                   code == 0 and "WARNING: not checking the signature" in out and "signature not checked" in out,
