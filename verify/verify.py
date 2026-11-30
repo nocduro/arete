@@ -602,6 +602,10 @@ def install_scenario(session):
                              " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
     session.check("ONIE knows a NOS is installed (onie_nos_mode=yes)",
                   "onie_nos_mode=yes" in onie_env.split(), onie_env)
+    records = session.shell("cat /mnt/config/upgrade/slot-a.json; ls /mnt/config/upgrade/slot-b.json 2>&1")
+    session.check("the install records slot A as this build, and slot B as empty",
+                  f'"build_id": "{build_id_of(session.installer)}"' in records and "No such file" in records,
+                  records)
     run.host_key, run.cert = session.ssh_host_key(), session.tls_cert()
     session.check("ssh host key readable", run.host_key != "")
     session.check("areted TLS certificate readable", run.cert != "")
@@ -717,11 +721,15 @@ def reinstall_scenario(session):
     session.boot_checks()
     tag = str(time.monotonic_ns())
     session.shell(f"echo {tag} > /mnt/config/verify-marker")
+    session.shell("echo '{\"build_id\": \"stale\", \"config_version\": 1, \"signed_by\": null}'"
+                  " > /mnt/config/upgrade/slot-b.json")
     session.reinstall()
     session.onie_install(from_usb=False)
     session.boot_checks()
     marker = session.shell("cat /mnt/config/verify-marker 2>/dev/null")
     session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
+    stale = session.shell("ls /mnt/config/upgrade/slot-b.json 2>&1")
+    session.check("reinstall forgets the old slot B record", "No such file" in stale, stale)
     session.check_identity_kept(session.run.host_key, session.run.cert)
 
 

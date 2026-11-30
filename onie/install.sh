@@ -576,6 +576,23 @@ EOF
 
 echo "Install metadata written to /mnt/config/arete-install"
 
+# Record slot A as holding this whole image, so arete-upgrade can roll
+# back to it, and forget what the previous install's slots held: both
+# were just formatted. The record says what manifest.json says; ONIE
+# does not check the signature (signed_by null).
+build_id=$(sed -n 's/^  "build_id": "\(.*\)",$/\1/p' "$install_dir/manifest.json")
+config_version=$(sed -n 's/^  "config_version": \([0-9]*\),$/\1/p' "$install_dir/manifest.json")
+mkdir -p "$config_mnt/upgrade"
+rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json"
+cat > "$config_mnt/upgrade/slot-a.json" << EOF
+{
+  "build_id": "$build_id",
+  "config_version": $config_version,
+  "signed_by": null
+}
+EOF
+echo "Slot A recorded as build $build_id"
+
 # Tell ONIE a NOS is installed, as ONIE's own demo NOS installer does.
 # This sets onie_nos_mode=yes in ONIE's grubenv on ONIE-BOOT.
 if [ -x /bin/onie-nos-mode ]; then
