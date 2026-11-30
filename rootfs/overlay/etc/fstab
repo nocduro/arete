@@ -3,11 +3,12 @@
 # / has no line: the initramfs mounts the root partition read-only
 # under an overlay (overlaytmpfs=yes on the kernel command line).
 # Only the config partition persists across reboots. ARETE-BOOT
-# (GRUB and grubenv) is mounted only by the tools that change it.
+# (GRUB and grubenv) stays read-only; the tools that change grubenv
+# remount it read-write for the write.
 #
 # <device>              <mount>       <type>   <options>          <dump> <pass>
 LABEL=ARETE-CONFIG      /mnt/config   ext4     defaults,noatime   0      2
-LABEL=ARETE-BOOT        /mnt/arete-boot ext4   noauto,noatime     0      0
+LABEL=ARETE-BOOT        /mnt/arete-boot ext4   ro,noatime,nofail  0      0
 proc                    /proc         proc     defaults           0      0
 sysfs                   /sys          sysfs    defaults           0      0
 devtmpfs                /dev          devtmpfs defaults           0      0

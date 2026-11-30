@@ -448,8 +448,8 @@ class Session:
                    " ".join(cmdline))
         root_dev = self.shell("awk '$2 == \"/media/root-ro\" {print $1}' /proc/mounts; findfs LABEL=" + label)
         self.check(f"the read-only root is {label}", len(set(root_dev.split())) == 1, root_dev)
-        mounted = self.shell("grep -c ' /mnt/arete-boot ' /proc/mounts")
-        self.check("ARETE-BOOT is not mounted while running", mounted == "0", mounted)
+        mounted = self.shell("awk '$2 == \"/mnt/arete-boot\" {print $4}' /proc/mounts")
+        self.check("ARETE-BOOT is mounted read-only", mounted.split(",")[0] == "ro", mounted)
         grub = self.on_boot_partition("grep -c ONIE /mnt/arete-boot/grub/grub.cfg")
         self.check("grub.cfg on ARETE-BOOT has the ONIE entry", grub.isdigit() and int(grub) > 0, grub)
         failed = set(self.shell("rc-status -a | awk '/stopped|crashed|failed/ {print $1}'").split())
@@ -484,14 +484,13 @@ class Session:
                    done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
 
     def on_boot_partition(self, command):
-        """Run a command with ARETE-BOOT mounted read-only at /mnt/arete-boot."""
-        return self.shell("mkdir -p /mnt/arete-boot"
-                          " && mount -o ro $(findfs LABEL=ARETE-BOOT) /mnt/arete-boot"
-                          f" && {{ {command}; }}; umount /mnt/arete-boot")
+        """Run a command that reads ARETE-BOOT, mounted read-only at /mnt/arete-boot."""
+        return self.shell(command)
 
     def set_grubenv(self, command):
-        """Run a command with ARETE-BOOT mounted read-write at /mnt/arete-boot."""
-        return self.shell(f"mount /mnt/arete-boot && {{ {command}; }}; umount /mnt/arete-boot")
+        """Run a command with ARETE-BOOT remounted read-write at /mnt/arete-boot."""
+        return self.shell(f"mount -o remount,rw /mnt/arete-boot && {{ {command}; }};"
+                          " mount -o remount,ro /mnt/arete-boot")
 
     def copy_a_into_b(self):
         copied = self.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
@@ -787,8 +786,6 @@ def reinstall_scenario(session):
     session.shell(f"echo {tag} > /mnt/config/verify-marker")
     session.shell("echo '{\"build_id\": \"stale\", \"config_version\": 1, \"signed_by\": null}'"
                   " > /mnt/config/upgrade/slot-b.json")
-    # As a killed earlier run would leave it.
-    session.shell("mount /mnt/arete-boot")
     session.reinstall()
     session.onie_install(from_usb=False)
     session.boot_checks()
@@ -914,8 +911,7 @@ def upgrade_power_cut_scenario(session):
     session.check("slot B was being written when the power went", writing)
     record = session.ssh("ls /mnt/config/upgrade/slot-b.json 2>&1")
     session.check("the old record is gone while slot B is written", "No such file" in record, record)
-    env = session.ssh("mkdir -p /tmp/env && mount -o ro $(findfs LABEL=ARETE-BOOT) /tmp/env"
-                      f" && grub-editenv /tmp/env/grub/grubenv list; umount /tmp/env").split()
+    env = session.ssh(f"grub-editenv {GRUBENV} list").split()
     session.check("slot_try is unset while slot B is written",
                   "slot_active=a" in env and not any(v.startswith("slot_try=b") for v in env), " ".join(env))
     session.vm.stop()
@@ -947,9 +943,6 @@ def upgrade_interrupted_scenario(session):
     session.check("the interrupted stage left slot B mounted", left == "1", left)
     code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
     session.check("staging again succeeds", code == 0, out)
-    session.shell("mount /mnt/arete-boot")
-    status = session.shell("arete-upgrade --status 2>&1")
-    session.check("--status works with ARETE-BOOT left mounted", "steady on ARETE-A" in status, status)
 
 
 # Each runs in its own VM on its own overlay of the installed disk.

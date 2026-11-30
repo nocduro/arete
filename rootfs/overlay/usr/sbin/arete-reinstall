@@ -93,15 +93,14 @@ fi
 # grub-reboot sets next_entry in grubenv so GRUB boots ONIE
 # on the next reboot only, then reverts to Arete. Our grub.cfg
 # has load_env/save_env support for this. grubenv lives on
-# ARETE-BOOT, which is mounted only for this write; a killed earlier
-# run may have left it mounted.
+# ARETE-BOOT, mounted read-only; it is read-write only for this write.
 
-if mountpoint -q /mnt/arete-boot; then
-    umount /mnt/arete-boot
-fi
-mount /mnt/arete-boot
-grub-reboot --boot-directory=/mnt/arete-boot "ONIE"
-umount /mnt/arete-boot
+mount -o remount,rw /mnt/arete-boot
+grub-reboot --boot-directory=/mnt/arete-boot "ONIE" || {
+    mount -o remount,ro /mnt/arete-boot
+    exit 1
+}
+mount -o remount,ro /mnt/arete-boot
 echo "GRUB set to boot ONIE (one-time)"
 
 # --- Set ONIE install mode ---

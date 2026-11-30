@@ -73,7 +73,7 @@ impl UpgradePaths {
         self.path("mnt/slot")
     }
 
-    /// Where ARETE-BOOT is mounted to change grubenv.
+    /// Where ARETE-BOOT is mounted read-only from boot on.
     pub fn boot_mount(&self) -> PathBuf {
         self.path("mnt/arete-boot")
     }
@@ -141,6 +141,14 @@ fn mount(device: &Path, dir: &Path, options: &[&str]) -> Result<(), StageError> 
         command.arg("-o").arg(options.join(","));
     }
     run(command.arg(device).arg(dir)).map(drop)
+}
+
+/// Remount the filesystem at `dir` with `mode`: `rw` or `ro`.
+fn remount(dir: &Path, mode: &str) -> Result<(), StageError> {
+    run(Command::new("mount")
+        .args(["-o", &format!("remount,{mode}")])
+        .arg(dir))
+    .map(drop)
 }
 
 fn umount(dir: &Path) -> Result<(), StageError> {
@@ -324,28 +332,21 @@ pub fn activate(paths: &UpgradePaths) -> Result<Activated, StageError> {
     })
 }
 
-/// Mount ARETE-BOOT and run `change` on its grubenv, writing the
-/// result back when `change` returns true. A damaged block reads as
-/// empty, as GRUB treats it.
+/// Run `change` on grubenv. When it returns true, remount ARETE-BOOT
+/// read-write, write the result back, and remount it read-only.
 fn with_grubenv(
     paths: &UpgradePaths,
     change: impl FnOnce(&mut grubenv::GrubEnv) -> Result<bool, StageError>,
 ) -> Result<(), StageError> {
-    let device = device_of("ARETE-BOOT")?;
-    unmount_stale(&paths.boot_mount())?;
-    mount(&device, &paths.boot_mount(), &[])?;
-    let mut env = grubenv::read(&paths.grubenv()).unwrap_or_default();
-    let changed = change(&mut env).and_then(|write| {
-        if write {
-            grubenv::write(&paths.grubenv(), &env).context(GrubEnvSnafu)?;
-        }
-        Ok(())
-    });
-    let synced = sync();
-    let unmounted = umount(&paths.boot_mount());
-    changed?;
-    synced?;
-    unmounted
+    let mut env = read_grubenv(paths)?;
+    if !change(&mut env)? {
+        return Ok(());
+    }
+    remount(&paths.boot_mount(), "rw")?;
+    let written = grubenv::write(&paths.grubenv(), &env).context(GrubEnvSnafu);
+    let read_only = remount(&paths.boot_mount(), "ro");
+    written?;
+    read_only
 }
 
 /// Take the upgrade lock; it is held until the returned file is
@@ -435,15 +436,11 @@ fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
     slot::booted(&cmdline).context(NotBootedFromSlotSnafu)
 }
 
-/// Mount ARETE-BOOT read-only and return its grubenv; a damaged block
-/// reads as empty.
+/// Return grubenv from the mounted ARETE-BOOT; a damaged block reads
+/// as empty, as GRUB treats it.
 fn read_grubenv(paths: &UpgradePaths) -> Result<grubenv::GrubEnv, StageError> {
-    let device = device_of("ARETE-BOOT")?;
-    unmount_stale(&paths.boot_mount())?;
-    mount(&device, &paths.boot_mount(), &["ro"])?;
-    let env = grubenv::read(&paths.grubenv()).unwrap_or_default();
-    umount(&paths.boot_mount())?;
-    Ok(env)
+    ensure!(is_mounted(&paths.boot_mount())?, BootNotMountedSnafu);
+    Ok(grubenv::read(&paths.grubenv()).unwrap_or_default())
 }
 
 /// Return the completion record for `slot`, if it holds a whole image.
@@ -512,6 +509,9 @@ pub enum StageError {
 
     #[snafu(display("{action} refused: {state}"))]
     WrongState { action: &'static str, state: State },
+
+    #[snafu(display("ARETE-BOOT is not mounted at /mnt/arete-boot"))]
+    BootNotMounted,
 
     #[snafu(display("another arete-upgrade is staging or activating"))]
     Busy,
