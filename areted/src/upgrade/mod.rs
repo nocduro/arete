@@ -19,8 +19,8 @@
 //! valid signature over `manifest.json` by a trusted key, and every
 //! member matches the manifest. Checking the signature can be skipped
 //! for a home-built image; the member hashes are always checked.
-//! Nothing from the file is extracted, and none of its code runs,
-//! before both checks pass.
+//! None of the file's code runs, and a slot is recorded only when the
+//! bytes extracted into it match the manifest.
 //!
 //! # Storage
 //!

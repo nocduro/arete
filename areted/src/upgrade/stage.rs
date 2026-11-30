@@ -5,7 +5,6 @@
 //! pending: [`activate`] sets `slot_try` just before the reboot, so an
 //! unplanned reboot never boots a staged image by surprise.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -478,7 +477,7 @@ fn extract_rootfs(
     image: &VerifiedImage,
     dir: &Path,
 ) -> Result<(), StageError> {
-    let mut file = File::open(&image.path).context(ReadSnafu { path: &image.path })?;
+    let mut file = &image.file;
     file.seek(SeekFrom::Start(image.rootfs.offset))
         .context(ReadSnafu { path: &image.path })?;
     let mut reader = HashingReader {
@@ -494,14 +493,8 @@ fn extract_rootfs(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let listed = image
-        .manifest
-        .members
-        .iter()
-        .find(|m| m.name == image::MEMBERS[4])
-        .map(|m| m.sha256.as_str());
     ensure!(
-        listed.is_some_and(|listed| digest.eq_ignore_ascii_case(listed)),
+        digest.eq_ignore_ascii_case(&image.rootfs_sha256),
         ChangedSinceVerifySnafu
     );
     Ok(())
@@ -780,6 +773,36 @@ mod tests {
         assert!(matches!(err, StageError::Command { .. }), "{err}");
         assert_eq!(host.calls.last().map(String::as_str), Some("umount"));
         assert_eq!(record(&paths, Slot::B), None);
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    /// Bytes changed in place after the check are caught by the
+    /// re-hash; a file renamed over the path is never read.
+    #[test]
+    fn extract_reads_the_verified_file() {
+        let signer = signer();
+        let (paths, image_path) = scratch("changed", "a", &signer);
+        let trust = || Trust::Keys(std::slice::from_ref(&signer.trusted));
+
+        let image = image::verify(&image_path, trust()).unwrap();
+        let other = paths.root.join("other.bin");
+        std::fs::write(&other, b"not this").unwrap();
+        std::fs::rename(&other, &image_path).unwrap();
+        let mut host = FakeHost::default();
+        extract_rootfs(&mut host, &image, &paths.slot_mount()).unwrap();
+        assert_eq!(host.extracted, rest()[2].1);
+
+        std::fs::write(&image_path, signed_bin(&signer)).unwrap();
+        let image = image::verify(&image_path, trust()).unwrap();
+        let mut data = std::fs::read(&image_path).unwrap();
+        data[image.rootfs.offset as usize] ^= 1;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&image_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &data))
+            .unwrap();
+        let err = extract_rootfs(&mut FakeHost::default(), &image, &paths.slot_mount()).unwrap_err();
+        assert!(matches!(err, StageError::ChangedSinceVerify), "{err}");
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 

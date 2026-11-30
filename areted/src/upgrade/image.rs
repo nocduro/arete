@@ -81,15 +81,20 @@ pub struct Location {
 }
 
 /// An image that passed [`verify`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct VerifiedImage {
     pub path: PathBuf,
+    /// The file as it was verified, still open: staging reads it
+    /// rather than opening the path again.
+    pub file: File,
     pub manifest: Manifest,
     /// The id of the key whose signature was accepted; `None` when the
     /// signature check was skipped.
     pub signed_by: Option<String>,
     /// The rootfs tarball, ready to extract into a slot.
     pub rootfs: Location,
+    /// The rootfs tarball's sha256 in the manifest.
+    pub rootfs_sha256: String,
 }
 
 /// Check the image at `path` and return what it holds.
@@ -161,11 +166,14 @@ pub fn verify(path: &Path, trust: Trust) -> Result<VerifiedImage, ImageError> {
         );
     }
 
+    let rootfs_sha256 = manifest.members[2].sha256.clone();
     Ok(VerifiedImage {
         path: path.to_owned(),
+        file,
         manifest,
         signed_by,
         rootfs: members[4],
+        rootfs_sha256,
     })
 }
 
