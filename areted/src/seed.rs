@@ -50,6 +50,7 @@ use crate::config::system::{
 use crate::config::{BRIDGE_NAME, CONFIG_VERSION, Config, file_version};
 use crate::converge::system::SystemFiles;
 use crate::persist::atomic_write_private;
+use crate::upgrade::stage::UpgradePaths;
 
 /// The web account PASSWORD= provisions, matching the shipped default
 /// config and the login page's suggestion.
@@ -567,7 +568,7 @@ pub fn boot(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
 /// ssh keys. config.json is never written here.
 pub fn apply_system(paths: &SeedPaths) -> Vec<String> {
     let json_path = paths.config_json();
-    let mut log = Vec::new();
+    let mut log: Vec<String> = restore_rollback_config(paths).into_iter().collect();
     let (manage_system, system) = match Config::load(&json_path) {
         Ok(Some(config)) => (config.bootstrap.manage_system, config.system),
         Ok(None) => {
@@ -619,6 +620,37 @@ pub fn apply_system(paths: &SeedPaths) -> Vec<String> {
         Err(e) => format!("warning: system apply failed ({e}); areted will retry at startup"),
     });
     log
+}
+
+/// After a rollback: when config.json is from a newer build and this
+/// build saved its own copy before activating that one, put the copy
+/// back and keep the newer file aside. Returns the log line when it
+/// restored; on any doubt it changes nothing.
+fn restore_rollback_config(paths: &SeedPaths) -> Option<String> {
+    let json_path = paths.config_json();
+    let newer = std::fs::read(&json_path).ok()?;
+    let found = file_version(std::str::from_utf8(&newer).ok()?).ok()?;
+    if found <= CONFIG_VERSION {
+        return None;
+    }
+    let release = std::fs::read_to_string(paths.path("etc/arete-release")).ok()?;
+    let build = release
+        .lines()
+        .find_map(|line| line.strip_prefix("ARETE_BUILD_ID="))?;
+    let upgrade = UpgradePaths::under(&paths.root);
+    let snapshot = upgrade.config_snapshot(build);
+    let saved = std::fs::read(&snapshot).ok()?;
+    Config::load(&snapshot).ok()??;
+    let aside = upgrade
+        .upgrade_dir()
+        .join(format!("config-from-newer-v{found}.json"));
+    atomic_write_private(&aside, &newer).ok()?;
+    atomic_write_private(&json_path, &saved).ok()?;
+    Some(format!(
+        "warning: config.json is version {found}, from a newer build: restored the copy \
+         this build ({build}) saved before activating it; the newer file is kept at {}",
+        aside.display()
+    ))
 }
 
 /// Return a system section holding only the hostname, root password
@@ -1373,6 +1405,52 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(paths.config_json()).unwrap()).unwrap();
         assert_eq!(json["system"]["hostname"], "arete-ddeeff");
 
+        cleanup(&paths);
+    }
+
+    /// The rollback this build planned for: it saved its config.json
+    /// before activating a newer build, which then wrote a newer one.
+    /// The saved copy comes back, and the newer file is kept aside.
+    #[test]
+    fn rollback_restores_the_config_this_build_saved() {
+        let paths = scratch("rollback");
+        std::fs::create_dir_all(paths.path("mnt/config/upgrade")).unwrap();
+        std::fs::write(
+            paths.path("etc/arete-release"),
+            "ARETE_BUILD_ID=20261129-old\n",
+        )
+        .unwrap();
+        let mut saved: Value = serde_json::from_str(base_config_json()).unwrap();
+        saved["system"]["hostname"] = json!("leaf-saved");
+        std::fs::write(
+            paths.path("mnt/config/upgrade/config-20261129-old.json"),
+            saved.to_string(),
+        )
+        .unwrap();
+        let mut newer = saved.clone();
+        newer["config_version"] = json!(CONFIG_VERSION + 1);
+        newer["system"]["hostname"] = json!("leaf-newer");
+        std::fs::write(paths.config_json(), newer.to_string()).unwrap();
+
+        let (_, log) = boot(&paths).unwrap();
+
+        assert!(
+            log.iter().any(|l| l.contains("restored the copy")),
+            "{log:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.config_json()).unwrap(),
+            saved.to_string()
+        );
+        let aside = paths.path(&format!(
+            "mnt/config/upgrade/config-from-newer-v{}.json",
+            CONFIG_VERSION + 1
+        ));
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), newer.to_string());
+        assert_eq!(
+            std::fs::read_to_string(paths.path("etc/hostname")).unwrap(),
+            "leaf-saved\n"
+        );
         cleanup(&paths);
     }
 
