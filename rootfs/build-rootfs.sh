@@ -129,7 +129,13 @@ fi
 # mirrors. setup.sh replaces this with mirrors-only so the shipped
 # image has working repos.
 repos_file=$(mktemp /tmp/arete-repos.XXXXXX)
-trap 'rm -f "$repos_file"' EXIT
+# The overlay plus the empty mount points git cannot hold. setup.sh
+# cannot make them: inside its chroot, /mnt is alpine-make-rootfs's
+# bind mount of this directory.
+skel_dir=$(mktemp -d /tmp/arete-skel.XXXXXX)
+trap 'rm -f "$repos_file"; rm -rf "$skel_dir"' EXIT
+cp -a "$script_dir/overlay/." "$skel_dir/"
+mkdir -p "$skel_dir/mnt/config" "$skel_dir/mnt/arete-boot"
 cat > "$repos_file" << EOF
 $LOCAL_REPO
 ${ALPINE_MIRROR}/main
@@ -154,7 +160,7 @@ echo ""
     --keys-dir /etc/apk/keys \
     --repositories-file "$repos_file" \
     --packages "$PKGS" \
-    --fs-skel-dir "$script_dir/overlay" \
+    --fs-skel-dir "$skel_dir" \
     --fs-skel-chown root:root \
     --script-chroot \
     "$output" \
