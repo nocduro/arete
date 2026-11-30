@@ -4,8 +4,13 @@ own ONIE.
     python3 -I verify/verify.py [installer.bin]
 
 With no argument it uses the newest out/onie-installer-arete-*.bin. Runs go
-in out/verify/runs/<time>/ (serial.log, qemu.log). The exit code is the
-number of failed checks.
+in out/verify/runs/<time>/: one directory per scenario (serial.log,
+qemu.log, its disk). The exit code is the number of failed checks.
+
+The install runs once, on a qcow2 overlay of the golden ONIE disk, and
+powers off. Every other scenario boots its own overlay of that installed
+disk in its own VM, several at a time, so scenarios never see each
+other's changes and a killed VM keeps its disk.
 
 What QEMU can't provide, and what stands in for it:
 
@@ -18,6 +23,7 @@ What QEMU can't provide, and what stands in for it:
 """
 
 import base64
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -28,6 +34,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.request
 
@@ -55,12 +62,14 @@ EXPECTED_FAILED_SERVICES = {"arete-status"}
 class Results:
     def __init__(self):
         self.failed = []
+        self.lock = threading.Lock()
 
     def check(self, name, ok, detail=""):
-        print(f"{'PASS' if ok else 'FAIL'}  {name}{'  — ' + detail if detail and not ok else ''}",
-              flush=True)
-        if not ok:
-            self.failed.append(name)
+        with self.lock:
+            print(f"{'PASS' if ok else 'FAIL'}  {name}{'  — ' + detail if detail and not ok else ''}",
+                  flush=True)
+            if not ok:
+                self.failed.append(name)
         return ok
 
 
@@ -116,10 +125,25 @@ def make_onie_disk():
         f.write(ONIE_ISO_SHA256 + "\n")
 
 
+# Forwarded ports come from below Linux's ephemeral range (32768+), so
+# the outgoing ssh and curl connections of parallel scenarios can't take
+# one between free_port() and QEMU binding it, and none is handed out
+# twice in a run.
+_next_port = [20000 + os.getpid() % 1000 * 10]
+_port_lock = threading.Lock()
+
+
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    with _port_lock:
+        while True:
+            port = _next_port[0]
+            _next_port[0] += 1
+            with socket.socket() as s:
+                try:
+                    s.bind(("127.0.0.1", port))
+                    return port
+                except OSError:
+                    continue
 
 
 def make_usb(run_dir, installer, public_key):
@@ -247,29 +271,54 @@ def rootfs_files(installer):
     return files
 
 
-class Session:
-    """One QEMU machine taken through install, reboots and reinstalls.
+def overlay(path, backing):
+    """Create a qcow2 disk at path that reads through to backing."""
+    backing_format = "qcow2" if backing.endswith(".qcow2") else "raw"
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", backing, "-F", backing_format, path],
+                   check=True)
 
-    Disk writes go to a snapshot overlay, so they last across guest reboots
-    but the golden ONIE disk is never changed.
-    """
+
+class Run:
+    """What every scenario in one verify run shares."""
 
     def __init__(self, installer, results):
         self.installer = installer
         self.results = results
-        self.run_dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+        self.dir = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(self.dir)
+        self.key, public_key = make_ssh_key(self.dir)
+        self.usb = make_usb(self.dir, installer, public_key)
+        # Filled in by the install scenario.
+        self.installed_disk = None
+        self.host_key = None
+        self.cert = None
+
+
+class Session:
+    """One QEMU machine, on its own qcow2 overlay of `backing`.
+
+    Disk writes last across guest reboots and QEMU restarts; the backing
+    disk is never changed.
+    """
+
+    def __init__(self, run, phase, backing):
+        self.run = run
+        self.installer = run.installer
+        self.results = run.results
+        self.key = run.key
+        self.phase = phase
+        self.run_dir = os.path.join(run.dir, phase)
         os.makedirs(self.run_dir)
-        self.key, public_key = make_ssh_key(self.run_dir)
-        usb = make_usb(self.run_dir, installer, public_key)
+        self.disk = os.path.join(self.run_dir, "disk.qcow2")
+        overlay(self.disk, backing)
         self.ssh_port, self.https_port = free_port(), free_port()
         # A second, empty disk enumerates first (sda), so the installer
         # has to find the ONIE disk rather than take the first one.
         blank = os.path.join(self.run_dir, "blank.raw")
         with open(blank, "wb") as f:
             f.truncate(4 << 30)
-        self.vm = Vm(self.run_dir, ONIE_DISK, usb_dir=usb, snapshot=True, blank_disk=blank,
+        self.vm = Vm(self.run_dir, self.disk, usb_dir=run.usb, blank_disk=blank,
                      forwards={22: self.ssh_port, 443: self.https_port})
-        self.phase = ""
 
     def check(self, name, ok, detail=""):
         return self.results.check(f"{self.phase}: {name}", ok, detail)
@@ -438,9 +487,9 @@ class Session:
                               capture_output=True, text=True, timeout=timeout)
         return done.stdout
 
-    def installed_rootfs_matches_image(self):
-        """Check the slot holds exactly the image's files, unmodified."""
-        listing = self.ssh("cd /media/root-ro && find . -xdev -type f -exec md5sum {} +")
+    def installed_rootfs_matches_image(self, root="/media/root-ro", what="installed root"):
+        """Check the slot mounted at root holds exactly the image's files, unmodified."""
+        listing = self.ssh(f"cd {root} && find . -xdev -type f -exec md5sum {{}} +")
         installed = {}
         for line in listing.splitlines():
             digest, name = line.split(None, 1)
@@ -452,12 +501,15 @@ class Session:
         detail = "; ".join(f"{kind}: {' '.join(names[:8])}"
                            for kind, names in (("changed", changed), ("added", added), ("missing", missing))
                            if names)
-        self.check("installed root matches the image file for file", installed and not detail, detail)
+        self.check(f"{what} matches the image file for file", bool(installed) and not detail, detail)
 
     def ssh_host_key(self):
         done = subprocess.run(["ssh-keyscan", "-T", "10", "-t", "ed25519", "-p", str(self.ssh_port),
                                "127.0.0.1"], capture_output=True, text=True)
-        return " ".join(done.stdout.split()[1:]) if done.returncode == 0 else ""
+        # "<host> <type> <key>" lines; '#' lines name the host and port.
+        keys = [line.split()[1:3] for line in done.stdout.splitlines()
+                if line.strip() and not line.startswith("#")]
+        return " ".join(keys[0]) if done.returncode == 0 and keys else ""
 
     def tls_cert(self):
         try:
@@ -475,120 +527,187 @@ class Session:
     def reboot(self):
         self.vm.send("reboot\r")
 
+    def poweroff(self):
+        self.vm.send("poweroff\r")
+        self.vm.wait_exit(120)
+
+    def copy_from_usb(self, name, dest):
+        """Copy a file from the USB drive into the guest."""
+        copied = self.shell("modprobe vfat; usb=$(grep -l 1 /sys/block/sd*/removable | cut -d/ -f4);"
+                            f" mkdir -p /tmp/usb {os.path.dirname(dest)}"
+                            " && mount -t vfat -o ro /dev/${usb}1 /tmp/usb"
+                            f" && cp /tmp/usb/{name} {dest} && echo copied; umount /tmp/usb", timeout=120)
+        self.check(f"{name} copied from the USB drive to {dest}", copied.endswith("copied"), copied)
+
     def reinstall(self):
         """Run arete-reinstall with the USB drive's installer, as an operator would."""
-        copied = self.shell("modprobe vfat; usb=$(grep -l 1 /sys/block/sd*/removable | cut -d/ -f4);"
-                            " mkdir -p /tmp/usb && mount -t vfat -o ro /dev/${usb}1 /tmp/usb"
-                            " && cp /tmp/usb/onie-installer /mnt/config/onie-installer-arete-verify.bin"
-                            " && echo copied; umount /tmp/usb", timeout=120)
-        self.check("installer copied from the USB drive to /mnt/config", copied.endswith("copied"), copied)
+        self.copy_from_usb("onie-installer", "/mnt/config/onie-installer-arete-verify.bin")
         self.vm.send("arete-reinstall\r")
         self.vm.expect(r"Type 'reinstall' to confirm: ", 30)
         self.vm.send("reinstall\r")
 
 
-def run_scenarios(installer, results):
-    session = Session(installer, results)
-    print(f"run: {session.run_dir}", flush=True)
+def install_scenario(session):
+    """Install from ONIE as on the switch, check the result, and power off."""
+    run = session.run
+    session.onie_install()
+    session.boot_checks()
+    labels = ["ONIE-BOOT", *LAYOUT]
+    parts = session.shell(f"for l in {' '.join(labels)}; do p=$(findfs LABEL=$l | cut -d/ -f3);"
+                          " d=$(ls -d /sys/block/*/$p | cut -d/ -f4);"
+                          " echo $l $d $(($(cat /sys/block/$d/$p/size) / 2048)); done")
+    found = {f[0]: f[1:] for f in (line.split() for line in parts.splitlines()) if len(f) == 3}
+    # The guest kernel may name the disks in either order, so compare
+    # parents rather than expect sdb.
+    session.check("Arete is installed on the ONIE disk, not the blank one",
+                  len(found) == len(labels) and len({d for d, _ in found.values()}) == 1, parts)
+    session.check("partition sizes match the layout",
+                  all(found.get(label, [None, None])[1] == str(size) for label, size in LAYOUT.items()),
+                  parts)
+    # grub-install hardcodes the partition number of its own files
+    # into the core in the MBR when they are on the same disk.
+    boot_dev = session.shell("findfs LABEL=ARETE-BOOT")
+    session.check("ARETE-BOOT is partition 3, where GRUB's core looks", boot_dev.endswith("3"), boot_dev)
+    session.installed_rootfs_matches_image()
+    mountpoints = session.shell("for d in mnt/config mnt/arete-boot; do"
+                                " [ -d /media/root-ro/$d ] && echo $d; done")
+    session.check("the image ships its own mount points",
+                  mountpoints.split() == ["mnt/config", "mnt/arete-boot"], mountpoints)
+    for label in LAYOUT:
+        features = set(session.shell(f"dumpe2fs -h $(findfs LABEL={label}) 2>/dev/null"
+                                     " | sed -n 's/^Filesystem features: *//p'").split())
+        # needs_recovery only means mounted with an active journal.
+        features.discard("needs_recovery")
+        session.check(f"{label} has the pinned ext4 features", features == EXT4_FEATURES,
+                      f"extra {sorted(features - EXT4_FEATURES)} missing {sorted(EXT4_FEATURES - features)}")
+    onie_env = session.shell("mkdir -p /tmp/onie-boot"
+                             " && mount -o ro,noload $(findfs LABEL=ONIE-BOOT) /tmp/onie-boot"
+                             " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
+    session.check("ONIE knows a NOS is installed (onie_nos_mode=yes)",
+                  "onie_nos_mode=yes" in onie_env.split(), onie_env)
+    run.host_key, run.cert = session.ssh_host_key(), session.tls_cert()
+    session.check("ssh host key readable", run.host_key != "")
+    session.check("areted TLS certificate readable", run.cert != "")
+    session.poweroff()
+    run.installed_disk = session.disk
+
+
+def reboot_scenario(session):
+    """A cold boot of the installed disk, then a reboot: / resets, /mnt/config stays."""
+    session.boot_checks()
+    session.check_identity_kept(session.run.host_key, session.run.cert)
+    tag = str(time.monotonic_ns())
+    session.shell(f"echo {tag} > /etc/verify-ephemeral; echo {tag} > /mnt/config/verify-persist; sync")
+    session.reboot()
+    session.boot_checks()
+    root_fs = session.shell("awk '$2 == \"/\" {print $3}' /proc/mounts")
+    session.check("root filesystem is an overlay", root_fs == "overlay", root_fs)
+    ephemeral = session.shell("cat /etc/verify-ephemeral 2>/dev/null")
+    session.check("a file written under / is gone after reboot", ephemeral == "", ephemeral)
+    persisted = session.shell("cat /mnt/config/verify-persist 2>/dev/null")
+    session.check("a file written to /mnt/config survives reboot", persisted == tag,
+                  persisted or "missing")
+    session.check_identity_kept(session.run.host_key, session.run.cert)
+
+
+def slots_scenario(session):
+    session.boot_checks()
+    session.slot_scenarios()
+
+
+def newer_config_scenario(session):
+    session.boot_checks()
+    session.newer_config_scenario()
+
+
+def apk_scenario(session):
+    """apk writes to /boot leave grub.cfg alone, and apk changes vanish on reboot."""
+    session.boot_checks()
+    grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
+    # Upgrade when the mirror has a newer intel-ucode; otherwise reinstall
+    # the current one. An image's own version eventually leaves the
+    # mirror, so "fix" alone stops writing /boot as the image ages.
+    fixed = session.shell("out=$(apk --no-progress upgrade intel-ucode 2>&1); echo \"$out\";"
+                          " case \"$out\" in *Upgrading*) ;;"
+                          " *) apk --no-progress fix intel-ucode 2>&1 ;; esac; echo rc=$?",
+                          timeout=300)
+    session.check("apk rewrites intel-ucode in /boot", fixed.endswith("rc=0"),
+                  fixed.splitlines()[-1] if fixed else "")
+    session.check("grub's trigger ran and left grub.cfg on ARETE-BOOT alone",
+                  re.search(r"Executing grub-\S+\.trigger", fixed) is not None
+                  and session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg,
+                  fixed)
+    added = session.shell("apk --no-progress add tree 2>&1; echo rc=$?", timeout=300)
+    session.check("apk add succeeds on the read-only root", added.endswith("rc=0"),
+                  added.splitlines()[-1] if added else "")
+    session.reboot()
+    session.boot_checks()
+    gone = session.shell("apk info -e tree")
+    session.check("a package added with apk is gone after reboot", gone == "", gone)
+
+
+def reinstall_scenario(session):
+    """arete-reinstall reaches ONIE, reinstalls, and keeps the config partition."""
+    session.boot_checks()
+    tag = str(time.monotonic_ns())
+    session.shell(f"echo {tag} > /mnt/config/verify-marker")
+    session.reinstall()
+    session.onie_install(from_usb=False)
+    session.boot_checks()
+    marker = session.shell("cat /mnt/config/verify-marker 2>/dev/null")
+    session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
+    session.check_identity_kept(session.run.host_key, session.run.cert)
+
+
+# Each runs in its own VM on its own overlay of the installed disk.
+SCENARIOS = [
+    ("reboot", reboot_scenario),
+    ("slots", slots_scenario),
+    ("newer-config", newer_config_scenario),
+    ("apk", apk_scenario),
+    ("reinstall", reinstall_scenario),
+]
+
+
+def run_one(run, phase, backing, scenario):
+    """Run one scenario in a fresh VM; return its serial log path."""
+    session = Session(run, phase, backing)
     session.vm.start()
     try:
-        session.phase = "install"
-        session.onie_install()
-        session.boot_checks()
-        labels = ["ONIE-BOOT", *LAYOUT]
-        parts = session.shell(f"for l in {' '.join(labels)}; do p=$(findfs LABEL=$l | cut -d/ -f3);"
-                              " d=$(ls -d /sys/block/*/$p | cut -d/ -f4);"
-                              " echo $l $d $(($(cat /sys/block/$d/$p/size) / 2048)); done")
-        found = {f[0]: f[1:] for f in (line.split() for line in parts.splitlines()) if len(f) == 3}
-        # The guest kernel may name the disks in either order, so compare
-        # parents rather than expect sdb.
-        session.check("Arete is installed on the ONIE disk, not the blank one",
-                      len(found) == len(labels) and len({d for d, _ in found.values()}) == 1, parts)
-        session.check("partition sizes match the layout",
-                      all(found.get(label, [None, None])[1] == str(size) for label, size in LAYOUT.items()),
-                      parts)
-        # grub-install hardcodes the partition number of its own files
-        # into the core in the MBR when they are on the same disk.
-        boot_dev = session.shell("findfs LABEL=ARETE-BOOT")
-        session.check("ARETE-BOOT is partition 3, where GRUB's core looks", boot_dev.endswith("3"), boot_dev)
-        session.installed_rootfs_matches_image()
-        mountpoints = session.shell("for d in mnt/config mnt/arete-boot; do"
-                                    " [ -d /media/root-ro/$d ] && echo $d; done")
-        session.check("the image ships its own mount points",
-                      mountpoints.split() == ["mnt/config", "mnt/arete-boot"], mountpoints)
-        for label in LAYOUT:
-            features = set(session.shell(f"dumpe2fs -h $(findfs LABEL={label}) 2>/dev/null"
-                                         " | sed -n 's/^Filesystem features: *//p'").split())
-            # needs_recovery only means mounted with an active journal.
-            features.discard("needs_recovery")
-            session.check(f"{label} has the pinned ext4 features", features == EXT4_FEATURES,
-                          f"extra {sorted(features - EXT4_FEATURES)} missing {sorted(EXT4_FEATURES - features)}")
-        onie_env = session.shell("mkdir -p /tmp/onie-boot"
-                                 " && mount -o ro,noload $(findfs LABEL=ONIE-BOOT) /tmp/onie-boot"
-                                 " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
-        session.check("ONIE knows a NOS is installed (onie_nos_mode=yes)",
-                      "onie_nos_mode=yes" in onie_env.split(), onie_env)
-        host_key, cert = session.ssh_host_key(), session.tls_cert()
-        session.check("ssh host key readable", host_key != "")
-        session.check("areted TLS certificate readable", cert != "")
-
-        session.phase = "reboot"
-        tag = str(time.monotonic_ns())
-        session.shell(f"echo {tag} > /etc/verify-ephemeral; echo {tag} > /mnt/config/verify-persist; sync")
-        session.reboot()
-        session.boot_checks()
-        root_fs = session.shell("awk '$2 == \"/\" {print $3}' /proc/mounts")
-        session.check("root filesystem is an overlay", root_fs == "overlay", root_fs)
-        ephemeral = session.shell("cat /etc/verify-ephemeral 2>/dev/null")
-        session.check("a file written under / is gone after reboot", ephemeral == "", ephemeral)
-        persisted = session.shell("cat /mnt/config/verify-persist 2>/dev/null")
-        session.check("a file written to /mnt/config survives reboot", persisted == tag,
-                      persisted or "missing")
-        session.check_identity_kept(host_key, cert)
-
-        session.phase = "slots"
-        session.slot_scenarios()
-
-        session.phase = "newer-config"
-        session.newer_config_scenario()
-
-        session.phase = "apk"
-        grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
-        # Upgrade when the mirror has a newer intel-ucode; otherwise reinstall
-        # the current one. An image's own version eventually leaves the
-        # mirror, so "fix" alone stops writing /boot as the image ages.
-        fixed = session.shell("out=$(apk --no-progress upgrade intel-ucode 2>&1); echo \"$out\";"
-                              " case \"$out\" in *Upgrading*) ;;"
-                              " *) apk --no-progress fix intel-ucode 2>&1 ;; esac; echo rc=$?",
-                              timeout=300)
-        session.check("apk rewrites intel-ucode in /boot", fixed.endswith("rc=0"),
-                      fixed.splitlines()[-1] if fixed else "")
-        session.check("grub's trigger ran and left grub.cfg on ARETE-BOOT alone",
-                      re.search(r"Executing grub-\S+\.trigger", fixed) is not None
-                      and session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg,
-                      fixed)
-        added = session.shell("apk --no-progress add tree 2>&1; echo rc=$?", timeout=300)
-        session.check("apk add succeeds on the read-only root", added.endswith("rc=0"),
-                      added.splitlines()[-1] if added else "")
-        session.reboot()
-        session.boot_checks()
-        gone = session.shell("apk info -e tree")
-        session.check("a package added with apk is gone after reboot", gone == "", gone)
-
-        session.phase = "reinstall"
-        tag = str(time.monotonic_ns())
-        session.shell(f"echo {tag} > /mnt/config/verify-marker")
-        session.reinstall()
-        session.onie_install(from_usb=False)
-        session.boot_checks()
-        marker = session.shell("cat /mnt/config/verify-marker 2>/dev/null")
-        session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
-        session.check_identity_kept(host_key, cert)
+        scenario(session)
     except Timeout as error:
         session.check("reached its last step", False, str(error).splitlines()[0])
     finally:
         session.vm.stop()
-        print(f"serial log: {session.vm.log_path}", flush=True)
+    return session.vm.log_path
+
+
+def parallel_vms():
+    """How many 2 GiB guests to run at once: about 3 GiB of available memory each."""
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemAvailable:"):
+            return max(1, int(line.split()[1]) // (3 << 20))
+    return 1
+
+
+def run_scenarios(installer, results):
+    run = Run(installer, results)
+    print(f"run: {run.dir}", flush=True)
+    log = run_one(run, "install", ONIE_DISK, install_scenario)
+    if run.installed_disk is None:
+        print(f"install did not finish; see {log}", flush=True)
+        return
+    workers = min(len(SCENARIOS), parallel_vms())
+    print(f"running {len(SCENARIOS)} scenarios, {workers} at a time", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        futures = {pool.submit(run_one, run, name, run.installed_disk, scenario): name
+                   for name, scenario in SCENARIOS}
+        for future in concurrent.futures.as_completed(futures):
+            name = futures[future]
+            try:
+                future.result()
+            except Exception as error:  # a harness bug in one scenario must not hide the others
+                results.check(f"{name}: harness", False, repr(error))
 
 
 def newest_installer():

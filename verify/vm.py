@@ -21,10 +21,10 @@ class Timeout(Exception):
 
 class Vm:
     def __init__(self, run_dir, disk, mac="52:54:00:a1:b2:c3", memory_mb=2048,
-                 cdrom=None, usb_dir=None, forwards=None, snapshot=False,
-                 blank_disk=None):
+                 cdrom=None, usb_dir=None, forwards=None, blank_disk=None):
         self.run_dir = run_dir
         self.disk = disk
+        self.disk_format = "qcow2" if disk.endswith(".qcow2") else "raw"
         # An empty disk on the first SATA port, so the boot disk is not
         # the first disk the kernel finds.
         self.blank_disk = blank_disk
@@ -32,9 +32,6 @@ class Vm:
         self.memory_mb = memory_mb
         self.cdrom = cdrom
         self.usb_dir = usb_dir
-        # Keep disk writes in a temporary overlay; they survive guest
-        # reboots but not the QEMU process.
-        self.snapshot = snapshot
         # guest port -> host port on 127.0.0.1
         self.forwards = forwards or {}
         self.serial_path = os.path.join(run_dir, "serial.sock")
@@ -58,7 +55,7 @@ class Vm:
             "-serial", f"unix:{self.serial_path},server=on,wait=on",
             "-pidfile", self.pid_path,
             "-device", "ahci,id=ahci",
-            "-drive", f"id=disk,file={self.disk},format=raw,if=none",
+            "-drive", f"id=disk,file={self.disk},format={self.disk_format},if=none",
             "-device", f"ide-hd,drive=disk,bus=ahci.{2 if self.blank_disk else 0},bootindex=1",
             "-netdev", netdev,
             "-device", f"e1000e,netdev=mgmt,mac={self.mac}",
@@ -68,8 +65,6 @@ class Vm:
                 "-drive", f"id=blank,file={self.blank_disk},format=raw,if=none",
                 "-device", "ide-hd,drive=blank,bus=ahci.0",
             ]
-        if self.snapshot:
-            args += ["-snapshot"]
         if self.cdrom:
             args += [
                 "-drive", f"id=cd,file={self.cdrom},format=raw,if=none,media=cdrom,readonly=on",
@@ -78,7 +73,7 @@ class Vm:
         if self.usb_dir:
             args += [
                 "-device", "qemu-xhci,id=xhci",
-                "-drive", f"id=usb,file=fat:ro:{self.usb_dir},format=raw,if=none",
+                "-drive", f"id=usb,file=fat:ro:{self.usb_dir},format=raw,if=none,readonly=on",
                 "-device", "usb-storage,drive=usb,bus=xhci.0,removable=on",
             ]
         return args
@@ -136,6 +131,13 @@ class Vm:
 
     def send(self, text):
         self.serial.sendall(text.encode())
+
+    def wait_exit(self, timeout):
+        """Wait for the guest to power QEMU off."""
+        try:
+            self.process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            raise Timeout(f"qemu still running {timeout}s after poweroff")
 
     def stop(self):
         """Kill the QEMU this object started, by its recorded PID."""
