@@ -52,6 +52,26 @@ check:
     [ "$fail" = 0 ] && echo "check: ok"
     exit "$fail"
 
+# Create the release signing key once (never overwrites); writes its public key to keys/
+release-key:
+    #!/bin/sh
+    set -eu
+    key="$HOME/.config/arete/release.ed25519"
+    if [ -e "$key" ]; then
+        echo "Keeping the existing key: $key"
+    else
+        mkdir -p "$(dirname "$key")"
+        chmod 700 "$(dirname "$key")"
+        (umask 077 && openssl genpkey -algorithm ed25519 -out "$key")
+        echo "Created $key"
+        echo "Back it up: switches accept only updates signed by a key they already trust."
+    fi
+    # The key id is the first 16 hex digits of the public key's sha256.
+    id=$(openssl pkey -in "$key" -pubout -outform DER | sha256sum | cut -c1-16)
+    mkdir -p keys
+    openssl pkey -in "$key" -pubout -out "keys/release-$id.pub"
+    echo "Public key: keys/release-$id.pub (commit it)"
+
 # Install and boot an installer in QEMU under real ONIE (default: newest in out/)
 verify *installer:
     python3 -I verify/verify.py {{installer}}
