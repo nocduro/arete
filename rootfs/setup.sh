@@ -120,10 +120,10 @@ done
 for svc in arete-config arete-ports bootmisc dhcpcd hostname modules networking sysctl syslog; do
     rc-update -q add "$svc" boot || true
 done
-for svc in sshd arete-status areted; do
+for svc in sshd arete-status areted arete-trial; do
     rc-update -q add "$svc" default || true
 done
-echo "  Services enabled: sshd, networking, dhcpcd, arete-config, arete-ports, arete-status, areted"
+echo "  Services enabled: sshd, networking, dhcpcd, arete-config, arete-ports, arete-status, areted, arete-trial"
 
 # --- SSH ---
 # Delete host keys so each switch generates unique keys on first

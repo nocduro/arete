@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+
+# On an upgrade's trial boot (arete.trial=1), reboots after ten minutes
+# unless `arete-upgrade --confirm` kept the slot (/run/arete-confirmed),
+# so a trial nobody can reach returns to the active slot. Stopping this
+# service holds the trial open without confirming it. See
+# areted/src/upgrade/mod.rs.
+
+description="Reboot an unconfirmed upgrade trial after ten minutes"
+
+TIMEOUT=600
+pidfile=/run/arete-trial.pid
+
+depend() {
+    after sshd areted
+}
+
+start() {
+    grep -qw 'arete.trial=1' /proc/cmdline || return 0
+    msg="Trial boot: keep it with 'arete-upgrade --confirm' within $((TIMEOUT / 60)) minutes, or it reboots into the active slot."
+    ewarn "$msg"
+    echo "$msg" >> /etc/motd
+    (
+        sleep "$TIMEOUT"
+        if [ ! -e /run/arete-confirmed ]; then
+            logger -t arete-trial "trial not confirmed; rebooting into the active slot"
+            reboot
+        fi
+    ) > /dev/null 2>&1 &
+    echo $! > "$pidfile"
+}
+
+stop() {
+    if [ -f "$pidfile" ]; then
+        kill "$(cat "$pidfile")" 2>/dev/null
+        rm -f "$pidfile"
+    fi
+    return 0
+}

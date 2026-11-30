@@ -876,6 +876,21 @@ def upgrade_scenario(session):
     session.check("--status: steady on A", "steady on ARETE-A" in status, status)
 
 
+def trial_timeout_scenario(session):
+    """An unconfirmed trial reboots into the active slot when arete-trial's timer runs out."""
+    session.boot_checks()
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.check("slot B written and armed", code == 0, out)
+    session.reboot()
+    session.boot_checks(slot="b", trial="1")
+    motd = session.shell("cat /etc/motd")
+    session.check("the trial boot says how to keep it", "arete-upgrade --confirm" in motd, motd)
+    # Ends the timer's sleep early, as ten minutes passing would.
+    session.shell("pkill -f 'sleep 600'")
+    session.boot_checks(slot="a")
+
+
 def confirm_scenario(session):
     """A confirmed trial of B stays; a rollback to A that is not confirmed returns to B and says so."""
     session.boot_checks()
@@ -891,6 +906,8 @@ def confirm_scenario(session):
     code, out = session.upgrade("--confirm")
     session.check("a second --confirm is refused (rc 2)", code == 2 and "nothing to confirm" in out,
                   f"rc={code} {out}")
+    alive = session.shell("pkill -f 'sleep 600'; sleep 5; echo alive")
+    session.check("a confirmed trial outlives its timer", alive.endswith("alive"), alive)
     session.reboot()
     session.boot_checks(slot="b", trial="0")
     session.check_identity_kept(session.run.host_key, session.run.cert)
@@ -1003,6 +1020,7 @@ SCENARIOS = [
     ("reinstall", reinstall_scenario),
     ("upgrade", upgrade_scenario),
     ("confirm", confirm_scenario),
+    ("trial-timeout", trial_timeout_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
     ("upgrade-interrupted", upgrade_interrupted_scenario),
