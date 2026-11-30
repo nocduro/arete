@@ -14,11 +14,16 @@
 //! 3. converge `/etc` and root's authorized_keys with the daemon's own
 //!    system apply.
 //!
-//! Failure philosophy: only config.json trouble is fatal (an
-//! unparseable file is never overwritten, and no `.applied` rename
-//! happens so the seed retries next boot). Everything after the merge
-//! degrades to a warning — areted's own boot reapply converges `/etc`
-//! from the merged config anyway, so the daemon is the retry.
+//! Failure philosophy: a seed that cannot be merged (config.json
+//! unparseable, invalid, or from a newer build; a refused key) is never
+//! half-applied. config.json is not touched and the seed stays in place
+//! to retry next boot. Either way step 3 still runs on config.json as
+//! it stands: the root filesystem resets every boot, so skipping it
+//! would leave the image's defaults (root password `arete`, no ssh
+//! keys). When config.json itself cannot be used, step 3 applies what
+//! it can read so root can still log in (see [`apply_system`]). The
+//! other failures after the merge are warnings: areted's own boot
+//! reapply converges `/etc` from the merged config anyway.
 //!
 //! The MGMT_IFACE veto: a refused MGMT_IFACE refuses the *whole*
 //! management block. The other MGMT_* keys were written for the
@@ -39,11 +44,10 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 
-use crate::config::BRIDGE_NAME;
-use crate::config::Config;
 use crate::config::system::{
-    Addressing, Inband, Ipv4Mode, Ipv6Mode, OobIface, valid_domain, valid_hostname,
+    Addressing, Inband, Ipv4Mode, Ipv6Mode, OobIface, SystemConfig, valid_domain, valid_hostname,
 };
+use crate::config::{BRIDGE_NAME, CONFIG_VERSION, Config, file_version};
 use crate::converge::system::SystemFiles;
 use crate::persist::atomic_write_private;
 
@@ -502,6 +506,8 @@ pub enum Outcome {
     /// No seed file present; nothing to do.
     NoSeedFile,
     Applied,
+    /// The seed could not be merged; it stays in place for the next boot.
+    Deferred,
 }
 
 /// Copy the image's default config.json to the config partition if it
@@ -536,30 +542,109 @@ pub fn boot(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
     if ensure_config(paths)? {
         log.push("config.json copied from the image default".into());
     }
-    let (outcome, seed_log) = run(paths)?;
-    log.extend(seed_log);
-    log.push(apply_system(paths)?);
+    let outcome = match run(paths) {
+        Ok((outcome, seed_log)) => {
+            log.extend(seed_log);
+            outcome
+        }
+        Err(e) => {
+            log.push(format!(
+                "error: arete-config.txt not applied, left for the next boot: {e}"
+            ));
+            Outcome::Deferred
+        }
+    };
+    log.extend(apply_system(paths));
     Ok((outcome, log))
 }
 
-/// Apply config.json's system section to `/etc` and root's ssh keys.
-/// Returns one log line; a failed apply is a warning, not an error.
-pub fn apply_system(paths: &SeedPaths) -> Result<String, SeedError> {
+/// Apply config.json's system section to `/etc` and root's ssh keys,
+/// and return the log lines. A failed apply is a warning.
+///
+/// When config.json cannot be loaded (not JSON, invalid, or from a
+/// newer build), applies its system section alone if that parses and
+/// validates, and otherwise only its hostname, root password hash and
+/// ssh keys. config.json is never written here.
+pub fn apply_system(paths: &SeedPaths) -> Vec<String> {
     let json_path = paths.config_json();
-    let data = std::fs::read_to_string(&json_path).context(ReadConfigSnafu {
-        path: json_path.clone(),
-    })?;
-    let config: Config = serde_json::from_str(&data).context(InvalidMergedSnafu)?;
-    if !config.bootstrap.manage_system {
-        return Ok("manage_system is off — /etc left alone".into());
+    let mut log = Vec::new();
+    let (manage_system, system) = match Config::load(&json_path) {
+        Ok(Some(config)) => (config.bootstrap.manage_system, config.system),
+        Ok(None) => {
+            log.push("no config.json; /etc left at the image's defaults".into());
+            return log;
+        }
+        Err(e) => {
+            log.push(format!("warning: config.json cannot be used ({e})"));
+            let raw = std::fs::read_to_string(&json_path)
+                .ok()
+                .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+            let Some(raw) = raw else {
+                log.push(
+                    "warning: config.json is not JSON; /etc left at the image's defaults".into(),
+                );
+                return log;
+            };
+            let manage_system = raw
+                .pointer("/bootstrap/manage_system")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let section = serde_json::from_value::<SystemConfig>(raw["system"].clone())
+                .ok()
+                .filter(|system| system.validate().is_ok());
+            match section {
+                Some(system) => {
+                    log.push("warning: applying its system section alone".into());
+                    (manage_system, system)
+                }
+                None => {
+                    log.push(
+                        "warning: applying only its hostname, root password hash and ssh keys"
+                            .into(),
+                    );
+                    (manage_system, root_access_of(&raw))
+                }
+            }
+        }
+    };
+    if !manage_system {
+        log.push("manage_system is off — /etc left alone".into());
+        return log;
     }
     // No netlink here, deliberately: this only converges files (an
     // unobserved kernel plans nothing vlan-shaped; the inband module
     // doc). areted's boot reapply owns the vlans.
-    Ok(match config.system.apply(&paths.system_files(), None) {
+    log.push(match system.apply(&paths.system_files(), None) {
         Ok(()) => "applied hostname/hosts/shadow/ssh keys".into(),
         Err(e) => format!("warning: system apply failed ({e}); areted will retry at startup"),
-    })
+    });
+    log
+}
+
+/// Return a system section holding only the hostname, root password
+/// hash and ssh keys read from a raw config, each skipped if it is not
+/// safe to write. With no management interfaces, its apply leaves the
+/// image's networking alone.
+fn root_access_of(raw: &Value) -> SystemConfig {
+    let text = |pointer: &str| raw.pointer(pointer).and_then(Value::as_str);
+    let mut system = SystemConfig::default();
+    if let Some(hostname) = text("/system/hostname").filter(|h| valid_hostname(h)) {
+        system.hostname = hostname.into();
+    }
+    // A ':' or newline would break /etc/shadow.
+    system.root_password_hash = text("/system/root_password_hash")
+        .filter(|h| h.starts_with('$') && !h.contains([':', '\n']))
+        .map(Into::into);
+    system.ssh_authorized_keys = raw
+        .pointer("/system/ssh_authorized_keys")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| !key.trim().is_empty() && !key.contains('\n'))
+        .map(Into::into)
+        .collect();
+    system
 }
 
 /// Merge `arete-config.txt` into config.json and mark it applied.
@@ -588,11 +673,15 @@ pub fn run(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
     // --- Merge into config.json --------------------------------------
     // Fatal zone: an unreadable or unparseable config.json is never
     // overwritten, and the seed file is left in place to retry after
-    // the operator fixes it.
+    // the operator fixes it. A config.json from a newer build is left
+    // to that build: this one cannot validate the merge.
     let json_path = paths.config_json();
     let data = std::fs::read_to_string(&json_path).context(ReadConfigSnafu {
         path: json_path.clone(),
     })?;
+    if let Ok(found) = file_version(&data) {
+        ensure!(found <= CONFIG_VERSION, ConfigTooNewSnafu { found });
+    }
     let mut raw: RawConfig = serde_json::from_str(&data).context(UnparseableConfigSnafu {
         path: json_path.clone(),
     })?;
@@ -790,6 +879,11 @@ pub enum SeedError {
 
     #[snafu(display("merged config would not load ({source}); config.json left untouched"))]
     InvalidMerged { source: serde_json::Error },
+
+    #[snafu(display(
+        "config.json is version {found}, from a newer build than this one ({CONFIG_VERSION})"
+    ))]
+    ConfigTooNew { found: u32 },
 
     #[snafu(display("merged config is invalid ({source}); config.json left untouched"))]
     InvalidSystem {
@@ -1282,19 +1376,90 @@ mod tests {
         cleanup(&paths);
     }
 
-    /// The fatal zone: an unparseable config.json aborts everything —
-    /// nothing written, seed file left in place to retry next boot.
+    /// After a rollback an older image boots with a config.json that a
+    /// newer build wrote. Root keeps its password and keys, the file is
+    /// left exactly as it was, and the seed waits for the newer image.
+    #[test]
+    fn config_from_a_newer_build_keeps_root_access_and_is_left_alone() {
+        let paths = scratch("newer");
+        let mut config: Value = serde_json::from_str(base_config_json()).unwrap();
+        config["config_version"] = json!(crate::config::CONFIG_VERSION + 1);
+        config["system"]["hostname"] = json!("leaf-07");
+        config["system"]["root_password_hash"] = json!("$6$salt$hash");
+        config["system"]["ssh_authorized_keys"] = json!(["ssh-ed25519 AAAA a@b"]);
+        config["system"]["management"] = json!({ "field_from_the_future": true });
+        let written = config.to_string();
+        std::fs::write(paths.config_json(), &written).unwrap();
+        std::fs::write(paths.seed_file(), "HOSTNAME=from-seed\n").unwrap();
+
+        let (outcome, log) = boot(&paths).unwrap();
+
+        assert_eq!(outcome, Outcome::Deferred, "{log:?}");
+        assert!(
+            paths.seed_file().exists(),
+            "seed must wait for the newer image"
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.config_json()).unwrap(),
+            written
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.path("etc/hostname")).unwrap(),
+            "leaf-07\n"
+        );
+        assert!(
+            std::fs::read_to_string(paths.path("etc/shadow"))
+                .unwrap()
+                .starts_with("root:$6$salt$hash:"),
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.path("root/.ssh/authorized_keys")).unwrap(),
+            "ssh-ed25519 AAAA a@b\n"
+        );
+        assert!(
+            !paths.path("etc/dhcpcd.conf").exists(),
+            "an unreadable management section must leave the image's networking"
+        );
+        cleanup(&paths);
+    }
+
+    /// A config.json whose other sections fail still has its system
+    /// section applied, management included.
+    #[test]
+    fn invalid_config_still_applies_a_good_system_section() {
+        let paths = scratch("bad-bootstrap");
+        let mut config: Value = serde_json::from_str(factory_config_json()).unwrap();
+        config["bootstrap"]["https_port"] = json!(80);
+        config["bootstrap"]["http_port"] = json!(80);
+        config["system"]["hostname"] = json!("leaf-08");
+        std::fs::write(paths.config_json(), config.to_string()).unwrap();
+
+        let (_, log) = boot(&paths).unwrap();
+
+        assert!(
+            log.iter().any(|l| l.starts_with("warning: config.json")),
+            "{log:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.path("etc/hostname")).unwrap(),
+            "leaf-08\n"
+        );
+        assert!(paths.path("etc/dhcpcd.conf").exists(), "{log:?}");
+        cleanup(&paths);
+    }
+
+    /// An unparseable config.json is never overwritten and the seed is
+    /// left in place to retry next boot. /etc stays at the image's
+    /// defaults, and the boot carries on.
     #[test]
     fn unparseable_config_json_refuses_to_proceed() {
         let paths = scratch("bad-json");
         std::fs::write(paths.config_json(), "{ not json").unwrap();
         std::fs::write(paths.seed_file(), "HOSTNAME=leaf-01\n").unwrap();
 
-        let err = boot(&paths).unwrap_err();
-        assert!(
-            matches!(err, SeedError::UnparseableConfig { .. }),
-            "got {err}"
-        );
+        let (outcome, log) = boot(&paths).unwrap();
+        assert_eq!(outcome, Outcome::Deferred, "{log:?}");
+        assert!(!paths.path("etc/hostname").exists(), "{log:?}");
         assert_eq!(
             std::fs::read_to_string(paths.config_json()).unwrap(),
             "{ not json"
@@ -1357,16 +1522,19 @@ mod tests {
         std::fs::write(paths.config_json(), factory_config_json()).unwrap();
         std::fs::write(paths.seed_file(), "MGMT_IFACE=swp1\nMGMT_IP=dhcp\n").unwrap();
 
-        let err = boot(&paths).unwrap_err();
-        assert!(matches!(err, SeedError::InvalidCross { .. }), "got {err}");
+        let (outcome, log) = boot(&paths).unwrap();
+        assert_eq!(outcome, Outcome::Deferred, "{log:?}");
+        assert!(log.iter().any(|l| l.contains("switch port")), "{log:?}");
         assert_eq!(
             std::fs::read_to_string(paths.config_json()).unwrap(),
             factory_config_json(),
             "config.json must be untouched"
         );
         assert!(
-            !paths.path("etc/dhcpcd.conf").exists(),
-            "the apply must not have run"
+            !std::fs::read_to_string(paths.path("etc/dhcpcd.conf"))
+                .unwrap()
+                .contains("swp1"),
+            "the existing config is applied, not the refused seed"
         );
         assert!(paths.seed_file().exists(), "seed must remain for retry");
 
@@ -1383,8 +1551,8 @@ mod tests {
         std::fs::write(paths.config_json(), base_config_json()).unwrap();
         std::fs::write(paths.seed_file(), "MGMT_IFACE=bridge\n").unwrap();
 
-        let err = boot(&paths).unwrap_err();
-        assert!(matches!(err, SeedError::InvalidCross { .. }), "got {err}");
+        let (outcome, log) = boot(&paths).unwrap();
+        assert_eq!(outcome, Outcome::Deferred, "{log:?}");
         assert!(paths.seed_file().exists());
 
         cleanup(&paths);

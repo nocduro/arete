@@ -105,6 +105,12 @@ fn first_version() -> u32 {
     1
 }
 
+/// Read the `config_version` of a config file's text, without parsing
+/// the rest. A file without it is version 1.
+pub fn file_version(data: &str) -> Result<u32, serde_json::Error> {
+    serde_json::from_str::<FileVersion>(data).map(|v| v.config_version)
+}
+
 /// A config as written to disk: the version first, then the sections.
 #[derive(Serialize)]
 struct VersionedConfig<'a> {
@@ -143,11 +149,11 @@ impl Config {
                 });
             }
         };
-        let version: FileVersion = serde_json::from_str(&data).context(ParseSnafu { path })?;
+        let version = file_version(&data).context(ParseSnafu { path })?;
         ensure!(
-            version.config_version <= CONFIG_VERSION,
+            version <= CONFIG_VERSION,
             TooNewSnafu {
-                found: version.config_version,
+                found: version,
                 path
             }
         );
