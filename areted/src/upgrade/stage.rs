@@ -58,8 +58,9 @@ impl UpgradePaths {
         self.path("mnt/config/arete-upgrade.log")
     }
 
+    /// The upgrade lock, shared with arete-reinstall.
     pub fn lock(&self) -> PathBuf {
-        self.upgrade_dir().join("lock")
+        self.path("run/arete-upgrade.lock")
     }
 
     /// The record that `slot` holds a complete image.
@@ -353,7 +354,6 @@ fn with_grubenv(
 /// dropped.
 fn lock(paths: &UpgradePaths) -> Result<File, StageError> {
     let path = paths.lock();
-    std::fs::create_dir_all(paths.upgrade_dir()).context(WriteSnafu { path: &path })?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
