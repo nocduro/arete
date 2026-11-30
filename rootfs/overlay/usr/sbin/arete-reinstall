@@ -6,7 +6,11 @@
 #   1. Copy a new installer to the switch (any onie*.bin name):
 #      scp out/onie-installer-arete-x86_64-<build-id>.bin root@switch:/mnt/config/
 #   2. Run this script on the switch:
-#      arete-reinstall
+#      arete-reinstall [--dangerous-skip-signature]
+#
+# The installer is checked first (signature and every member's sha256,
+# as arete-upgrade does); --dangerous-skip-signature skips only the
+# signature.
 #
 # What happens:
 #   - The installer is renamed to onie-installer.bin — ONIE's
@@ -41,6 +45,17 @@ if [ "$(echo "$INSTALLER" | wc -l)" -ne 1 ]; then
     echo "$INSTALLER"
     echo ""
     echo "Remove extras so only one onie*.bin remains."
+    exit 1
+fi
+
+# --- Check it before leaving Arete ---
+
+check_args=""
+[ "${1:-}" = "--dangerous-skip-signature" ] && check_args="--dangerous-skip-signature"
+# shellcheck disable=SC2086
+if ! arete-upgrade --check $check_args "$INSTALLER"; then
+    echo ""
+    echo "Not reinstalling: $INSTALLER did not pass the check above."
     exit 1
 fi
 

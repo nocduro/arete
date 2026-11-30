@@ -766,6 +766,14 @@ def upgrade_refused_scenario(session):
         session.check(f"{name}: no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()))
         last = session.shell("cat /mnt/config/upgrade/last.json")
         session.check(f"{name}: last.json records the refusal", '"ok": false' in last, last)
+    session.shell("cp /mnt/config/upgrade/tampered.bin /mnt/config/onie-installer-tampered.bin")
+    out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
+    session.check("arete-reinstall refuses the tampered installer before leaving Arete",
+                  out.endswith("rc=1") and "did not pass the check" in out, out[-300:])
+    session.check("arete-reinstall left grubenv alone",
+                  not any(v.startswith("next_entry=") and v != "next_entry=" for v in session.grubenv()),
+                  " ".join(session.grubenv()))
+    session.shell("rm /mnt/config/onie-installer-tampered.bin")
     code, out = session.upgrade("--dangerous-skip-signature --no-reboot /mnt/config/upgrade/other-key.bin")
     session.check("--dangerous-skip-signature stages the other key's image with a warning",
                   code == 0 and "WARNING: not checking the signature" in out and "signature not checked" in out,

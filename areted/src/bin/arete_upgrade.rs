@@ -17,10 +17,11 @@ use areted::upgrade::stage::{
 const USAGE: &str = "\
 usage: arete-upgrade [--dangerous-skip-signature] [--reboot | --no-reboot] FILE
        arete-upgrade --activate
+       arete-upgrade --check [--dangerous-skip-signature] FILE
 
 Checks FILE, an onie-installer-arete-*.bin, and writes its image into the
 slot that is not running. Then asks whether to reboot into it; --reboot and
---no-reboot answer for scripts. --activate later reboots into a staged image.
+--no-reboot answer for scripts. --activate later reboots into a staged image. --check only checks FILE.
 The new image boots once as a trial; until it is confirmed, the next reboot
 returns to the current one.
 
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
     let mut skip_signature = false;
     let mut reboot = Reboot::Ask;
     let mut activate_only = false;
+    let mut check_only = false;
     let mut file = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
@@ -77,6 +79,7 @@ fn main() -> ExitCode {
             "--reboot" => reboot = Reboot::Yes,
             "--no-reboot" => reboot = Reboot::No,
             "--activate" => activate_only = true,
+            "--check" => check_only = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -91,6 +94,7 @@ fn main() -> ExitCode {
     let paths = UpgradePaths::live();
     match (activate_only, file) {
         (true, None) => run_activate(&paths),
+        (false, Some(file)) if check_only => run_check(&file, skip_signature),
         (false, Some(file)) => {
             let code = run_stage(&paths, &file, skip_signature);
             if code != ExitCode::SUCCESS {
@@ -121,6 +125,34 @@ fn ask(question: &str) -> bool {
     let mut answer = String::new();
     let _ = std::io::stdin().lock().read_line(&mut answer);
     matches!(answer.trim(), "y" | "Y" | "yes")
+}
+
+fn run_check(file: &PathBuf, skip_signature: bool) -> ExitCode {
+    let keys = keys::built_in();
+    let trust = if skip_signature {
+        eprintln!("WARNING: not checking the signature of {}", file.display());
+        Trust::SkipSignature
+    } else {
+        Trust::Keys(&keys)
+    };
+    match areted::upgrade::image::verify(file, trust) {
+        Ok(image) => {
+            println!(
+                "{}: build {}, {}",
+                file.display(),
+                image.manifest.build_id,
+                match &image.signed_by {
+                    Some(key) => format!("signed by key {key}"),
+                    None => "signature not checked".into(),
+                }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("arete-upgrade: {}: {e}", file.display());
+            ExitCode::from(exit_code(&StageError::Image { source: e }))
+        }
+    }
 }
 
 fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> ExitCode {
