@@ -353,7 +353,7 @@ class Session:
         blank = os.path.join(self.run_dir, "blank.raw")
         with open(blank, "wb") as f:
             f.truncate(4 << 30)
-        self.vm = Vm(self.run_dir, self.disk, usb_dir=run.usb, blank_disk=blank,
+        self.vm = Vm(self.run_dir, self.disk, usb_dir=run.usb, blank_disk=blank, memory_mb=1024,
                      forwards={22: self.ssh_port, 443: self.https_port})
 
     def check(self, name, ok, detail=""):
@@ -456,43 +456,10 @@ class Session:
         """Run a command with ARETE-BOOT mounted read-write at /mnt/arete-boot."""
         return self.shell(f"mount /mnt/arete-boot && {{ {command}; }}; umount /mnt/arete-boot")
 
-    def slot_scenarios(self):
-        """Boot slot B once by hand, survive a damaged grubenv, fall back past a missing kernel."""
-        env = "/mnt/arete-boot/grub/grubenv"
+    def copy_a_into_b(self):
         copied = self.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
                             " && cp -a /media/root-ro/. /tmp/b/ && echo copied; umount /tmp/b", timeout=300)
         self.check("slot A's image copied into slot B", copied == "copied", copied)
-
-        self.set_grubenv(f"grub-editenv {env} set slot_try=b")
-        self.reboot()
-        self.boot_checks(slot="b", trial="1")
-        left = self.on_boot_partition(f"grub-editenv {env} list")
-        self.check("GRUB cleared slot_try before booting the trial", "slot_try=" in left.split()
-                   and "slot_active=a" in left.split(), left)
-        self.reboot()
-        self.boot_checks(slot="a")
-
-        for name, damage in (("slot_try=zzz", f"grub-editenv {env} set slot_try=zzz slot_active=zzz"),
-                             ("garbage", f"head -c 1024 /dev/urandom > {env}"),
-                             ("empty", f": > {env}")):
-            self.set_grubenv(damage)
-            self.reboot()
-            self.check(f"grubenv {name}: boots", True)
-            self.boot_checks(slot="a")
-        self.set_grubenv(f"rm -f {env} && grub-editenv {env} create && grub-editenv {env} set slot_active=a")
-
-        moved = self.shell("mount -o remount,rw /media/root-ro"
-                           " && mv /media/root-ro/boot/vmlinuz-arete /media/root-ro/boot/vmlinuz-arete.verify"
-                           " && echo moved; mount -o remount,ro /media/root-ro")
-        self.check("slot A's kernel removed", moved == "moved", moved)
-        self.reboot()
-        self.boot_checks(slot="b")
-        restored = self.shell("mkdir -p /tmp/a && mount $(findfs LABEL=ARETE-A) /tmp/a"
-                              " && mv /tmp/a/boot/vmlinuz-arete.verify /tmp/a/boot/vmlinuz-arete"
-                              " && echo restored; umount /tmp/a")
-        self.check("slot A's kernel restored", restored == "restored", restored)
-        self.reboot()
-        self.boot_checks(slot="a")
 
     def newer_config_scenario(self):
         """Boot with a config.json from a newer build, as after a rollback, then restore it."""
@@ -660,9 +627,43 @@ def reboot_scenario(session):
     session.check_identity_kept(session.run.host_key, session.run.cert)
 
 
-def slots_scenario(session):
+GRUBENV = "/mnt/arete-boot/grub/grubenv"
+
+
+def slot_try_scenario(session):
+    """slot_try=b boots B once as a trial, then A again."""
     session.boot_checks()
-    session.slot_scenarios()
+    session.copy_a_into_b()
+    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b")
+    session.reboot()
+    session.boot_checks(slot="b", trial="1")
+    left = session.grubenv()
+    session.check("GRUB cleared slot_try before booting the trial",
+                  "slot_try=" in left and "slot_active=a" in left, " ".join(left))
+    session.reboot()
+    session.boot_checks(slot="a")
+
+
+def damaged_grubenv_scenario(damage):
+    """Return a scenario: damage grubenv with the shell command, then slot A still boots."""
+    def scenario(session):
+        session.boot_checks()
+        session.set_grubenv(damage)
+        session.reboot()
+        session.boot_checks(slot="a")
+    return scenario
+
+
+def missing_kernel_scenario(session):
+    """With slot A's kernel gone, GRUB falls back to slot B."""
+    session.boot_checks()
+    session.copy_a_into_b()
+    moved = session.shell("mount -o remount,rw /media/root-ro"
+                          " && mv /media/root-ro/boot/vmlinuz-arete /media/root-ro/boot/vmlinuz-arete.verify"
+                          " && echo moved; mount -o remount,ro /media/root-ro")
+    session.check("slot A's kernel removed", moved == "moved", moved)
+    session.reboot()
+    session.boot_checks(slot="b")
 
 
 def newer_config_scenario(session):
@@ -800,7 +801,11 @@ def upgrade_power_cut_scenario(session):
 # Each runs in its own VM on its own overlay of the installed disk.
 SCENARIOS = [
     ("reboot", reboot_scenario),
-    ("slots", slots_scenario),
+    ("slot-try", slot_try_scenario),
+    ("grubenv-nonsense", damaged_grubenv_scenario(f"grub-editenv {GRUBENV} set slot_try=zzz slot_active=zzz")),
+    ("grubenv-random", damaged_grubenv_scenario(f"head -c 1024 /dev/urandom > {GRUBENV}")),
+    ("grubenv-empty", damaged_grubenv_scenario(f": > {GRUBENV}")),
+    ("missing-kernel", missing_kernel_scenario),
     ("newer-config", newer_config_scenario),
     ("apk", apk_scenario),
     ("reinstall", reinstall_scenario),
@@ -824,10 +829,10 @@ def run_one(run, phase, backing, scenario):
 
 
 def parallel_vms():
-    """How many 2 GiB guests to run at once: about 3 GiB of available memory each."""
+    """How many 1 GiB guests to run at once: about 1.5 GiB of available memory each."""
     for line in open("/proc/meminfo"):
         if line.startswith("MemAvailable:"):
-            return max(1, int(line.split()[1]) // (3 << 20))
+            return max(1, int(line.split()[1]) * 2 // (3 << 20))
     return 1
 
 
@@ -866,8 +871,10 @@ def main():
     make_onie_disk()
     results = Results()
     os.makedirs(VERIFY_OUT, exist_ok=True)
-    check_payload(installer, results)
+    payload = threading.Thread(target=check_payload, args=(installer, results))
+    payload.start()
     run_scenarios(installer, results)
+    payload.join()
     print(f"\n{len(results.failed)} failed" + (": " + ", ".join(results.failed) if results.failed else ""))
     sys.exit(len(results.failed))
 
