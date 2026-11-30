@@ -176,20 +176,32 @@ impl Host for System {
             .stderr(Stdio::piped())
             .spawn()
             .context(SpawnSnafu { command: "tar" })?;
+        // Drain stderr while feeding stdin, so tar never blocks on a
+        // full pipe.
+        let mut stderr = child.stderr.take().unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = stderr.read_to_end(&mut text);
+            text
+        });
         let copied = std::io::copy(tarball, child.stdin.as_mut().unwrap());
         drop(child.stdin.take());
-        let output = child
-            .wait_with_output()
-            .context(SpawnSnafu { command: "tar" })?;
-        copied.context(ExtractReadSnafu)?;
+        let status = child.wait().context(SpawnSnafu { command: "tar" })?;
+        let stderr = drain.join().unwrap_or_default();
+        // A broken pipe means tar stopped reading: its own error says why.
+        if let Err(e) = &copied
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return copied.map(drop).context(ExtractReadSnafu);
+        }
         ensure!(
-            output.status.success(),
+            status.success(),
             CommandSnafu {
                 command: "tar -xzpf -",
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string()
+                stderr: String::from_utf8_lossy(&stderr).trim().to_string()
             }
         );
-        Ok(())
+        copied.map(drop).context(ExtractReadSnafu)
     }
 
     fn sync(&mut self) -> Result<(), StageError> {
@@ -741,6 +753,23 @@ mod tests {
         );
         assert!(record(&paths, Slot::B).is_some());
         std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    /// tar that quits early is reported with its own stderr, not as a
+    /// broken pipe. Runs the host's tar.
+    #[test]
+    fn tar_quitting_early_reports_its_own_error() {
+        let dir = std::env::temp_dir().join(format!("areted-tar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let garbage = vec![0x5au8; 4 << 20];
+        let err = System
+            .extract(&mut garbage.as_slice(), &dir)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StageError::Command { stderr, .. } if !stderr.is_empty()),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A root booted from slot A with B staged, a config.json, and the
