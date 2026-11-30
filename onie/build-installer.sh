@@ -94,6 +94,11 @@ if [ -z "$build_id" ]; then
     echo "ERROR: no ARETE_BUILD_ID in $rootfs_tarball:/etc/arete-release" >&2
     exit 1
 fi
+config_version=$(tar -xzOf "$rootfs_tarball" ./usr/share/areted/config-version)
+if [ -z "$config_version" ]; then
+    echo "ERROR: no /usr/share/areted/config-version in $rootfs_tarball" >&2
+    exit 1
+fi
 output_name="onie-installer-arete-x86_64-${build_id}.bin"
 output_path="$output_dir/$output_name"
 
@@ -127,8 +132,8 @@ echo "OK"
 
 # --- Step 1b: Write and sign the manifest ---
 #
-# manifest.json records the build and the size and sha256 of every
-# other member; manifest.sig signs manifest.json. arete-upgrade reads
+# manifest.json records the build, the config.json version its areted
+# reads, and the size and sha256 of every other member; manifest.sig signs manifest.json. arete-upgrade reads
 # the same .bin as data: it checks the signature, then each member
 # against the manifest, before writing anything. manifest.sig holds
 # one "<key-id> <base64 Ed25519 signature>" line per signing key; the
@@ -143,7 +148,8 @@ member() {
 }
 {
     printf '{\n  "format": 1,\n  "product": "arete",\n  "arch": "x86_64",\n'
-    printf '  "build_id": "%s",\n  "members": [\n' "$build_id"
+    printf '  "build_id": "%s",\n  "config_version": %s,\n  "members": [\n' \
+        "$build_id" "$config_version"
     member install.sh
     printf ',\n'
     member grub.cfg

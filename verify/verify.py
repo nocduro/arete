@@ -204,6 +204,12 @@ def check_payload(installer, results):
           str(manifest))
     check("manifest build id matches the file name", manifest.get("build_id") == build_id_of(installer),
           str(manifest.get("build_id")))
+    rootfs = content.get("installer/arete-rootfs.tar.gz")
+    if rootfs:
+        with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
+            image_version = int(tar.extractfile("./usr/share/areted/config-version").read())
+        check("manifest config_version is the image's areted's", manifest.get("config_version") == image_version,
+              f"manifest {manifest.get('config_version')}, image {image_version}")
     listed = {m["name"]: m for m in manifest.get("members", [])}
     check("manifest lists every member but itself and the signature",
           sorted(listed) == sorted(PAYLOAD_MEMBERS[2:]), " ".join(sorted(listed)))
@@ -289,8 +295,12 @@ class Session:
         vm.expect(r"Arete NOS installation complete", 600)
         self.check("installer completes", True)
 
-    def boot_checks(self, slot="a", trial="0"):
-        """Check a boot from the GRUB menu to a working system on slot, and log in."""
+    def boot_checks(self, slot="a", trial="0", areted=True):
+        """Check a boot from the GRUB menu to a working system on slot, and log in.
+
+        With areted=False the daemon is expected down: its service may
+        fail and HTTPS is not checked.
+        """
         vm = self.vm
         menu = vm.expect(r"(?s)GNU GRUB(.*?)executed automatically", 180).group(1)
         self.check("GRUB menu lists Arete NOS and ONIE", "Arete NOS" in menu and "ONIE" in menu)
@@ -321,13 +331,13 @@ class Session:
         grub = self.on_boot_partition("grep -c ONIE /mnt/arete-boot/grub/grub.cfg")
         self.check("grub.cfg on ARETE-BOOT has the ONIE entry", grub.isdigit() and int(grub) > 0, grub)
         failed = set(self.shell("rc-status -a | awk '/stopped|crashed|failed/ {print $1}'").split())
-        self.check("only the expected services failed", failed <= EXPECTED_FAILED_SERVICES,
-                   " ".join(sorted(failed)))
+        expected = EXPECTED_FAILED_SERVICES | (set() if areted else {"areted"})
+        self.check("only the expected services failed", failed <= expected, " ".join(sorted(failed)))
         status = self.shell("rc-service arete-config status 2>&1")
         self.check("arete-config ran this boot", "started" in status, status)
 
         answered, detail = False, ""
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + (60 if areted else 0)
         while time.monotonic() < deadline and not answered:
             done = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}",
                                    "--max-time", "5", f"https://127.0.0.1:{self.https_port}/"],
@@ -336,11 +346,18 @@ class Session:
             answered = done.stdout not in ("", "000")
             if not answered:
                 time.sleep(2)
-        self.check("areted answers HTTPS on the management port", answered, f"http {detail}")
-        done = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ssh_port), "-o", "BatchMode=yes",
-                               "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                               "-o", "ConnectTimeout=10", "root@127.0.0.1", "true"],
-                              capture_output=True, text=True)
+        if areted:
+            self.check("areted answers HTTPS on the management port", answered, f"http {detail}")
+        # Retried: eth0 may still be waiting for its DHCP lease.
+        deadline = time.monotonic() + 60
+        while True:
+            done = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ssh_port), "-o", "BatchMode=yes",
+                                   "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                                   "-o", "ConnectTimeout=10", "root@127.0.0.1", "true"],
+                                  capture_output=True, text=True)
+            if done.returncode == 0 or time.monotonic() > deadline:
+                break
+            time.sleep(2)
         self.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
                    done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
 
@@ -391,6 +408,27 @@ class Session:
         self.check("slot A's kernel restored", restored == "restored", restored)
         self.reboot()
         self.boot_checks(slot="a")
+
+    def newer_config_scenario(self):
+        """Boot with a config.json from a newer build, as after a rollback, then restore it."""
+        cfg = "/mnt/config/areted/config.json"
+        saved = self.shell(f"cp -p {cfg} /mnt/config/verify-config.json && echo saved")
+        self.check("config.json saved", saved == "saved", saved)
+        # Version 99, and a management field this build cannot parse.
+        self.shell(f"sed -i -e '/\"config_version\"/d' -e '1s/^{{/{{\"config_version\": 99,/'"
+                   f" -e 's/\"management\": {{/\"management\": {{\"field_from_the_future\": true,/' {cfg}")
+        written = self.shell(f"md5sum {cfg}")
+        self.reboot()
+        self.boot_checks(areted=False)
+        log = self.shell("cat /mnt/config/arete-config.log")
+        self.check("arete-config logged that config.json cannot be used",
+                   "is version 99" in log and "only its hostname, root password hash and ssh keys" in log,
+                   log[-400:])
+        self.check("config.json from the newer build is left as it was",
+                   self.shell(f"md5sum {cfg}") == written)
+        self.shell(f"mv /mnt/config/verify-config.json {cfg}")
+        self.reboot()
+        self.boot_checks()
 
     def ssh(self, command, timeout=120):
         """Run a command as root over ssh and return its stdout."""
@@ -510,6 +548,9 @@ def run_scenarios(installer, results):
 
         session.phase = "slots"
         session.slot_scenarios()
+
+        session.phase = "newer-config"
+        session.newer_config_scenario()
 
         session.phase = "apk"
         grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
