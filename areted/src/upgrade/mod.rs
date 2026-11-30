@@ -35,8 +35,8 @@
 //! | outcome | `/mnt/config/upgrade/last.json` | arete-upgrade | nothing: report only |
 //! | `onie_nos_mode` | ONIE's grubenv on ONIE-BOOT | installer | ONIE thinks no OS is installed |
 //!
-//! grubenv and the records are the truth; `last.json` is one line for
-//! a human and is never read to decide anything.
+//! grubenv and the records are the truth; `last.json` is a report and
+//! is never read to decide anything.
 //!
 //! # States
 //!

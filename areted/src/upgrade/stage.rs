@@ -60,6 +60,10 @@ impl UpgradePaths {
     }
 
     /// The record that `slot` holds a complete image.
+    pub fn last(&self) -> PathBuf {
+        self.upgrade_dir().join("last.json")
+    }
+
     pub fn lock(&self) -> PathBuf {
         self.upgrade_dir().join("lock")
     }
@@ -351,8 +355,6 @@ pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, 
                 .fail();
             }
         }
-        // config.json is saved first: the copy is only read after a
-        // trial of the other slot, which slot_try below starts.
         let config = std::fs::read(paths.config_json()).context(ReadSnafu {
             path: paths.config_json(),
         })?;
@@ -420,8 +422,8 @@ fn unmount_stale(host: &mut dyn Host, dir: &Path) -> Result<(), StageError> {
     Ok(())
 }
 
-/// The last upgrade action and how it ended, in
-/// /mnt/config/upgrade/last.json, for the web UI after a reboot.
+/// The last upgrade action and how it ended, as kept in
+/// /mnt/config/upgrade/last.json.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     /// "stage" or "activate".
@@ -432,12 +434,6 @@ pub struct Outcome {
     pub slot: Option<String>,
     pub signed_by: Option<String>,
     pub at_unix: u64,
-}
-
-impl UpgradePaths {
-    pub fn last(&self) -> PathBuf {
-        self.upgrade_dir().join("last.json")
-    }
 }
 
 /// Record `outcome` as the last upgrade action.
