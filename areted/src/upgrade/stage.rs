@@ -113,6 +113,8 @@ pub trait Host {
     fn mkfs(&mut self, device: &Path, label: &str) -> Result<(), StageError>;
     fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
     fn umount(&mut self, dir: &Path) -> Result<(), StageError>;
+    /// Return whether a filesystem is mounted at `dir`.
+    fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError>;
     /// Extract the gzipped tarball read from `tarball` into `dir`,
     /// keeping permissions.
     fn extract(&mut self, tarball: &mut dyn Read, dir: &Path) -> Result<(), StageError>;
@@ -155,6 +157,15 @@ impl Host for System {
 
     fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
         run(Command::new("umount").arg(dir)).map(drop)
+    }
+
+    fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError> {
+        let mounts = Path::new("/proc/self/mounts");
+        let table = std::fs::read_to_string(mounts).context(ReadSnafu { path: mounts })?;
+        let dir = dir.to_string_lossy();
+        Ok(table
+            .lines()
+            .any(|line| line.split(' ').nth(1) == Some(dir.as_ref())))
     }
 
     fn extract(&mut self, tarball: &mut dyn Read, dir: &Path) -> Result<(), StageError> {
@@ -235,11 +246,14 @@ pub fn stage(
     host.sync()?;
 
     let device = host.device_of(target.label())?;
+    unmount_stale(host, &paths.slot_mount())?;
     host.mkfs(&device, target.label())?;
     host.mount(&device, &paths.slot_mount())?;
     let extracted = extract_rootfs(host, &image, &paths.slot_mount());
-    let unmounted = host.sync().and_then(|()| host.umount(&paths.slot_mount()));
+    let synced = host.sync();
+    let unmounted = host.umount(&paths.slot_mount());
     extracted?;
+    synced?;
     unmounted?;
 
     let record = SlotRecord {
@@ -320,6 +334,7 @@ fn with_grubenv(
     change: impl FnOnce(&mut grubenv::GrubEnv) -> Result<bool, StageError>,
 ) -> Result<(), StageError> {
     let device = host.device_of("ARETE-BOOT")?;
+    unmount_stale(host, &paths.boot_mount())?;
     host.mount(&device, &paths.boot_mount())?;
     let mut env = grubenv::read(&paths.grubenv()).unwrap_or_default();
     let changed = change(&mut env).and_then(|write| {
@@ -328,9 +343,19 @@ fn with_grubenv(
         }
         Ok(())
     });
-    let unmounted = host.sync().and_then(|()| host.umount(&paths.boot_mount()));
+    let synced = host.sync();
+    let unmounted = host.umount(&paths.boot_mount());
     changed?;
+    synced?;
     unmounted
+}
+
+/// Unmount `dir` if a killed run left something mounted there.
+fn unmount_stale(host: &mut dyn Host, dir: &Path) -> Result<(), StageError> {
+    if host.is_mounted(dir)? {
+        host.umount(dir)?;
+    }
+    Ok(())
 }
 
 /// The last upgrade action and how it ended, in
@@ -517,6 +542,7 @@ mod tests {
         calls: Vec<String>,
         extracted: Vec<u8>,
         fail_extract: bool,
+        mounted: Vec<PathBuf>,
     }
 
     impl Host for FakeHost {
@@ -529,13 +555,25 @@ mod tests {
                 .push(format!("mkfs {} {label}", device.display()));
             Ok(())
         }
-        fn mount(&mut self, device: &Path, _dir: &Path) -> Result<(), StageError> {
+        fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
             self.calls.push(format!("mount {}", device.display()));
+            ensure!(
+                !self.mounted.iter().any(|d| d == dir),
+                CommandSnafu {
+                    command: "mount",
+                    stderr: "already mounted"
+                }
+            );
+            self.mounted.push(dir.to_owned());
             Ok(())
         }
-        fn umount(&mut self, _dir: &Path) -> Result<(), StageError> {
+        fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
             self.calls.push("umount".into());
+            self.mounted.retain(|d| d != dir);
             Ok(())
+        }
+        fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError> {
+            Ok(self.mounted.iter().any(|d| d == dir))
         }
         fn extract(&mut self, tarball: &mut dyn Read, _dir: &Path) -> Result<(), StageError> {
             self.calls.push("extract".into());
@@ -680,6 +718,28 @@ mod tests {
         assert!(matches!(err, StageError::Command { .. }), "{err}");
         assert_eq!(host.calls.last().map(String::as_str), Some("umount"));
         assert_eq!(record(&paths, Slot::B), None);
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    /// A killed stage left the slot and ARETE-BOOT mounted: the next
+    /// stage unmounts both first.
+    #[test]
+    fn stale_mounts_are_unmounted_first() {
+        let signer = signer();
+        let (paths, image) = scratch("stale-mounts", "a", &signer);
+        let mut host = FakeHost {
+            mounted: vec![paths.slot_mount(), paths.boot_mount()],
+            ..Default::default()
+        };
+
+        stage(&paths, &mut host, &image, Trust::Keys(&[signer.trusted])).unwrap();
+
+        assert!(host.mounted.is_empty(), "{:?}", host.mounted);
+        assert_eq!(
+            host.calls[..3],
+            ["device_of ARETE-BOOT", "umount", "mount /dev/ARETE-BOOT"]
+        );
+        assert!(record(&paths, Slot::B).is_some());
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 

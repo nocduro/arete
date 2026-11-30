@@ -16,8 +16,8 @@
 #   - The installer is renamed to onie-installer.bin — ONIE's
 #     local discovery only picks up well-known names, not our
 #     date-stamped build names
-#   - ONIE's boot mode is set to "install"
 #   - GRUB is pointed at ONIE for the next boot
+#   - ONIE's boot mode is set to "install"
 #   - The switch reboots into ONIE
 #   - ONIE discovers the installer on the config partition
 #   - The installer reformats and reinstalls everything
@@ -90,6 +90,21 @@ if [ "$INSTALLER" != "$TARGET" ]; then
     echo ""
 fi
 
+# --- Boot ONIE once ---
+# grub-reboot sets next_entry in grubenv so GRUB boots ONIE
+# on the next reboot only, then reverts to Arete. Our grub.cfg
+# has load_env/save_env support for this. grubenv lives on
+# ARETE-BOOT, which is mounted only for this write; a killed earlier
+# run may have left it mounted.
+
+if mountpoint -q /mnt/arete-boot; then
+    umount /mnt/arete-boot
+fi
+mount /mnt/arete-boot
+grub-reboot --boot-directory=/mnt/arete-boot "ONIE"
+umount /mnt/arete-boot
+echo "GRUB set to boot ONIE (one-time)"
+
 # --- Set ONIE install mode ---
 
 mkdir -p "$ONIE_MOUNT"
@@ -103,17 +118,6 @@ else
 fi
 
 umount "$ONIE_MOUNT" 2>/dev/null || true
-
-# --- Boot ONIE once ---
-# grub-reboot sets next_entry in grubenv so GRUB boots ONIE
-# on the next reboot only, then reverts to Arete. Our grub.cfg
-# has load_env/save_env support for this. grubenv lives on
-# ARETE-BOOT, which is mounted only for this write.
-
-mount /mnt/arete-boot
-grub-reboot --boot-directory=/mnt/arete-boot "ONIE"
-umount /mnt/arete-boot
-echo "GRUB set to boot ONIE (one-time)"
 
 echo ""
 echo "Rebooting into ONIE..."

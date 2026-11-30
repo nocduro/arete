@@ -723,6 +723,8 @@ def reinstall_scenario(session):
     session.shell(f"echo {tag} > /mnt/config/verify-marker")
     session.shell("echo '{\"build_id\": \"stale\", \"config_version\": 1, \"signed_by\": null}'"
                   " > /mnt/config/upgrade/slot-b.json")
+    # As a killed earlier run would leave it.
+    session.shell("mount /mnt/arete-boot")
     session.reinstall()
     session.onie_install(from_usb=False)
     session.boot_checks()
@@ -861,6 +863,28 @@ def upgrade_power_cut_scenario(session):
     session.check("staging again succeeds", code == 0, out)
 
 
+def upgrade_interrupted_scenario(session):
+    """Ctrl-C while slot B is written leaves it mounted; the next stage still works."""
+    session.boot_checks()
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    session.vm.send(f"arete-upgrade --no-reboot {UPGRADE_BIN}\r")
+    deadline = time.monotonic() + 120
+    writing = False
+    while time.monotonic() < deadline and not writing:
+        writing = session.ssh("grep -c ' /mnt/slot ' /proc/mounts").strip() == "1"
+        if not writing:
+            time.sleep(0.2)
+    session.check("slot B was being written", writing)
+    session.vm.send("\x03")
+    left = session.shell("sleep 2; grep -c ' /mnt/slot ' /proc/mounts")
+    session.check("the interrupted stage left slot B mounted", left == "1", left)
+    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    session.check("staging again succeeds", code == 0, out)
+    session.shell("mount /mnt/arete-boot")
+    status = session.shell("arete-upgrade --status 2>&1")
+    session.check("--status works with ARETE-BOOT left mounted", "steady on ARETE-A" in status, status)
+
+
 # Each runs in its own VM on its own overlay of the installed disk.
 SCENARIOS = [
     ("reboot", reboot_scenario),
@@ -877,6 +901,7 @@ SCENARIOS = [
     ("upgrade-during-trial", upgrade_during_trial_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
+    ("upgrade-interrupted", upgrade_interrupted_scenario),
 ]
 
 
