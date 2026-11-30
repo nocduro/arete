@@ -236,8 +236,8 @@ class Session:
         vm.expect(r"Arete NOS installation complete", 600)
         self.check("installer completes", True)
 
-    def boot_checks(self):
-        """Check a boot from the GRUB menu to a working system, and log in."""
+    def boot_checks(self, slot="a", trial="0"):
+        """Check a boot from the GRUB menu to a working system on slot, and log in."""
         vm = self.vm
         menu = vm.expect(r"(?s)GNU GRUB(.*?)executed automatically", 180).group(1)
         self.check("GRUB menu lists Arete NOS and ONIE", "Arete NOS" in menu and "ONIE" in menu)
@@ -256,9 +256,13 @@ class Session:
         install = self.shell("cat /mnt/config/arete-install")
         self.check("install recorded the platform on the config partition",
                    f"ARETE_PLATFORM={SN2410_PLATFORM}" in install, install)
-        cmdline = self.shell("cat /proc/cmdline")
-        self.check("booted slot A", "root=LABEL=ARETE-A" in cmdline.split()
-                   and "arete.slot=a" in cmdline.split(), cmdline)
+        label = f"ARETE-{slot.upper()}"
+        cmdline = self.shell("cat /proc/cmdline").split()
+        self.check(f"booted slot {slot.upper()}" + (" as a trial" if trial == "1" else ""),
+                   {f"root=LABEL={label}", f"arete.slot={slot}", f"arete.trial={trial}"} <= set(cmdline),
+                   " ".join(cmdline))
+        root_dev = self.shell("awk '$2 == \"/media/root-ro\" {print $1}' /proc/mounts; findfs LABEL=" + label)
+        self.check(f"the read-only root is {label}", len(set(root_dev.split())) == 1, root_dev)
         mounted = self.shell("grep -c ' /mnt/arete-boot ' /proc/mounts")
         self.check("ARETE-BOOT is not mounted while running", mounted == "0", mounted)
         grub = self.on_boot_partition("grep -c ONIE /mnt/arete-boot/grub/grub.cfg")
@@ -292,6 +296,48 @@ class Session:
         return self.shell("mkdir -p /mnt/arete-boot"
                           " && mount -o ro $(findfs LABEL=ARETE-BOOT) /mnt/arete-boot"
                           f" && {{ {command}; }}; umount /mnt/arete-boot")
+
+    def set_grubenv(self, command):
+        """Run a command with ARETE-BOOT mounted read-write at /mnt/arete-boot."""
+        return self.shell(f"mount /mnt/arete-boot && {{ {command}; }}; umount /mnt/arete-boot")
+
+    def slot_scenarios(self):
+        """Boot slot B once by hand, survive a damaged grubenv, fall back past a missing kernel."""
+        env = "/mnt/arete-boot/grub/grubenv"
+        copied = self.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
+                            " && cp -a /media/root-ro/. /tmp/b/ && echo copied; umount /tmp/b", timeout=300)
+        self.check("slot A's image copied into slot B", copied == "copied", copied)
+
+        self.set_grubenv(f"grub-editenv {env} set slot_try=b")
+        self.reboot()
+        self.boot_checks(slot="b", trial="1")
+        left = self.on_boot_partition(f"grub-editenv {env} list")
+        self.check("GRUB cleared slot_try before booting the trial", "slot_try=" in left.split()
+                   and "slot_active=a" in left.split(), left)
+        self.reboot()
+        self.boot_checks(slot="a")
+
+        for name, damage in (("slot_try=zzz", f"grub-editenv {env} set slot_try=zzz slot_active=zzz"),
+                             ("garbage", f"head -c 1024 /dev/urandom > {env}"),
+                             ("empty", f": > {env}")):
+            self.set_grubenv(damage)
+            self.reboot()
+            self.check(f"grubenv {name}: boots", True)
+            self.boot_checks(slot="a")
+        self.set_grubenv(f"rm -f {env} && grub-editenv {env} create && grub-editenv {env} set slot_active=a")
+
+        moved = self.shell("mount -o remount,rw /media/root-ro"
+                           " && mv /media/root-ro/boot/vmlinuz-arete /media/root-ro/boot/vmlinuz-arete.verify"
+                           " && echo moved; mount -o remount,ro /media/root-ro")
+        self.check("slot A's kernel removed", moved == "moved", moved)
+        self.reboot()
+        self.boot_checks(slot="b")
+        restored = self.shell("mkdir -p /tmp/a && mount $(findfs LABEL=ARETE-A) /tmp/a"
+                              " && mv /tmp/a/boot/vmlinuz-arete.verify /tmp/a/boot/vmlinuz-arete"
+                              " && echo restored; umount /tmp/a")
+        self.check("slot A's kernel restored", restored == "restored", restored)
+        self.reboot()
+        self.boot_checks(slot="a")
 
     def ssh(self, command, timeout=120):
         """Run a command as root over ssh and return its stdout."""
@@ -408,6 +454,9 @@ def run_scenarios(installer, results):
         session.check("a file written to /mnt/config survives reboot", persisted == tag,
                       persisted or "missing")
         session.check_identity_kept(host_key, cert)
+
+        session.phase = "slots"
+        session.slot_scenarios()
 
         session.phase = "apk"
         grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")

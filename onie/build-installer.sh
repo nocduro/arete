@@ -101,7 +101,8 @@ echo ""
 # --- Step 1: Stage the payload ---
 #
 # Create an installer/ directory containing everything the installer
-# needs: the install.sh script and the rootfs tarball.
+# needs: the install.sh script, the boot menu it writes to ARETE-BOOT,
+# and the rootfs tarball.
 # This directory structure is what the sharch wrapper expects after
 # extracting the tar.
 
@@ -110,6 +111,7 @@ echo -n "Staging payload... "
 mkdir -p "$work_dir/installer"
 cp "$install_script" "$work_dir/installer/install.sh"
 chmod 755 "$work_dir/installer/install.sh"
+cp "$(dirname "$install_script")/grub.cfg" "$work_dir/installer/grub.cfg"
 cp "$rootfs_tarball" "$work_dir/installer/"
 
 echo "OK"
