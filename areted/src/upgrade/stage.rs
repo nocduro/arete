@@ -20,7 +20,8 @@ use snafu::prelude::*;
 
 use super::grubenv::{self, GrubEnvError};
 use super::image::{self, ImageError, Trust, VerifiedImage};
-use super::slot::{self, Slot};
+use super::slot::{self, Booted, Slot};
+use super::state::{self, State};
 use crate::persist::atomic_write;
 
 /// The ext4 features every slot gets, whichever mkfs makes it: what
@@ -329,6 +330,47 @@ pub fn write_outcome(paths: &UpgradePaths, outcome: &Outcome) -> std::io::Result
     std::fs::create_dir_all(paths.upgrade_dir())?;
     let json = serde_json::to_vec_pretty(outcome).expect("an Outcome serializes");
     atomic_write(&paths.last(), &json, 0o644)
+}
+
+/// Where the switch stands: how it booted, grubenv, the derived state
+/// and both slots' records.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Status {
+    pub booted: Booted,
+    pub env: grubenv::GrubEnv,
+    pub state: State,
+    pub a: Option<SlotRecord>,
+    pub b: Option<SlotRecord>,
+}
+
+/// Read the current [`Status`].
+pub fn status(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Status, StageError> {
+    let booted = read_booted(paths)?;
+    let env = read_grubenv(paths, host)?;
+    Ok(Status {
+        booted,
+        state: state::derive(booted, &env),
+        env,
+        a: record(paths, Slot::A),
+        b: record(paths, Slot::B),
+    })
+}
+
+fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
+    let cmdline = std::fs::read_to_string(paths.cmdline()).context(ReadSnafu {
+        path: paths.cmdline(),
+    })?;
+    slot::booted(&cmdline).context(NotBootedFromSlotSnafu)
+}
+
+/// Read grubenv from ARETE-BOOT, mounting it for the read. A damaged
+/// block reads as empty, as GRUB treats it.
+fn read_grubenv(paths: &UpgradePaths, host: &mut dyn Host) -> Result<grubenv::GrubEnv, StageError> {
+    let device = host.device_of("ARETE-BOOT")?;
+    host.mount(&device, &paths.boot_mount())?;
+    let env = grubenv::read(&paths.grubenv()).unwrap_or_default();
+    host.umount(&paths.boot_mount())?;
+    Ok(env)
 }
 
 /// Return the completion record for `slot`, if it holds a whole image.

@@ -20,3 +20,4 @@ pub mod image;
 pub mod keys;
 pub mod slot;
 pub mod stage;
+pub mod state;
