@@ -412,19 +412,20 @@ pub enum ImageError {
     HashMismatch { member: String },
 }
 
+/// Builders for test images, shared with the other upgrade modules' tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     /// A signing key and the matching [`TrustedKey`].
-    struct Signer {
-        pair: Ed25519KeyPair,
-        trusted: TrustedKey,
+    pub struct Signer {
+        pub pair: Ed25519KeyPair,
+        pub trusted: TrustedKey,
     }
 
-    fn signer() -> Signer {
+    pub fn signer() -> Signer {
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
         let mut der = crate::upgrade::keys::ED25519_SPKI_PREFIX.to_vec();
@@ -440,7 +441,7 @@ mod tests {
     }
 
     /// One ustar header, as GNU tar --format=ustar writes it.
-    fn ustar_header(name: &str, size: usize, typeflag: u8) -> [u8; 512] {
+    pub fn ustar_header(name: &str, size: usize, typeflag: u8) -> [u8; 512] {
         let mut h = [0u8; 512];
         h[..name.len()].copy_from_slice(name.as_bytes());
         h[100..108].copy_from_slice(b"0000644\0");
@@ -459,7 +460,7 @@ mod tests {
 
     /// A sharch-style file: a script, the marker, then a ustar archive
     /// of `members`.
-    fn bin(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    pub fn bin(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
         let script = b"#!/bin/sh\necho installer\nexit 0\nexit_marker\n";
         let mut tar = Vec::new();
         for (name, data) in members {
@@ -471,7 +472,7 @@ mod tests {
         [script.as_slice(), &tar].concat()
     }
 
-    fn manifest_for(members: &[(&str, Vec<u8>)], format: u32) -> Vec<u8> {
+    pub fn manifest_for(members: &[(&str, Vec<u8>)], format: u32) -> Vec<u8> {
         let listed: Vec<_> = members
             .iter()
             .map(|(name, data)| {
@@ -493,7 +494,7 @@ mod tests {
         .unwrap()
     }
 
-    fn rest() -> Vec<(&'static str, Vec<u8>)> {
+    pub fn rest() -> Vec<(&'static str, Vec<u8>)> {
         vec![
             (MEMBERS[2], b"#!/bin/sh\necho install\n".to_vec()),
             (MEMBERS[3], b"set timeout=5\n".to_vec()),
@@ -506,7 +507,7 @@ mod tests {
 
     /// A valid image's members, signed by `signer`, with `manifest`
     /// overriding the generated manifest.json when given.
-    fn signed_members(
+    pub fn signed_members(
         signer: &Signer,
         format: u32,
         manifest: Option<Vec<u8>>,
@@ -526,6 +527,17 @@ mod tests {
         members.extend(rest);
         members
     }
+
+    /// A valid image signed by `signer`, as file bytes.
+    pub fn signed_bin(signer: &Signer) -> Vec<u8> {
+        bin(&signed_members(signer, MANIFEST_FORMAT, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
 
     fn write(tag: &str, data: &[u8]) -> PathBuf {
         let path =
