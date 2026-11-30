@@ -74,6 +74,7 @@ FIRMWARE_SRC := $(wildcard packages/arete-firmware/*)
 # including the local netlink crate it path-depends on.
 ARETED_SRC := $(wildcard packages/areted/*) \
 	areted/Cargo.toml areted/Cargo.lock areted/build.rs \
+	$(wildcard keys/release-*.pub) \
 	netlink/Cargo.toml \
 	$(shell find areted/src areted/static netlink/src -type f)
 

@@ -19,5 +19,6 @@ pub mod state;
 pub mod tcp;
 pub mod telemetry;
 pub mod tls;
+pub mod upgrade;
 pub mod util;
 pub mod vlan;

@@ -90,6 +90,7 @@ dependencies = [
  "maud",
  "netlink_arena",
  "rcgen",
+ "ring",
  "rust-embed",
  "rustls",
  "salvo",
