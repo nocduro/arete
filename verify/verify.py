@@ -344,6 +344,11 @@ def run_scenarios(installer, results):
         session.check("Arete is installed on the ONIE disk, not the blank one",
                       len(disks.split()) == 2 and len(set(disks.split())) == 1, disks)
         session.installed_rootfs_matches_image()
+        onie_env = session.shell("mkdir -p /tmp/onie-boot"
+                                 " && mount -o ro,noload $(findfs LABEL=ONIE-BOOT) /tmp/onie-boot"
+                                 " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
+        session.check("ONIE knows a NOS is installed (onie_nos_mode=yes)",
+                      "onie_nos_mode=yes" in onie_env.split(), onie_env)
         host_key, cert = session.ssh_host_key(), session.tls_cert()
         session.check("ssh host key readable", host_key != "")
         session.check("areted TLS certificate readable", cert != "")

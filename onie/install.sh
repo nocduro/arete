@@ -610,6 +610,13 @@ ARETE_INSTALL_DATE=$install_date
 EOF
 
 echo "Install metadata written to /mnt/config/arete-install"
+
+# Tell ONIE a NOS is installed, as ONIE's own demo NOS installer does.
+# This sets onie_nos_mode=yes in ONIE's grubenv on ONIE-BOOT.
+if [ -x /bin/onie-nos-mode ]; then
+    /bin/onie-nos-mode -s
+    echo "ONIE NOS mode set"
+fi
 echo ""
 
 # =========================================================
