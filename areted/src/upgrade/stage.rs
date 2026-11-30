@@ -122,11 +122,6 @@ fn run(command: &mut Command) -> Result<String, StageError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Return the block device holding the filesystem labelled `label`.
-fn device_of(label: &str) -> Result<PathBuf, StageError> {
-    run(Command::new("findfs").arg(format!("LABEL={label}"))).map(PathBuf::from)
-}
-
 /// Make an empty ext4 filesystem labelled `label` on `device`.
 fn mkfs(device: &Path, label: &str) -> Result<(), StageError> {
     run(Command::new("mkfs.ext4")
@@ -156,16 +151,28 @@ fn umount(dir: &Path) -> Result<(), StageError> {
     run(Command::new("umount").arg(dir)).map(drop)
 }
 
-/// Return the name of the disk that holds the partition `device`.
-fn disk_of(device: &Path) -> Result<String, StageError> {
-    // A partition's sysfs directory sits inside its disk's.
-    let sys = Path::new("/sys/class/block").join(device.file_name().unwrap_or_default());
-    let real = std::fs::canonicalize(&sys).context(ReadSnafu { path: &sys })?;
-    Ok(real
-        .parent()
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default())
+/// Return the device of the slot that is not running: the partition
+/// next to the one mounted at /media/root-ro (4 is slot A, 5 slot B).
+fn other_slot_device(running: Slot) -> Result<PathBuf, StageError> {
+    let mounts = Path::new("/proc/self/mounts");
+    let table = std::fs::read_to_string(mounts).context(ReadSnafu { path: mounts })?;
+    let root = table
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split(' ');
+            let device = fields.next()?;
+            (fields.next()? == "/media/root-ro").then(|| device.to_string())
+        })
+        .unwrap_or_default();
+    let (own, other) = match running {
+        Slot::A => ('4', '5'),
+        Slot::B => ('5', '4'),
+    };
+    let stem = root
+        .strip_suffix(own)
+        .filter(|stem| stem.starts_with("/dev/") && !stem.ends_with(|c: char| c.is_ascii_digit()))
+        .context(RootDeviceSnafu { device: &root })?;
+    Ok(PathBuf::from(format!("{stem}{other}")))
 }
 
 /// Return whether a filesystem is mounted at `dir`.
@@ -234,15 +241,7 @@ pub fn stage(paths: &UpgradePaths, image_path: &Path, trust: Trust) -> Result<St
         .fail(),
     })?;
 
-    let device = device_of(target.label())?;
-    let boot = device_of("ARETE-BOOT")?;
-    ensure!(
-        disk_of(&device)? == disk_of(&boot)?,
-        OtherDiskSnafu {
-            label: target.label(),
-            device
-        }
-    );
+    let device = other_slot_device(booted.slot)?;
     let record =
         write_slot(paths, &image, target, &device).map_err(|source| StageError::Erased {
             slot: target,
@@ -498,17 +497,13 @@ pub enum StageError {
     #[snafu(display("{source}"))]
     GrubEnv { source: GrubEnvError },
 
-    #[snafu(display(
-        "{label} is {}, which is not on the disk holding ARETE-BOOT; not writing it",
-        device.display()
-    ))]
-    OtherDisk {
-        label: &'static str,
-        device: PathBuf,
-    },
-
     #[snafu(display("{action} refused: {state}"))]
     WrongState { action: &'static str, state: State },
+
+    #[snafu(display(
+        "the running root is {device:?}, not partition 4 or 5 of a disk as the slot says"
+    ))]
+    RootDevice { device: String },
 
     #[snafu(display("ARETE-BOOT is not mounted at /mnt/arete-boot"))]
     BootNotMounted,
