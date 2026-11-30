@@ -24,8 +24,9 @@ usage: arete-upgrade [--dangerous-skip-signature] [--reboot | --no-reboot] FILE
 
 Checks FILE, an onie-installer-arete-*.bin, and writes its image into the
 slot that is not running. Then asks whether to reboot into it; --reboot and
---no-reboot answer for scripts. --activate later reboots into a staged image. --check only checks FILE.
---status shows both slots and what each command would do now.
+--no-reboot answer for scripts. --activate reboots into a staged image
+later. --check only checks FILE. --status shows both slots and what each
+command would do now.
 The new image boots once as a trial; until it is confirmed, the next reboot
 returns to the current one.
 
@@ -74,45 +75,75 @@ enum Reboot {
     No,
 }
 
+/// What the command line asks for.
+enum Mode {
+    Stage,
+    Activate,
+    Check,
+    Status,
+}
+
 fn main() -> ExitCode {
     let mut skip_signature = false;
-    let mut reboot = Reboot::Ask;
-    let mut activate_only = false;
-    let mut check_only = false;
-    let mut status_only = false;
+    let mut reboot = None;
+    let mut mode = None;
     let mut file = None;
+    let mut ok = true;
     for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--dangerous-skip-signature" => skip_signature = true,
-            "--reboot" => reboot = Reboot::Yes,
-            "--no-reboot" => reboot = Reboot::No,
-            "--activate" => activate_only = true,
-            "--check" => check_only = true,
-            "--status" => status_only = true,
+        let (set_mode, set_reboot) = match arg.as_str() {
+            "--dangerous-skip-signature" => {
+                skip_signature = true;
+                (None, None)
+            }
+            "--reboot" => (None, Some(Reboot::Yes)),
+            "--no-reboot" => (None, Some(Reboot::No)),
+            "--activate" => (Some(Mode::Activate), None),
+            "--check" => (Some(Mode::Check), None),
+            "--status" => (Some(Mode::Status), None),
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
             }
             _ if arg.starts_with('-') || file.is_some() => {
-                eprint!("{USAGE}");
-                return ExitCode::from(1);
+                ok = false;
+                (None, None)
             }
-            _ => file = Some(PathBuf::from(arg)),
+            _ => {
+                file = Some(PathBuf::from(arg));
+                (None, None)
+            }
+        };
+        if set_mode.is_some() {
+            ok &= mode.is_none();
+            mode = set_mode;
+        }
+        if set_reboot.is_some() {
+            ok &= reboot.is_none();
+            reboot = set_reboot;
         }
     }
-    let paths = UpgradePaths::live();
-    if status_only {
-        return run_status(&paths);
+    let mode = mode.unwrap_or(Mode::Stage);
+    // Each mode takes only its own flags.
+    ok &= match mode {
+        Mode::Stage => file.is_some(),
+        Mode::Check => file.is_some() && reboot.is_none(),
+        Mode::Activate | Mode::Status => file.is_none() && !skip_signature && reboot.is_none(),
+    };
+    if !ok {
+        eprint!("{USAGE}");
+        return ExitCode::from(1);
     }
-    match (activate_only, file) {
-        (true, None) => run_activate(&paths),
-        (false, Some(file)) if check_only => run_check(&file, skip_signature),
-        (false, Some(file)) => {
+    let paths = UpgradePaths::live();
+    match (mode, file) {
+        (Mode::Status, _) => run_status(&paths),
+        (Mode::Activate, _) => run_activate(&paths),
+        (Mode::Check, Some(file)) => run_check(&file, skip_signature),
+        (Mode::Stage, Some(file)) => {
             let code = run_stage(&paths, &file, skip_signature);
             if code != ExitCode::SUCCESS {
                 return code;
             }
-            let yes = match reboot {
+            let yes = match reboot.unwrap_or(Reboot::Ask) {
                 Reboot::Yes => true,
                 Reboot::No => false,
                 Reboot::Ask => std::io::stdin().is_terminal() && ask("Reboot into it now? [y/N] "),
@@ -124,10 +155,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        _ => {
-            eprint!("{USAGE}");
-            ExitCode::from(1)
-        }
+        (Mode::Check | Mode::Stage, None) => unreachable!("checked above"),
     }
 }
 
