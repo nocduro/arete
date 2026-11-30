@@ -291,43 +291,7 @@ echo "rootfs extracted."
 echo ""
 
 # =========================================================
-# Section 8: Write /etc/fstab
-# =========================================================
-#
-# fstab tells Linux what to mount at boot. Each line is:
-#   <device>  <mountpoint>  <type>  <options>  <dump>  <pass>
-#
-# We use LABEL= instead of /dev/sda3 so it works regardless
-# of device naming. The label is baked into the ext4 filesystem
-# (we set it with mkfs.ext4 -L above).
-#
-# noatime: don't update the "last accessed" timestamp on every
-# file read. Reduces unnecessary disk writes.
-#
-# pass (last column): order for fsck at boot.
-#   0 = don't check, 1 = check first (root), 2 = check after root.
-#
-# / has no line: the initramfs mounts ARETE-ROOT read-only under an
-# overlay (overlaytmpfs=yes on the kernel command line, below).
-
-echo "Writing /etc/fstab..."
-
-mkdir -p "$rootfs_mnt/mnt/config"
-
-cat > "$rootfs_mnt/etc/fstab" << 'EOF'
-# Arete NOS filesystem table
-# <device>              <mount>       <type>   <options>          <dump> <pass>
-LABEL=ARETE-CONFIG      /mnt/config   ext4     defaults,noatime   0      2
-proc                    /proc         proc     defaults           0      0
-sysfs                   /sys          sysfs    defaults           0      0
-devtmpfs                /dev          devtmpfs defaults           0      0
-tmpfs                   /tmp          tmpfs    defaults           0      0
-EOF
-
-echo ""
-
-# =========================================================
-# Section 9: USB configuration (optional)
+# Section 8: USB configuration (optional)
 # =========================================================
 #
 # If the installer was loaded from USB, the user may have placed an
@@ -497,7 +461,7 @@ fi
 echo ""
 
 # =========================================================
-# Section 10: Install GRUB bootloader
+# Section 9: Install GRUB bootloader
 # =========================================================
 #
 # GRUB (GRand Unified Bootloader) is the first thing that runs
@@ -530,7 +494,7 @@ grub-install \
 echo "GRUB installed to MBR of $blk_dev"
 
 # =========================================================
-# Section 11: Write GRUB configuration
+# Section 10: Write GRUB configuration
 # =========================================================
 #
 # grub.cfg is GRUB's configuration file. It defines:
@@ -630,56 +594,22 @@ EOF
 echo "  GRUB configuration written."
 echo ""
 
-# =========================================================
-# Section 12: Configure serial console login
-# =========================================================
-#
-# GRUB handles the bootloader serial output, and the kernel
-# handles boot message serial output (via console=ttyS0), but
-# once Linux finishes booting you need a login prompt on the
-# serial port too. That's what getty does.
-#
-# /etc/inittab is the config for init (PID 1). Each line tells
-# init to run a program. The "respawn" keyword means "restart it
-# if it exits" — so if you log out, a new login prompt appears.
-#
-# Format: id::action:command
-#   ttyS0   — identifier
-#   respawn — restart when the process exits
-#   getty    — the program that shows "login:" and handles auth
-
 echo "=== Finalizing ==="
 
-if [ -f "$rootfs_mnt/etc/inittab" ]; then
-    # Disable all VGA console gettys — no video output on this switch
-    sed -i 's|^tty[0-9]|#&|' "$rootfs_mnt/etc/inittab"
-
-    # Enable serial console getty on ttyS0.
-    # Alpine's default inittab has a commented-out ttyS0 line —
-    # uncomment it. If there's no ttyS0 line at all, add one.
-    if grep -q '^#.*ttyS0' "$rootfs_mnt/etc/inittab"; then
-        sed -i 's|^#\(.*ttyS0.*\)|\1|' "$rootfs_mnt/etc/inittab"
-    elif ! grep -q '^ttyS0' "$rootfs_mnt/etc/inittab"; then
-        echo "" >> "$rootfs_mnt/etc/inittab"
-        echo "ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100" >> "$rootfs_mnt/etc/inittab"
-    fi
-    echo "Serial console getty configured."
-fi
-
 # =========================================================
-# Section 13: Write install metadata
+# Section 11: Write install metadata
 # =========================================================
 #
-# Add the platform and install date to the image's build id in
-# /etc/arete-release.
+# Record the platform and install date on the config partition.
+# The root partition holds the image exactly as built.
 
 install_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-cat >> "$rootfs_mnt/etc/arete-release" << EOF
+cat > "$config_mnt/arete-install" << EOF
 ARETE_PLATFORM=$onie_platform
 ARETE_INSTALL_DATE=$install_date
 EOF
 
-echo "Install metadata written to /etc/arete-release"
+echo "Install metadata written to /mnt/config/arete-install"
 echo ""
 
 # =========================================================

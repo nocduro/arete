@@ -18,12 +18,14 @@ What QEMU can't provide, and what stands in for it:
 """
 
 import hashlib
+import io
 import os
 import re
 import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 
@@ -159,6 +161,26 @@ def build_id_of(installer):
     return name[len(prefix):-len(".bin")] if name.startswith(prefix) else None
 
 
+# Written by the installer outside the image until GRUB moves to ARETE-BOOT.
+ROOTFS_UNCHECKED = ("./boot/grub/",)
+
+
+def rootfs_files(installer):
+    """Return {path: md5} for the regular files in the installer's rootfs."""
+    data = open(installer, "rb").read()
+    payload = data[data.index(b"\nexit_marker\n") + len(b"\nexit_marker\n"):]
+    with tarfile.open(fileobj=io.BytesIO(payload)) as outer:
+        member = next(m for m in outer if m.name.endswith(".tar.gz") and "arete-rootfs" in m.name)
+        rootfs = outer.extractfile(member).read()
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
+        for m in tar:
+            name = "./" + m.name.removeprefix("./")
+            if (m.isfile() or m.islnk()) and not name.startswith(ROOTFS_UNCHECKED):
+                files[name] = hashlib.md5(tar.extractfile(m).read()).hexdigest()
+    return files
+
+
 class Session:
     """One QEMU machine taken through install, reboots and reinstalls.
 
@@ -220,8 +242,9 @@ class Session:
         release = self.shell("cat /etc/arete-release")
         self.check("booted image has the installer's build id",
                    f"ARETE_BUILD_ID={build_id_of(self.installer)}" in release, release)
-        self.check("install recorded the platform",
-                   f"ARETE_PLATFORM={SN2410_PLATFORM}" in release, release)
+        install = self.shell("cat /mnt/config/arete-install")
+        self.check("install recorded the platform on the config partition",
+                   f"ARETE_PLATFORM={SN2410_PLATFORM}" in install, install)
         grub = self.shell("grep -c ONIE /boot/grub/grub.cfg")
         self.check("grub.cfg has the ONIE entry", grub.isdigit() and int(grub) > 0, grub)
         failed = set(self.shell("rc-status -a | awk '/stopped|crashed|failed/ {print $1}'").split())
@@ -247,6 +270,31 @@ class Session:
                               capture_output=True, text=True)
         self.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
                    done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
+
+    def ssh(self, command, timeout=120):
+        """Run a command as root over ssh and return its stdout."""
+        done = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ssh_port), "-o", "BatchMode=yes",
+                               "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                               "-o", "LogLevel=ERROR", "root@127.0.0.1", command],
+                              capture_output=True, text=True, timeout=timeout)
+        return done.stdout
+
+    def installed_rootfs_matches_image(self):
+        """Check the slot holds exactly the image's files, unmodified."""
+        listing = self.ssh("cd /media/root-ro && find . -xdev -type f -exec md5sum {} +")
+        installed = {}
+        for line in listing.splitlines():
+            digest, name = line.split(None, 1)
+            if not name.startswith(ROOTFS_UNCHECKED):
+                installed[name] = digest
+        image = rootfs_files(self.installer)
+        changed = sorted(n for n in image.keys() & installed.keys() if image[n] != installed[n])
+        added = sorted(installed.keys() - image.keys())
+        missing = sorted(image.keys() - installed.keys())
+        detail = "; ".join(f"{kind}: {' '.join(names[:8])}"
+                           for kind, names in (("changed", changed), ("added", added), ("missing", missing))
+                           if names)
+        self.check("installed root matches the image file for file", installed and not detail, detail)
 
     def ssh_host_key(self):
         done = subprocess.run(["ssh-keyscan", "-T", "10", "-t", "ed25519", "-p", str(self.ssh_port),
@@ -295,6 +343,7 @@ def run_scenarios(installer, results):
         # parents rather than expect sdb.
         session.check("Arete is installed on the ONIE disk, not the blank one",
                       len(disks.split()) == 2 and len(set(disks.split())) == 1, disks)
+        session.installed_rootfs_matches_image()
         host_key, cert = session.ssh_host_key(), session.tls_cert()
         session.check("ssh host key readable", host_key != "")
         session.check("areted TLS certificate readable", cert != "")

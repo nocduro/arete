@@ -135,8 +135,9 @@ fi
 echo "  SSH: host keys on first boot, root login enabled"
 
 # --- Build identity ---
-# The installer appends the platform and install date to
-# /etc/arete-release.
+# The installer records the platform and install date in
+# /mnt/config/arete-install; the image itself is never edited.
+mkdir -p /mnt/config
 echo "ARETE_BUILD_ID=$build_id" > /etc/arete-release
 apk info -v 2>/dev/null | sort > /etc/arete-packages
 echo "  Build id: $build_id ($(wc -l < /etc/arete-packages) packages in /etc/arete-packages)"

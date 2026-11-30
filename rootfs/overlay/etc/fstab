@@ -1,0 +1,12 @@
+# Arete NOS filesystem table
+#
+# / has no line: the initramfs mounts the root partition read-only
+# under an overlay (overlaytmpfs=yes on the kernel command line).
+# Only the config partition persists across reboots.
+#
+# <device>              <mount>       <type>   <options>          <dump> <pass>
+LABEL=ARETE-CONFIG      /mnt/config   ext4     defaults,noatime   0      2
+proc                    /proc         proc     defaults           0      0
+sysfs                   /sys          sysfs    defaults           0      0
+devtmpfs                /dev          devtmpfs defaults           0      0
+tmpfs                   /tmp          tmpfs    defaults           0      0
