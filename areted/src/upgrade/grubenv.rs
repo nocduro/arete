@@ -3,7 +3,7 @@
 //!
 //! The block is exactly 1024 bytes: a header line, `key=value` lines,
 //! and `#` padding. GRUB rewrites it in place with `save_env`; Linux
-//! replaces it whole with [`write`], so a power cut leaves either the
+//! replaces it whole with [`write()`], so a power cut leaves either the
 //! old block or the new one, never half of each.
 
 use std::path::Path;
