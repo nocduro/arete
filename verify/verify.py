@@ -158,6 +158,21 @@ def make_usb(run_dir, installer, public_key):
     return usb
 
 
+def make_corrupt_usb(run_dir, installer):
+    """A USB drive whose onie-installer has one byte of install.sh changed, as a bad copy would."""
+    usb = os.path.join(run_dir, "usb-corrupt")
+    os.makedirs(usb)
+    data = bytearray(open(installer, "rb").read())
+    marker = b"\nexit_marker\n"
+    start = data.index(marker) + len(marker)
+    with tarfile.open(fileobj=io.BytesIO(bytes(data[start:]))) as tar:
+        script = tar.getmember("installer/install.sh")
+    at = start + script.offset_data + script.size // 2
+    data[at] = ord("#") if data[at] != ord("#") else ord(" ")
+    open(os.path.join(usb, "onie-installer"), "wb").write(data)
+    return usb
+
+
 def make_bad_installers(run_dir, usb, installer):
     """Put copies of the installer on the USB drive that arete-upgrade must refuse.
 
@@ -371,6 +386,7 @@ class Run:
 
         self.key, public_key = make_ssh_key(self.dir)
         self.usb = make_usb(self.dir, installer, public_key)
+        self.corrupt_usb = make_corrupt_usb(self.dir, installer)
         # Filled in by the install scenario.
         self.installed_disk = None
         self.host_key = None
@@ -384,7 +400,7 @@ class Session:
     disk is never changed.
     """
 
-    def __init__(self, run, phase, backing):
+    def __init__(self, run, phase, backing, usb=None):
         self.run = run
         self.installer = run.installer
         self.results = run.results
@@ -400,7 +416,7 @@ class Session:
         blank = os.path.join(self.run_dir, "blank.raw")
         with open(blank, "wb") as f:
             f.truncate(4 << 30)
-        self.vm = Vm(self.run_dir, self.disk, usb_dir=run.usb, blank_disk=blank, memory_mb=1024,
+        self.vm = Vm(self.run_dir, self.disk, usb_dir=usb or run.usb, blank_disk=blank, memory_mb=1024,
                      forwards={22: self.ssh_port, 443: self.https_port})
 
     def check(self, name, ok, detail=""):
@@ -993,9 +1009,26 @@ SCENARIOS = [
 ]
 
 
-def run_one(run, phase, backing, scenario):
+def corrupt_installer_scenario(session):
+    """ONIE runs an installer whose install.sh is corrupt: the stub stops before install.sh runs."""
+    vm = session.vm
+    vm.expect(r"Please press Enter to activate this console", 180)
+    time.sleep(1)
+    vm.send("\r")
+    time.sleep(1)
+    vm.send("onie-discovery-stop; sed -i"
+            f" -e 's/^onie_platform=.*/onie_platform={SN2410_PLATFORM}/'"
+            f" -e 's/^onie_machine=.*/onie_machine={SN2410_MACHINE}/'"
+            " /etc/machine.conf; onie-discovery-start\r")
+    out = vm.expect(r"(?s)Checking the payload against manifest.json\.\.\. (.*?)(Arete NOS Installer|corrupted)",
+                    300)
+    session.check("the stub refuses the corrupt installer before install.sh runs",
+                  out.group(1).startswith("FAILED") and out.group(2) == "corrupted", out.group(0)[-300:])
+
+
+def run_one(run, phase, backing, scenario, usb=None):
     """Run one scenario in a fresh VM; return its serial log path."""
-    session = Session(run, phase, backing)
+    session = Session(run, phase, backing, usb)
     session.vm.start()
     try:
         scenario(session)
@@ -1026,6 +1059,8 @@ def run_scenarios(installer, results):
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         futures = {pool.submit(run_one, run, name, run.installed_disk, scenario): name
                    for name, scenario in SCENARIOS}
+        futures[pool.submit(run_one, run, "corrupt-installer", ONIE_DISK, corrupt_installer_scenario,
+                            run.corrupt_usb)] = "corrupt-installer"
         for future in concurrent.futures.as_completed(futures):
             name = futures[future]
             try:

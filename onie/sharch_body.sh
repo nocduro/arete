@@ -18,8 +18,8 @@
 #
 # When ONIE runs the resulting .bin file, this script:
 #   1. Extracts the tar to a tmpfs directory
-#   2. Runs installer/install.sh from the extracted payload, which
-#      checks the other members against the manifest
+#   2. Checks every member against installer/manifest.json
+#   3. Runs installer/install.sh
 #
 # The trick: this file is both a shell script AND a binary archive.
 # The shell only sees the text up to "exit 0". The tar data after
@@ -69,16 +69,28 @@ tail -n +"$payload_start" "$archive_path" | tar xf -
 echo "OK"
 echo ""
 
-# --- Step 3: Hand off to the real installer ---
+# --- Step 3: Check the payload ---
+#
+# Check every member against manifest.json before running any of them,
+# so a corrupt download or USB copy stops here. ONIE does not check the
+# signature; arete-upgrade and arete-reinstall do.
+
+echo -n "Checking the payload against manifest.json... "
+sed -n 's|^ *{"name": "\(installer/[^"/]*\)", "size": [0-9]*, "sha256": "\([0-9a-f]*\)"},*$|\2  \1|p' \
+    installer/manifest.json > sums
+if [ "$(wc -l < sums)" -ne 3 ] || ! sha256sum -c sums > sums.out 2>&1; then
+    echo "FAILED"
+    cat sums.out >&2
+    echo "ERROR: the installer is corrupted. Try re-downloading or re-copying it." >&2
+    exit 1
+fi
+echo "OK"
+
+# --- Step 4: Hand off to the real installer ---
 #
 # The tar contains an installer/ directory with install.sh and the
 # rootfs tarball. install.sh does all the real work: partitioning,
 # formatting, extracting the OS, installing GRUB.
-
-if [ ! -x installer/install.sh ]; then
-    echo "FATAL: install.sh not found in payload" >&2
-    exit 1
-fi
 
 exec installer/install.sh
 

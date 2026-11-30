@@ -109,24 +109,6 @@ if [ ! -f "$rootfs_tarball" ]; then
 fi
 echo "Rootfs: $(basename "$rootfs_tarball")"
 
-# Check the members against manifest.json before touching the disk, so
-# a corrupt download or USB copy stops here. ONIE does not check the
-# signature; arete-upgrade and arete-reinstall do.
-echo -n "Checking the payload against manifest.json... "
-sed -n 's|^ *{"name": "installer/\([^"/]*\)", "size": [0-9]*, "sha256": "\([0-9a-f]*\)"},*$|\2  \1|p' \
-    "$install_dir/manifest.json" > /tmp/arete-sums
-if [ "$(wc -l < /tmp/arete-sums)" -ne 3 ]; then
-    echo "FAILED"
-    echo "ERROR: manifest.json does not list the payload's three members" >&2
-    exit 1
-fi
-if ! (cd "$install_dir" && sha256sum -c /tmp/arete-sums) > /tmp/arete-sums.out 2>&1; then
-    echo "FAILED"
-    cat /tmp/arete-sums.out >&2
-    echo "ERROR: the installer is corrupted. Try re-downloading or re-copying it." >&2
-    exit 1
-fi
-echo "OK"
 build_id=$(sed -n 's/^  "build_id": "\([^"]*\)",$/\1/p' "$install_dir/manifest.json")
 config_version=$(sed -n 's/^  "config_version": \([0-9]*\),$/\1/p' "$install_dir/manifest.json")
 if [ -z "$build_id" ] || [ -z "$config_version" ]; then
