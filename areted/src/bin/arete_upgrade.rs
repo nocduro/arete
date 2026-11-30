@@ -6,13 +6,12 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use areted::upgrade::image::{ImageError, Trust};
 use areted::upgrade::keys::{self, TrustedKey};
 use areted::upgrade::slot::Slot;
 use areted::upgrade::stage::{
-    self, Outcome, StageError, System, UpgradePaths, activate, write_outcome,
+    self, StageError, System, UpgradePaths, activate,
 };
 use areted::upgrade::state::State;
 
@@ -65,11 +64,6 @@ fn exit_code(error: &StageError) -> u8 {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
 
 enum Reboot {
     Ask,
@@ -231,6 +225,13 @@ fn run_status(paths: &UpgradePaths) -> ExitCode {
         }
         _ => println!("FILE, --activate: refused in this state"),
     }
+    let tail = stage::log_tail(paths, 5);
+    if !tail.is_empty() {
+        println!("Log ({}):", paths.log().display());
+        for line in tail {
+            println!("  {line}");
+        }
+    }
     ExitCode::SUCCESS
 }
 
@@ -275,11 +276,11 @@ fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> Exit
         file.display()
     );
     let result = stage::stage(paths, &mut System, file, trust);
-    let outcome = match &result {
-        Ok(staged) => Outcome {
-            action: "stage".into(),
-            ok: true,
-            message: format!(
+    match &result {
+        Ok(staged) => report(
+            paths,
+            "stage",
+            Ok(format!(
                 "staged build {} in {}{}",
                 staged.record.build_id,
                 staged.slot,
@@ -288,15 +289,10 @@ fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> Exit
                 } else {
                     ""
                 }
-            ),
-            build_id: Some(staged.record.build_id.clone()),
-            slot: Some(staged.slot.name().into()),
-            signed_by: staged.record.signed_by.clone(),
-            at_unix: now(),
-        },
-        Err(e) => failure("stage", e),
-    };
-    report(paths, &outcome);
+            )),
+        ),
+        Err(e) => report(paths, "stage", Err(e)),
+    }
     match result {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => ExitCode::from(exit_code(&e)),
@@ -305,22 +301,17 @@ fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> Exit
 
 fn run_activate(paths: &UpgradePaths) -> ExitCode {
     let result = activate(paths, &mut System);
-    let outcome = match &result {
-        Ok(activated) => Outcome {
-            action: "activate".into(),
-            ok: true,
-            message: format!(
+    match &result {
+        Ok(activated) => report(
+            paths,
+            "activate",
+            Ok(format!(
                 "rebooting from {} into build {} in {} for one trial boot",
                 activated.from_build, activated.record.build_id, activated.slot
-            ),
-            build_id: Some(activated.record.build_id.clone()),
-            slot: Some(activated.slot.name().into()),
-            signed_by: activated.record.signed_by.clone(),
-            at_unix: now(),
-        },
-        Err(e) => failure("activate", e),
-    };
-    report(paths, &outcome);
+            )),
+        ),
+        Err(e) => report(paths, "activate", Err(e)),
+    }
     match result {
         Ok(_) => match Command::new("reboot").status() {
             Ok(status) if status.success() => ExitCode::SUCCESS,
@@ -333,29 +324,23 @@ fn run_activate(paths: &UpgradePaths) -> ExitCode {
     }
 }
 
-fn failure(action: &str, error: &StageError) -> Outcome {
-    Outcome {
-        action: action.into(),
-        ok: false,
-        message: error.to_string(),
-        build_id: None,
-        slot: None,
-        signed_by: None,
-        at_unix: now(),
-    }
-}
-
-/// Print the outcome and record it in last.json.
-fn report(paths: &UpgradePaths, outcome: &Outcome) {
-    if outcome.ok {
-        println!("{}", outcome.message);
-    } else {
-        eprintln!("arete-upgrade: {}", outcome.message);
-    }
-    if let Err(e) = write_outcome(paths, outcome) {
-        eprintln!(
-            "warning: could not record the outcome in {}: {e}",
-            paths.last().display()
-        );
+/// Print how `action` ended and append it to the upgrade log. A run
+/// refused because another one holds the lock is not logged.
+fn report(paths: &UpgradePaths, action: &str, result: Result<String, &StageError>) {
+    let line = match &result {
+        Ok(message) => {
+            println!("{message}");
+            format!("{action} ok: {message}")
+        }
+        Err(e) => {
+            eprintln!("arete-upgrade: {e}");
+            if matches!(e, StageError::Busy) {
+                return;
+            }
+            format!("{action} failed: {e}")
+        }
+    };
+    if let Err(e) = stage::log(paths, &line) {
+        eprintln!("warning: could not append to {}: {e}", paths.log().display());
     }
 }

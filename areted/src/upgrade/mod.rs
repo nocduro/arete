@@ -31,11 +31,11 @@
 //! | `next_entry` | grubenv | arete-reinstall (`grub-reboot`); GRUB clears | a normal boot |
 //! | `arete.slot`, `arete.trial` | kernel command line, from grub.cfg via slot.cfg | GRUB | not an A/B boot: everything refuses |
 //! | slot record | `/mnt/config/upgrade/slot-<a or b>.json` | stage; the installer writes A's and removes B's | the slot holds no whole image |
-//! | outcome | `/mnt/config/upgrade/last.json` | arete-upgrade | nothing: report only |
+//! | log | `/mnt/config/arete-upgrade.log`, appended | arete-upgrade; the installer | nothing: report only |
 //! | `onie_nos_mode` | ONIE's grubenv on ONIE-BOOT | installer | ONIE thinks no OS is installed |
 //!
-//! grubenv and the records are the truth; `last.json` is a report and
-//! is never read to decide anything.
+//! grubenv and the records are the truth; the log is a report and is
+//! never read to decide anything.
 //!
 //! # States
 //!

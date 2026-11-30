@@ -60,8 +60,9 @@ impl UpgradePaths {
     }
 
     /// The record that `slot` holds a complete image.
-    pub fn last(&self) -> PathBuf {
-        self.upgrade_dir().join("last.json")
+    /// The upgrade log: one line per action, for people to read.
+    pub fn log(&self) -> PathBuf {
+        self.path("mnt/config/arete-upgrade.log")
     }
 
     pub fn lock(&self) -> PathBuf {
@@ -405,25 +406,34 @@ fn unmount_stale(host: &mut dyn Host, dir: &Path) -> Result<(), StageError> {
     Ok(())
 }
 
-/// The last upgrade action and how it ended, as kept in
-/// /mnt/config/upgrade/last.json.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Outcome {
-    /// "stage" or "activate".
-    pub action: String,
-    pub ok: bool,
-    pub message: String,
-    pub build_id: Option<String>,
-    pub slot: Option<String>,
-    pub signed_by: Option<String>,
-    pub at_unix: u64,
+/// Append `line` to the upgrade log, after the UTC time.
+pub fn log(paths: &UpgradePaths, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let t = time::OffsetDateTime::now_utc();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths.log())?;
+    writeln!(
+        file,
+        "{}-{:02}-{:02}T{:02}:{:02}:{:02}Z {line}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
 }
 
-/// Record `outcome` as the last upgrade action.
-pub fn write_outcome(paths: &UpgradePaths, outcome: &Outcome) -> std::io::Result<()> {
-    std::fs::create_dir_all(paths.upgrade_dir())?;
-    let json = serde_json::to_vec_pretty(outcome).expect("an Outcome serializes");
-    atomic_write(&paths.last(), &json, 0o644)
+/// Return the last `n` lines of the upgrade log.
+pub fn log_tail(paths: &UpgradePaths, n: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(paths.log()).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
 }
 
 /// Where the switch stands: how it booted, grubenv, the derived state

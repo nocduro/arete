@@ -346,7 +346,7 @@ trap cleanup EXIT
 
 # Forget what the previous install's slots held: both are formatted
 # above.
-rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json"
+rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json"
 
 echo "Extracting rootfs into slot A..."
 tar -xzpf "$rootfs_tarball" -C "$rootfs_mnt"
@@ -617,6 +617,7 @@ cat > "$config_mnt/upgrade/slot-a.json" << EOF
 }
 EOF
 echo "Slot A recorded as build $build_id"
+echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') install ok: build $build_id in ARETE-A" >> "$config_mnt/arete-upgrade.log"
 
 # Tell ONIE a NOS is installed, as ONIE's own demo NOS installer does.
 # This sets onie_nos_mode=yes in ONIE's grubenv on ONIE-BOOT.

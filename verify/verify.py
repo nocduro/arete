@@ -651,6 +651,8 @@ def install_scenario(session):
     session.check("the install records slot A as this build, and slot B as empty",
                   f"ARETE-A: build {build_id_of(session.installer)} " in status
                   and "ARETE-B: no complete image" in status, status)
+    session.check("--status shows the install in the log",
+                  f"install ok: build {build_id_of(session.installer)} in ARETE-A" in status, status)
     run.host_key, run.cert = session.ssh_host_key(), session.tls_cert()
     session.check("ssh host key readable", run.host_key != "")
     session.check("areted TLS certificate readable", run.cert != "")
@@ -824,9 +826,9 @@ def upgrade_scenario(session):
     session.check_identity_kept(session.run.host_key, session.run.cert)
     session.check("grub.cfg on ARETE-BOOT unchanged by the upgrade",
                   session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg)
-    last = session.shell("cat /mnt/config/upgrade/last.json")
-    session.check("last.json records the activation", '"action": "activate"' in last and '"ok": true' in last,
-                  last)
+    log = session.shell("tail -n 2 /mnt/config/arete-upgrade.log")
+    session.check("the log records the stage and the activation",
+                  f"stage ok: staged build {build}" in log and "activate ok: rebooting" in log, log)
     # No boot confirmation yet: the trial is not kept.
     session.reboot()
     session.boot_checks(slot="a")
@@ -876,8 +878,8 @@ def upgrade_refused_scenario(session):
                       f"rc={code} {out}")
         kept = session.on_slot_b("cat /tmp/b/verify-marker")
         session.check(f"{name}: slot B untouched", kept == "kept", kept)
-        last = session.shell("cat /mnt/config/upgrade/last.json")
-        session.check(f"{name}: last.json records the refusal", '"ok": false' in last, last)
+        log = session.shell("tail -n 1 /mnt/config/arete-upgrade.log")
+        session.check(f"{name}: the log records the refusal", "stage failed:" in log, log)
     for name in ("tampered.bin", "stub-tampered.bin", "appended.bin"):
         session.shell(f"cp /mnt/config/upgrade/{name} /mnt/config/onie-installer-{name}")
         out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
