@@ -143,9 +143,10 @@ echo ""
 # =========================================================
 #
 # If a NOS was previously installed, partitions 3+ exist. Delete
-# them all, except an Arete config partition (number 4, GPT name
-# ARETE-CONFIG), which a reinstall keeps. sgdisk is the GPT
-# partition tool (like fdisk but for GPT tables).
+# them all, except an Arete config partition (number 6, GPT name
+# ARETE-CONFIG), which a reinstall keeps. Anything else, including
+# a config partition from an older layout, is deleted. sgdisk is
+# the GPT partition tool (like fdisk but for GPT tables).
 #
 #   sgdisk -p /dev/sda     — print partition table
 #   sgdisk -d N /dev/sda   — delete partition N
@@ -158,8 +159,8 @@ config_kept=no
 sgdisk -p "$blk_dev" | awk '$1 ~ /^[0-9]+$/ { print $1, $NF }' > /tmp/arete-parts
 while read -r part_num part_name; do
     [ "$part_num" -ge 3 ] || continue
-    if [ "$part_num" -eq 4 ] && [ "$part_name" = "ARETE-CONFIG" ]; then
-        echo "  Keeping partition 4 (ARETE-CONFIG)"
+    if [ "$part_num" -eq 6 ] && [ "$part_name" = "ARETE-CONFIG" ]; then
+        echo "  Keeping partition 6 (ARETE-CONFIG)"
         config_kept=yes
         continue
     fi
@@ -173,34 +174,45 @@ echo ""
 # Section 5: Create Arete partitions
 # =========================================================
 #
-# Arete uses two partitions:
+# Arete uses four partitions, in this order after ONIE's:
 #
-#   Partition 3 (ARETE-ROOT): The OS root filesystem.
-#     Gets all remaining disk space minus 512MB.
-#     Contains: kernel, initramfs, Alpine userspace, areted.
+#   3 ARETE-BOOT    128M  GRUB's files, grub.cfg and grubenv. Shared
+#                         by both slots; not mounted while running.
+#   4 ARETE-A       3G    OS slot A: kernel, initramfs, Alpine
+#   5 ARETE-B       3G    OS slot B, written by upgrades. Empty
+#                         after an install.
+#   6 ARETE-CONFIG  2G    Persistent configuration. Survives
+#                         reinstalls and upgrades.
 #
-#   Partition 4 (ARETE-CONFIG): Persistent configuration.
-#     512MB at the end of the disk.
-#     Survives reinstalls: partition 3 is replaced, partition 4 stays.
+# The rest of the disk is left free, so partitions can grow later.
+# Everything finds them by filesystem label, except GRUB's core in
+# the MBR: grub-install hardcodes the number of the partition holding
+# GRUB's files, so ARETE-BOOT must stay partition 3 (it may move or
+# grow). verify checks this.
 #
 # sgdisk -n flags:
 #   -n PART:START:END — create partition
 #     START=0 means "next available sector"
-#     END=-512M means "512MB before the end of the disk"
-#     END=0 means "the end of the free space"
+#     END=+3G means "3 GiB after the start"
 #   -t PART:TYPE — partition type (8300 = Linux filesystem)
 #   -c PART:LABEL — GPT partition name (shows in sgdisk -p)
 
 echo "Creating Arete partitions..."
 
-if [ "$config_kept" = yes ]; then
-    # Partition 3 fills the free space before the kept partition 4.
-    sgdisk -n 3:0:0 -t 3:8300 -c 3:"ARETE-ROOT" "$blk_dev"
-else
-    sgdisk \
-        -n 3:0:-512M -t 3:8300 -c 3:"ARETE-ROOT" \
-        -n 4:0:0     -t 4:8300 -c 4:"ARETE-CONFIG" \
-        "$blk_dev"
+sgdisk \
+    -n 3:0:+128M -t 3:8300 -c 3:"ARETE-BOOT" \
+    -n 4:0:+3G   -t 4:8300 -c 4:"ARETE-A" \
+    -n 5:0:+3G   -t 5:8300 -c 5:"ARETE-B" \
+    "$blk_dev" || {
+    echo "ERROR: could not create the boot and slot partitions." >&2
+    echo "  Arete needs about 8.2 GiB after ONIE's partitions." >&2
+    exit 1
+}
+if [ "$config_kept" = no ]; then
+    sgdisk -n 6:0:+2G -t 6:8300 -c 6:"ARETE-CONFIG" "$blk_dev" || {
+        echo "ERROR: could not create the 2 GiB config partition." >&2
+        exit 1
+    }
 fi
 
 # Tell the kernel to re-read the partition table.
@@ -222,7 +234,7 @@ echo ""
 # supported everywhere. We use filesystem labels (-L) so that
 # fstab and GRUB can find partitions by name instead of device
 # path. This is more robust because /dev/sda3 could theoretically
-# change, but the label "ARETE-ROOT" is embedded in the filesystem.
+# change, but the label "ARETE-A" is embedded in the filesystem.
 #
 # mkfs.ext4 flags:
 #   -F       — force: don't ask for confirmation if there's an
@@ -244,16 +256,20 @@ ext4_features="$ext4_features,extra_isize"
 
 echo "=== Formatting filesystems ==="
 
-echo "  ${blk_dev}${blk_suffix}3 -> ARETE-ROOT (ext4)"
-mkfs.ext4 -F -L ARETE-ROOT -O "$ext4_features" -q "${blk_dev}${blk_suffix}3"
+# Slot B is formatted too: a recreated partition still holds its old
+# data, and a stale image there must never be bootable.
+for part in 3:ARETE-BOOT 4:ARETE-A 5:ARETE-B; do
+    echo "  ${blk_dev}${blk_suffix}${part%%:*} -> ${part#*:} (ext4)"
+    mkfs.ext4 -F -L "${part#*:}" -O "$ext4_features" -q "${blk_dev}${blk_suffix}${part%%:*}"
+done
 
 if [ "$config_kept" = yes ]; then
     # e2fsck -p exits 1 when it fixed something; above 1 is an error.
-    echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (kept, checking)"
-    e2fsck -p "${blk_dev}${blk_suffix}4" || [ $? -le 1 ]
+    echo "  ${blk_dev}${blk_suffix}6 -> ARETE-CONFIG (kept, checking)"
+    e2fsck -p "${blk_dev}${blk_suffix}6" || [ $? -le 1 ]
 else
-    echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (ext4)"
-    mkfs.ext4 -F -L ARETE-CONFIG -O "$ext4_features" -q "${blk_dev}${blk_suffix}4"
+    echo "  ${blk_dev}${blk_suffix}6 -> ARETE-CONFIG (ext4)"
+    mkfs.ext4 -F -L ARETE-CONFIG -O "$ext4_features" -q "${blk_dev}${blk_suffix}6"
 fi
 
 echo ""
@@ -262,8 +278,10 @@ echo ""
 # Section 7: Mount and extract rootfs
 # =========================================================
 #
-# Now we mount the freshly formatted partitions and extract
-# the Alpine rootfs tarball onto them.
+# Now we mount the freshly formatted partitions and extract the
+# Alpine rootfs tarball into slot A. ARETE-BOOT is mounted at
+# /mnt/arete-boot inside the slot, the image's own mount point for
+# it, so the chrooted grub-install below finds it there.
 #
 # tar flags:
 #   -x  extract files from archive
@@ -279,11 +297,12 @@ echo "=== Installing Arete NOS ==="
 rootfs_mnt="/tmp/arete-rootfs"
 config_mnt="/tmp/arete-config"
 source_mnt="/tmp/arete-source"
+boot_mnt="$rootfs_mnt/mnt/arete-boot"
 
 mkdir -p "$rootfs_mnt" "$config_mnt"
 
-mount "${blk_dev}${blk_suffix}3" "$rootfs_mnt"
-mount "${blk_dev}${blk_suffix}4" "$config_mnt"
+mount "${blk_dev}${blk_suffix}4" "$rootfs_mnt"
+mount "${blk_dev}${blk_suffix}6" "$config_mnt"
 
 # Cleanup function: unmount everything when we exit (success or failure).
 # trap runs this function on EXIT — even if the script hits an error.
@@ -291,7 +310,7 @@ cleanup() {
     echo ""
     echo "Cleaning up mounts..."
     cd /
-    for d in sys proc dev; do
+    for d in sys proc dev mnt/arete-boot; do
         umount "$rootfs_mnt/$d" 2>/dev/null || true
     done
     umount "$source_mnt" 2>/dev/null || true
@@ -300,9 +319,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Extracting rootfs..."
+echo "Extracting rootfs into slot A..."
 tar -xzpf "$rootfs_tarball" -C "$rootfs_mnt"
 echo "rootfs extracted."
+mount "${blk_dev}${blk_suffix}3" "$boot_mnt"
 echo ""
 
 # =========================================================
@@ -485,7 +505,7 @@ echo ""
 #
 # How booting works on this switch:
 #   1. BIOS starts → loads GRUB from the MBR (first sector of disk)
-#   2. GRUB reads its config (grub.cfg) from /boot/grub/
+#   2. GRUB reads its config (grub.cfg) from ARETE-BOOT
 #   3. GRUB shows a menu: Arete NOS, ONIE, ONIE rescue, etc.
 #   4. GRUB loads the selected kernel + initramfs into memory
 #   5. GRUB hands off to the kernel → Linux boots
@@ -493,22 +513,22 @@ echo ""
 # grub-install does two things:
 #   1. Writes GRUB's boot code into the MBR of /dev/sda
 #      (the MBR is the first 512 bytes of the disk — BIOS reads it)
-#   2. Copies GRUB's modules into /boot/grub/ on the target partition
+#   2. Copies GRUB's modules into grub/ on ARETE-BOOT
 #
 # It runs inside a chroot of the new rootfs, so the switch boots the
 # image's GRUB, not whatever version ONIE carries. The chroot needs
-# /dev, /proc and /sys to find the disk and the filesystem under /boot.
+# /dev, /proc and /sys to find the disk and ARETE-BOOT's filesystem.
 #
 # grub-install flags:
 #   --target=i386-pc  legacy BIOS boot, as ONIE boots on the SN2410
-#   --boot-directory  where to put GRUB's files (the rootfs's /boot)
+#   --boot-directory  where to put GRUB's files (ARETE-BOOT)
 
 echo "=== Installing GRUB bootloader ==="
 
 for d in dev proc sys; do
     mount -o bind "/$d" "$rootfs_mnt/$d"
 done
-chroot "$rootfs_mnt" grub-install --target=i386-pc --boot-directory=/boot "$blk_dev"
+chroot "$rootfs_mnt" grub-install --target=i386-pc --boot-directory=/mnt/arete-boot "$blk_dev"
 for d in sys proc dev; do
     umount "$rootfs_mnt/$d"
 done
@@ -535,7 +555,8 @@ echo "GRUB $(chroot "$rootfs_mnt" grub-install --version | awk '{print $NF}') in
 #   "ONIE"      — chainloads ONIE's bootloader for reinstall/rescue
 #
 # kernel command line (the "linux" line):
-#   root=LABEL=ARETE-ROOT — tells the kernel which partition is /
+#   root=LABEL=ARETE-A — tells the kernel which partition is /
+#   arete.slot=a — which slot booted, for the upgrade tools
 #   overlaytmpfs=yes — Alpine's initramfs mounts that partition
 #     read-only at /media/root-ro and boots from an overlay with a
 #     tmpfs on top: writes under / last until the next reboot, and
@@ -573,7 +594,7 @@ if [ -f "$rootfs_mnt/boot/intel-ucode.img" ]; then
     echo "  Ucode:   intel-ucode.img (early microcode)"
 fi
 
-cat > "$rootfs_mnt/boot/grub/grub.cfg" << EOF
+cat > "$boot_mnt/grub/grub.cfg" << EOF
 # Arete NOS GRUB configuration
 # Generated by the Arete ONIE installer
 
@@ -598,10 +619,10 @@ fi
 
 # --- Arete NOS (default) ---
 menuentry "Arete NOS" {
-    # search finds the partition with label ARETE-ROOT and sets it
+    # search finds the partition with label ARETE-A and sets it
     # as GRUB's root device (where to find kernel files)
-    search --no-floppy --label --set=root ARETE-ROOT
-    linux /boot/$kernel_name root=LABEL=ARETE-ROOT rootfstype=ext4 overlaytmpfs=yes console=ttyS0,115200n8 quiet
+    search --no-floppy --label --set=root ARETE-A
+    linux /boot/$kernel_name root=LABEL=ARETE-A rootfstype=ext4 overlaytmpfs=yes arete.slot=a console=ttyS0,115200n8 quiet
     initrd ${ucode_img}/boot/$initrd_name
 }
 
@@ -648,8 +669,10 @@ echo ""
 echo "==========================================="
 echo "  Arete NOS installation complete."
 echo ""
-echo "  Root partition:   ARETE-ROOT (${blk_dev}${blk_suffix}3)"
-echo "  Config partition: ARETE-CONFIG (${blk_dev}${blk_suffix}4)"
+echo "  Boot partition:   ARETE-BOOT (${blk_dev}${blk_suffix}3)"
+echo "  Slot A (booting): ARETE-A (${blk_dev}${blk_suffix}4)"
+echo "  Slot B (empty):   ARETE-B (${blk_dev}${blk_suffix}5)"
+echo "  Config partition: ARETE-CONFIG (${blk_dev}${blk_suffix}6)"
 echo "  Config mount:     /mnt/config"
 echo "==========================================="
 echo ""

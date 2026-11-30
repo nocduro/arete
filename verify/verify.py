@@ -168,8 +168,8 @@ EXT4_FEATURES = {"has_journal", "ext_attr", "resize_inode", "dir_index", "filety
                  "64bit", "flex_bg", "sparse_super", "large_file", "huge_file", "uninit_bg",
                  "dir_nlink", "extra_isize"}
 
-# Written by the installer outside the image until GRUB moves to ARETE-BOOT.
-ROOTFS_UNCHECKED = ("./boot/grub/",)
+# The Arete partitions on the ONIE disk and their sizes in MiB.
+LAYOUT = {"ARETE-BOOT": 128, "ARETE-A": 3072, "ARETE-B": 3072, "ARETE-CONFIG": 2048}
 
 
 def rootfs_files(installer):
@@ -183,7 +183,7 @@ def rootfs_files(installer):
     with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
         for m in tar:
             name = "./" + m.name.removeprefix("./")
-            if (m.isfile() or m.islnk()) and not name.startswith(ROOTFS_UNCHECKED):
+            if m.isfile() or m.islnk():
                 files[name] = hashlib.md5(tar.extractfile(m).read()).hexdigest()
     return files
 
@@ -256,8 +256,13 @@ class Session:
         install = self.shell("cat /mnt/config/arete-install")
         self.check("install recorded the platform on the config partition",
                    f"ARETE_PLATFORM={SN2410_PLATFORM}" in install, install)
-        grub = self.shell("grep -c ONIE /boot/grub/grub.cfg")
-        self.check("grub.cfg has the ONIE entry", grub.isdigit() and int(grub) > 0, grub)
+        cmdline = self.shell("cat /proc/cmdline")
+        self.check("booted slot A", "root=LABEL=ARETE-A" in cmdline.split()
+                   and "arete.slot=a" in cmdline.split(), cmdline)
+        mounted = self.shell("grep -c ' /mnt/arete-boot ' /proc/mounts")
+        self.check("ARETE-BOOT is not mounted while running", mounted == "0", mounted)
+        grub = self.on_boot_partition("grep -c ONIE /mnt/arete-boot/grub/grub.cfg")
+        self.check("grub.cfg on ARETE-BOOT has the ONIE entry", grub.isdigit() and int(grub) > 0, grub)
         failed = set(self.shell("rc-status -a | awk '/stopped|crashed|failed/ {print $1}'").split())
         self.check("only the expected services failed", failed <= EXPECTED_FAILED_SERVICES,
                    " ".join(sorted(failed)))
@@ -282,6 +287,12 @@ class Session:
         self.check("ssh accepts the key from arete-config.txt", done.returncode == 0,
                    done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "")
 
+    def on_boot_partition(self, command):
+        """Run a command with ARETE-BOOT mounted read-only at /mnt/arete-boot."""
+        return self.shell("mkdir -p /mnt/arete-boot"
+                          " && mount -o ro $(findfs LABEL=ARETE-BOOT) /mnt/arete-boot"
+                          f" && {{ {command}; }}; umount /mnt/arete-boot")
+
     def ssh(self, command, timeout=120):
         """Run a command as root over ssh and return its stdout."""
         done = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ssh_port), "-o", "BatchMode=yes",
@@ -296,8 +307,7 @@ class Session:
         installed = {}
         for line in listing.splitlines():
             digest, name = line.split(None, 1)
-            if not name.startswith(ROOTFS_UNCHECKED):
-                installed[name] = digest
+            installed[name] = digest
         image = rootfs_files(self.installer)
         changed = sorted(n for n in image.keys() & installed.keys() if image[n] != installed[n])
         added = sorted(installed.keys() - image.keys())
@@ -348,14 +358,28 @@ def run_scenarios(installer, results):
         session.phase = "install"
         session.onie_install()
         session.boot_checks()
-        disks = session.shell("for l in ONIE-BOOT ARETE-ROOT; do p=$(findfs LABEL=$l | cut -d/ -f3);"
-                              " ls -d /sys/block/*/$p | cut -d/ -f4; done")
+        labels = ["ONIE-BOOT", *LAYOUT]
+        parts = session.shell(f"for l in {' '.join(labels)}; do p=$(findfs LABEL=$l | cut -d/ -f3);"
+                              " d=$(ls -d /sys/block/*/$p | cut -d/ -f4);"
+                              " echo $l $d $(($(cat /sys/block/$d/$p/size) / 2048)); done")
+        found = {f[0]: f[1:] for f in (line.split() for line in parts.splitlines()) if len(f) == 3}
         # The guest kernel may name the disks in either order, so compare
         # parents rather than expect sdb.
         session.check("Arete is installed on the ONIE disk, not the blank one",
-                      len(disks.split()) == 2 and len(set(disks.split())) == 1, disks)
+                      len(found) == len(labels) and len({d for d, _ in found.values()}) == 1, parts)
+        session.check("partition sizes match the layout",
+                      all(found.get(label, [None, None])[1] == str(size) for label, size in LAYOUT.items()),
+                      parts)
+        # grub-install hardcodes the partition number of its own files
+        # into the core in the MBR when they are on the same disk.
+        boot_dev = session.shell("findfs LABEL=ARETE-BOOT")
+        session.check("ARETE-BOOT is partition 3, where GRUB's core looks", boot_dev.endswith("3"), boot_dev)
         session.installed_rootfs_matches_image()
-        for label in ("ARETE-ROOT", "ARETE-CONFIG"):
+        mountpoints = session.shell("for d in mnt/config mnt/arete-boot; do"
+                                    " [ -d /media/root-ro/$d ] && echo $d; done")
+        session.check("the image ships its own mount points",
+                      mountpoints.split() == ["mnt/config", "mnt/arete-boot"], mountpoints)
+        for label in LAYOUT:
             features = set(session.shell(f"dumpe2fs -h $(findfs LABEL={label}) 2>/dev/null"
                                          " | sed -n 's/^Filesystem features: *//p'").split())
             # needs_recovery only means mounted with an active journal.
@@ -386,7 +410,7 @@ def run_scenarios(installer, results):
         session.check_identity_kept(host_key, cert)
 
         session.phase = "apk"
-        grub_cfg = session.shell("md5sum /boot/grub/grub.cfg")
+        grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
         # Upgrade when the mirror has a newer intel-ucode; otherwise reinstall
         # the current one. An image's own version eventually leaves the
         # mirror, so "fix" alone stops writing /boot as the image ages.
@@ -396,9 +420,9 @@ def run_scenarios(installer, results):
                               timeout=300)
         session.check("apk rewrites intel-ucode in /boot", fixed.endswith("rc=0"),
                       fixed.splitlines()[-1] if fixed else "")
-        session.check("grub's trigger ran and left grub.cfg alone",
+        session.check("grub's trigger ran and left grub.cfg on ARETE-BOOT alone",
                       re.search(r"Executing grub-\S+\.trigger", fixed) is not None
-                      and session.shell("md5sum /boot/grub/grub.cfg") == grub_cfg,
+                      and session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg,
                       fixed)
         added = session.shell("apk --no-progress add tree 2>&1; echo rc=$?", timeout=300)
         session.check("apk add succeeds on the read-only root", added.endswith("rc=0"),

@@ -52,7 +52,7 @@ echo ""
 # --- Confirm ---
 
 echo "This will ERASE and reinstall Arete NOS."
-echo "The root partition is erased; the config partition (/mnt/config) is kept."
+echo "Both OS slots are erased; the config partition (/mnt/config) is kept."
 printf "Type 'reinstall' to confirm: "
 read -r answer
 if [ "$answer" != "reinstall" ]; then
@@ -92,15 +92,12 @@ umount "$ONIE_MOUNT" 2>/dev/null || true
 # --- Boot ONIE once ---
 # grub-reboot sets next_entry in grubenv so GRUB boots ONIE
 # on the next reboot only, then reverts to Arete. Our grub.cfg
-# has load_env/save_env support for this.
-#
-# / is an overlay over the read-only root partition, so a write to
-# /boot/grub/grubenv would never reach the disk GRUB reads. Write it
-# on the root partition itself, mounted at /media/root-ro.
+# has load_env/save_env support for this. grubenv lives on
+# ARETE-BOOT, which is mounted only for this write.
 
-mount -o remount,rw /media/root-ro
-grub-reboot --boot-directory=/media/root-ro/boot "ONIE"
-mount -o remount,ro /media/root-ro
+mount /mnt/arete-boot
+grub-reboot --boot-directory=/mnt/arete-boot "ONIE"
+umount /mnt/arete-boot
 echo "GRUB set to boot ONIE (one-time)"
 
 echo ""
