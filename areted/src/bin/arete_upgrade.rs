@@ -9,7 +9,6 @@ use std::process::{Command, ExitCode};
 
 use areted::upgrade::image::Trust;
 use areted::upgrade::keys::{self, TrustedKey};
-use areted::upgrade::slot::Slot;
 use areted::upgrade::stage::{self, StageError, UpgradePaths, activate};
 use areted::upgrade::state::State;
 
@@ -153,55 +152,23 @@ fn run_status(paths: &UpgradePaths) -> ExitCode {
         }
     };
     println!("State:   {}", status.state);
-    for (slot, record) in [(Slot::A, &status.a), (Slot::B, &status.b)] {
-        let mut notes = Vec::new();
-        if status.booted.slot == slot {
-            notes.push("running");
-        }
-        let active = status.env.get("slot_active") == Some("b");
-        if (slot == Slot::B) == active {
-            notes.push("active");
-        }
-        let held = match record {
-            Some(r) => format!(
-                "build {} ({})",
-                r.build_id,
-                r.signed_by
-                    .as_deref()
-                    .map_or("signature not checked".to_string(), |k| format!(
-                        "signed by key {k}"
-                    ))
-            ),
-            None => "no complete image".to_string(),
-        };
-        let notes = if notes.is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", notes.join(", "))
-        };
-        println!("{slot}: {held}{notes}");
-    }
     let other = status.booted.slot.other();
-    let other_record = if other == Slot::A {
-        &status.a
-    } else {
-        &status.b
-    };
+    println!("{}: running", status.booted.slot);
+    println!(
+        "{other}: {}",
+        if status.other_holds_image {
+            "holds an image"
+        } else {
+            "no image"
+        }
+    );
     match status.state {
         State::Steady { .. } | State::Armed { .. } => {
-            println!(
-                "FILE:    would replace {other}{}",
-                other_record.as_ref().map_or(String::new(), |r| format!(
-                    " (build {}, your rollback target)",
-                    r.build_id
-                ))
-            );
-            match other_record {
-                Some(r) => println!(
-                    "--activate: would boot {other} (build {}) once as a trial",
-                    r.build_id
-                ),
-                None => println!("--activate: nothing to boot; stage an image first"),
+            println!("FILE:    would replace {other}");
+            if status.other_holds_image {
+                println!("--activate: would boot {other} once as a trial");
+            } else {
+                println!("--activate: nothing to boot; stage an image first");
             }
         }
         _ => println!("FILE, --activate: refused in this state"),
@@ -263,9 +230,9 @@ fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> Exit
             "stage",
             Ok(format!(
                 "staged build {} in {}{}",
-                staged.record.build_id,
+                staged.build_id,
                 staged.slot,
-                if staged.record.signed_by.is_none() {
+                if staged.signed_by.is_none() {
                     " (signature not checked)"
                 } else {
                     ""
@@ -287,8 +254,8 @@ fn run_activate(paths: &UpgradePaths) -> ExitCode {
             paths,
             "activate",
             Ok(format!(
-                "rebooting from {} into build {} in {} for one trial boot",
-                activated.from_build, activated.record.build_id, activated.slot
+                "rebooting from {} into {} for one trial boot",
+                activated.from_build, activated.slot
             )),
         ),
         Err(e) => report(paths, "activate", Err(e)),

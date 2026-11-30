@@ -30,11 +30,11 @@
 //! | `slot_try` | grubenv | activate sets; GRUB clears before the trial boot; stage unsets | no trial |
 //! | `next_entry` | grubenv | arete-reinstall (`grub-reboot`); GRUB clears | a normal boot |
 //! | `arete.slot`, `arete.trial` | kernel command line, from grub.cfg via slot.cfg | GRUB | not an A/B boot: everything refuses |
-//! | slot record | `/mnt/config/upgrade/slot-<a or b>.json` | stage; the installer writes A's and removes B's | the slot holds no whole image |
+//! | the slot holds a whole image | the slot's filesystem label, `ARETE-A` or `ARETE-B` | the installer (A); stage, as its last write | GRUB cannot find the slot; --activate refuses |
 //! | log | `/mnt/config/arete-upgrade.log`, appended | arete-upgrade; the installer | nothing: report only |
 //! | `onie_nos_mode` | ONIE's grubenv on ONIE-BOOT | installer | ONIE thinks no OS is installed |
 //!
-//! grubenv and the records are the truth; the log is a report and is
+//! grubenv and the labels are the truth; the log is a report and is
 //! never read to decide anything.
 //!
 //! # States
@@ -44,7 +44,7 @@
 //!
 //! | State | stage FILE | --activate |
 //! |---|---|---|
-//! | Steady: running the active slot | writes the other slot | boots the other slot once, if it has a record |
+//! | Steady: running the active slot | writes the other slot | boots the other slot once, if it has its label |
 //! | Armed: the next boot tries the other slot | unsets `slot_try`, then writes | sets `slot_try` again |
 //! | Trial: an unconfirmed trial boot | refused | refused |
 //! | OffActive: running the inactive slot, not as a trial | refused | refused |
@@ -58,9 +58,11 @@
 //!
 //! # Rules
 //!
-//! - **A record means a whole image.** Staging removes the target's
-//!   record before touching its partition and writes it only after the
-//!   files are synced and unmounted. The installer removes slot B's.
+//! - **A label means a whole image.** Staging formats the target
+//!   without a label and labels it only after the files are synced and
+//!   unmounted. The installer formats slot B without one. GRUB and the
+//!   kernel find a slot by its label, so a half-written slot is never
+//!   booted.
 //! - **grubenv last.** Every grubenv change is a whole-block atomic
 //!   replace ([`grubenv::write`]), done after everything it points at.
 //! - **The trial clears before it boots.** GRUB clears `slot_try`

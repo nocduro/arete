@@ -1,6 +1,6 @@
 //! Staging and activation: write a verified image into the slot that
 //! is not running, then boot it once. Follows the rules in the module
-//! doc of [`super`]: a record means a whole image, grubenv last, never
+//! doc of [`super`]: a label means a whole image, grubenv last, never
 //! write the slot the next reboot goes to. A staged slot is ready, not
 //! pending: [`activate`] sets `slot_try` just before the reboot, so an
 //! unplanned reboot never boots a staged image by surprise.
@@ -10,14 +10,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 
 use super::grubenv::{self, GrubEnvError};
 use super::image::{self, ImageError, Trust, VerifiedImage};
 use super::slot::{self, Booted, Slot};
 use super::state::{self, State};
-use crate::persist::atomic_write;
 
 /// The ext4 features every slot gets, whichever mkfs makes it: what
 /// ONIE's e2fsprogs 1.42 makes by default (onie/install.sh, section 6).
@@ -48,11 +46,6 @@ impl UpgradePaths {
         self.path("proc/cmdline")
     }
 
-    /// Upgrade state on the config partition.
-    pub fn upgrade_dir(&self) -> PathBuf {
-        self.path("mnt/config/upgrade")
-    }
-
     /// The upgrade log: one line per action, for people to read.
     pub fn log(&self) -> PathBuf {
         self.path("mnt/config/arete-upgrade.log")
@@ -61,12 +54,6 @@ impl UpgradePaths {
     /// The upgrade lock, shared with arete-reinstall.
     pub fn lock(&self) -> PathBuf {
         self.path("run/arete-upgrade.lock")
-    }
-
-    /// The record that `slot` holds a complete image.
-    pub fn record(&self, slot: Slot) -> PathBuf {
-        self.upgrade_dir()
-            .join(format!("slot-{}.json", slot.name()))
     }
 
     /// Where the target slot is mounted while it is written.
@@ -97,16 +84,6 @@ impl UpgradePaths {
     }
 }
 
-/// What a completion record says about a slot.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SlotRecord {
-    pub build_id: String,
-    pub config_version: u32,
-    /// The key that signed the image; `None` if staged with the
-    /// signature check skipped.
-    pub signed_by: Option<String>,
-}
-
 fn run(command: &mut Command) -> Result<String, StageError> {
     let name = format!("{command:?}");
     let output = command.output().context(SpawnSnafu {
@@ -122,12 +99,23 @@ fn run(command: &mut Command) -> Result<String, StageError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Make an empty ext4 filesystem labelled `label` on `device`.
-fn mkfs(device: &Path, label: &str) -> Result<(), StageError> {
+/// Make an empty, unlabelled ext4 filesystem on `device`.
+fn mkfs(device: &Path) -> Result<(), StageError> {
     run(Command::new("mkfs.ext4")
-        .args(["-F", "-q", "-L", label, "-O", EXT4_FEATURES])
+        .args(["-F", "-q", "-O", EXT4_FEATURES])
         .arg(device))
     .map(drop)
+}
+
+/// Set the filesystem label of `device`.
+fn set_label(device: &Path, label: &str) -> Result<(), StageError> {
+    run(Command::new("e2label").arg(device).arg(label)).map(drop)
+}
+
+/// Return whether `device` holds a whole image of `slot`: its
+/// filesystem carries the slot's label.
+fn holds_image(device: &Path, slot: Slot) -> bool {
+    run(Command::new("e2label").arg(device)).is_ok_and(|label| label == slot.label())
 }
 
 /// Mount `device` at `dir` with mount options (`-o`), if any.
@@ -215,7 +203,10 @@ fn sync() -> Result<(), StageError> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Staged {
     pub slot: Slot,
-    pub record: SlotRecord,
+    pub build_id: String,
+    /// The key that signed the image; `None` if staged with the
+    /// signature check skipped.
+    pub signed_by: Option<String>,
 }
 
 /// Verify the image at `image_path` and write it into the slot that is
@@ -242,36 +233,26 @@ pub fn stage(paths: &UpgradePaths, image_path: &Path, trust: Trust) -> Result<St
     })?;
 
     let device = other_slot_device(booted.slot)?;
-    let record =
-        write_slot(paths, &image, target, &device).map_err(|source| StageError::Erased {
-            slot: target,
-            source: Box::new(source),
-        })?;
+    write_slot(paths, &image, target, &device).map_err(|source| StageError::Erased {
+        slot: target,
+        source: Box::new(source),
+    })?;
     Ok(Staged {
         slot: target,
-        record,
+        build_id: image.manifest.build_id.clone(),
+        signed_by: image.signed_by.clone(),
     })
 }
 
-/// Erase `target` and write the image into it, then record it.
+/// Erase `target`, write the image into it, and label it last.
 fn write_slot(
     paths: &UpgradePaths,
     image: &VerifiedImage,
     target: Slot,
     device: &Path,
-) -> Result<SlotRecord, StageError> {
-    match std::fs::remove_file(paths.record(target)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e).context(WriteSnafu {
-                path: paths.record(target),
-            });
-        }
-    }
-    sync()?;
+) -> Result<(), StageError> {
     unmount_stale(&paths.slot_mount())?;
-    mkfs(device, target.label())?;
+    mkfs(device)?;
     // Setuid bits and device nodes stay inert while the slot is written.
     mount(device, &paths.slot_mount(), &["nosuid", "nodev"])?;
     let extracted = extract_rootfs(image, &paths.slot_mount());
@@ -280,24 +261,13 @@ fn write_slot(
     extracted?;
     synced?;
     unmounted?;
-
-    let record = SlotRecord {
-        build_id: image.manifest.build_id.clone(),
-        config_version: image.manifest.config_version,
-        signed_by: image.signed_by.clone(),
-    };
-    let json = serde_json::to_vec_pretty(&record).expect("a SlotRecord serializes");
-    atomic_write(&paths.record(target), &json, 0o644).context(WriteSnafu {
-        path: paths.record(target),
-    })?;
-    Ok(record)
+    set_label(device, target.label())
 }
 
 /// What [`activate`] set up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activated {
     pub slot: Slot,
-    pub record: SlotRecord,
     /// The running build.
     pub from_build: String,
 }
@@ -308,7 +278,10 @@ pub fn activate(paths: &UpgradePaths) -> Result<Activated, StageError> {
     let booted = read_booted(paths)?;
     let _lock = lock(paths)?;
     let target = booted.slot.other();
-    let staged = record(paths, target).context(NothingStagedSnafu { slot: target })?;
+    ensure!(
+        holds_image(&other_slot_device(booted.slot)?, target),
+        NothingStagedSnafu { slot: target }
+    );
     let from_build = paths.build_id().context(NoBuildIdSnafu)?;
 
     with_grubenv(paths, |env| {
@@ -327,7 +300,6 @@ pub fn activate(paths: &UpgradePaths) -> Result<Activated, StageError> {
     })?;
     Ok(Activated {
         slot: target,
-        record: staged,
         from_build,
     })
 }
@@ -405,14 +377,13 @@ pub fn log_tail(paths: &UpgradePaths, n: usize) -> Vec<String> {
 }
 
 /// Where the switch stands: how it booted, grubenv, the derived state
-/// and both slots' records.
+/// and whether the other slot holds an image.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub booted: Booted,
     pub env: grubenv::GrubEnv,
     pub state: State,
-    pub a: Option<SlotRecord>,
-    pub b: Option<SlotRecord>,
+    pub other_holds_image: bool,
 }
 
 /// Read the current [`Status`].
@@ -423,8 +394,7 @@ pub fn status(paths: &UpgradePaths) -> Result<Status, StageError> {
         booted,
         state: state::derive(booted, &env),
         env,
-        a: record(paths, Slot::A),
-        b: record(paths, Slot::B),
+        other_holds_image: holds_image(&other_slot_device(booted.slot)?, booted.slot.other()),
     })
 }
 
@@ -440,12 +410,6 @@ fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
 fn read_grubenv(paths: &UpgradePaths) -> Result<grubenv::GrubEnv, StageError> {
     ensure!(is_mounted(&paths.boot_mount())?, BootNotMountedSnafu);
     Ok(grubenv::read(&paths.grubenv()).unwrap_or_default())
-}
-
-/// Return the completion record for `slot`, if it holds a whole image.
-pub fn record(paths: &UpgradePaths, slot: Slot) -> Option<SlotRecord> {
-    let data = std::fs::read(paths.record(slot)).ok()?;
-    serde_json::from_slice(&data).ok()
 }
 
 /// Extract the rootfs member of the verified file into `dir`.

@@ -281,12 +281,15 @@ ext4_features="$ext4_features,extra_isize"
 
 echo "=== Formatting filesystems ==="
 
-# Slot B is formatted too: a recreated partition still holds its old
-# data, and a stale image there must never be bootable.
-for part in 3:ARETE-BOOT 4:ARETE-A 5:ARETE-B; do
+for part in 3:ARETE-BOOT 4:ARETE-A; do
     echo "  ${blk_dev}${blk_suffix}${part%%:*} -> ${part#*:} (ext4)"
     mkfs.ext4 -F -L "${part#*:}" -O "$ext4_features" -q "${blk_dev}${blk_suffix}${part%%:*}"
 done
+# Slot B is formatted without a label: a recreated partition still holds
+# its old data, and a slot without its label is never booted (a slot
+# gets its label only once it holds a whole image).
+echo "  ${blk_dev}${blk_suffix}5 -> slot B, empty and unlabelled (ext4)"
+mkfs.ext4 -F -O "$ext4_features" -q "${blk_dev}${blk_suffix}5"
 
 if [ "$config_kept" = yes ]; then
     # e2fsck -p exits 1 when it fixed something; above 1 is an error.
@@ -343,10 +346,6 @@ cleanup() {
     umount "$rootfs_mnt" 2>/dev/null || true
 }
 trap cleanup EXIT
-
-# Forget what the previous install's slots held: both are formatted
-# above.
-rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json"
 
 echo "Extracting rootfs into slot A..."
 tar -xzpf "$rootfs_tarball" -C "$rootfs_mnt"
@@ -605,18 +604,6 @@ EOF
 
 echo "Install metadata written to /mnt/config/arete-install"
 
-# Record slot A as holding this whole image, so arete-upgrade can roll
-# back to it. The record says what manifest.json says; ONIE does not
-# check the signature (signed_by null).
-mkdir -p "$config_mnt/upgrade"
-cat > "$config_mnt/upgrade/slot-a.json" << EOF
-{
-  "build_id": "$build_id",
-  "config_version": $config_version,
-  "signed_by": null
-}
-EOF
-echo "Slot A recorded as build $build_id"
 echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') install ok: build $build_id in ARETE-A" >> "$config_mnt/arete-upgrade.log"
 
 # Tell ONIE a NOS is installed, as ONIE's own demo NOS installer does.

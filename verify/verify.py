@@ -254,6 +254,16 @@ EXT4_FEATURES = {"has_journal", "ext_attr", "resize_inode", "dir_index", "filety
 
 # The Arete partitions on the ONIE disk and their sizes in MiB.
 LAYOUT = {"ARETE-BOOT": 128, "ARETE-A": 3072, "ARETE-B": 3072, "ARETE-CONFIG": 2048}
+PARTITION = {"ARETE-BOOT": 3, "ARETE-A": 4, "ARETE-B": 5, "ARETE-CONFIG": 6}
+
+
+def dev(name):
+    """A shell expression for an Arete partition's device, found from ARETE-BOOT (partition 3).
+
+    Slot B has no label until it holds a whole image, so slots are
+    addressed by partition number.
+    """
+    return f"$(findfs LABEL=ARETE-BOOT | sed 's/3$/{PARTITION[name]}/')"
 
 
 # The installer payload's members, in order. manifest.json lists the
@@ -493,8 +503,9 @@ class Session:
                           " mount -o remount,ro /mnt/arete-boot")
 
     def copy_a_into_b(self):
-        copied = self.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
-                            " && cp -a /media/root-ro/. /tmp/b/ && echo copied; umount /tmp/b", timeout=300)
+        copied = self.shell(f"mkdir -p /tmp/b && mount {dev('ARETE-B')} /tmp/b"
+                            " && cp -a /media/root-ro/. /tmp/b/ && echo copied; umount /tmp/b"
+                            f" && e2label {dev('ARETE-B')} ARETE-B", timeout=300)
         self.check("slot A's image copied into slot B", copied == "copied", copied)
 
     def write_newer_config(self):
@@ -590,7 +601,7 @@ class Session:
 
     def on_slot_b(self, command):
         """Run a command with ARETE-B mounted read-only at /tmp/b."""
-        return self.shell("mkdir -p /tmp/b && mount -o ro $(findfs LABEL=ARETE-B) /tmp/b"
+        return self.shell(f"mkdir -p /tmp/b && mount -o ro {dev('ARETE-B')} /tmp/b"
                           f" && {{ {command}; }}; umount /tmp/b", timeout=120)
 
     def upgrade(self, args, timeout=300):
@@ -613,8 +624,9 @@ def install_scenario(session):
     session.onie_install()
     session.boot_checks()
     labels = ["ONIE-BOOT", *LAYOUT]
-    parts = session.shell(f"for l in {' '.join(labels)}; do p=$(findfs LABEL=$l | cut -d/ -f3);"
-                          " d=$(ls -d /sys/block/*/$p | cut -d/ -f4);"
+    devices = " ".join(f"{name}={dev(name)}" for name in LAYOUT)
+    parts = session.shell(f"for e in ONIE-BOOT=$(findfs LABEL=ONIE-BOOT) {devices}; do l=${{e%%=*}};"
+                          " p=$(basename ${e#*=}); d=$(ls -d /sys/block/*/$p | cut -d/ -f4);"
                           " echo $l $d $(($(cat /sys/block/$d/$p/size) / 2048)); done")
     found = {f[0]: f[1:] for f in (line.split() for line in parts.splitlines()) if len(f) == 3}
     # The guest kernel may name the disks in either order, so compare
@@ -634,7 +646,7 @@ def install_scenario(session):
     session.check("the image ships its own mount points",
                   mountpoints.split() == ["mnt/config", "mnt/arete-boot", "mnt/slot"], mountpoints)
     for label in LAYOUT:
-        features = set(session.shell(f"dumpe2fs -h $(findfs LABEL={label}) 2>/dev/null"
+        features = set(session.shell(f"dumpe2fs -h {dev(label)} 2>/dev/null"
                                      " | sed -n 's/^Filesystem features: *//p'").split())
         # needs_recovery only means mounted with an active journal.
         features.discard("needs_recovery")
@@ -645,11 +657,11 @@ def install_scenario(session):
                              " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
     session.check("ONIE knows a NOS is installed (onie_nos_mode=yes)",
                   "onie_nos_mode=yes" in onie_env.split(), onie_env)
-    # --status parses the records, so a malformed one reads as missing.
+    labels_now = session.shell("; ".join(f"e2label {dev(name)}" for name in LAYOUT))
+    session.check("every partition but slot B has its label",
+                  labels_now.split("\n") == ["ARETE-BOOT", "ARETE-A", "", "ARETE-CONFIG"], repr(labels_now))
     status = session.shell("arete-upgrade --status")
-    session.check("the install records slot A as this build, and slot B as empty",
-                  f"ARETE-A: build {build_id_of(session.installer)} " in status
-                  and "ARETE-B: no complete image" in status, status)
+    session.check("--status: slot B holds no image", "ARETE-B: no image" in status, status)
     session.check("--status shows the install in the log",
                   f"install ok: build {build_id_of(session.installer)} in ARETE-A" in status, status)
     run.host_key, run.cert = session.ssh_host_key(), session.tls_cert()
@@ -704,6 +716,14 @@ def slot_try_active_scenario(session):
     session.check("GRUB cleared slot_try=a", "slot_try=" in left, " ".join(left))
     status = session.shell("arete-upgrade --status")
     session.check("--status: steady on A", "steady on ARETE-A" in status, status)
+
+
+def unlabelled_slot_scenario(session):
+    """slot_try=b with slot B unlabelled, as after an install or a cut mid-write: A boots."""
+    session.boot_checks()
+    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b")
+    session.reboot()
+    session.boot_checks(slot="a", trial="0")
 
 
 def onie_then_trial_scenario(session):
@@ -784,15 +804,14 @@ def reinstall_scenario(session):
     session.boot_checks()
     tag = str(time.monotonic_ns())
     session.shell(f"echo {tag} > /mnt/config/verify-marker")
-    session.shell("echo '{\"build_id\": \"stale\", \"config_version\": 1, \"signed_by\": null}'"
-                  " > /mnt/config/upgrade/slot-b.json")
+    session.shell(f"e2label {dev('ARETE-B')} ARETE-B")
     session.reinstall()
     session.onie_install(from_usb=False)
     session.boot_checks()
     marker = session.shell("cat /mnt/config/verify-marker 2>/dev/null")
     session.check("config partition kept across reinstall", marker == tag, marker or "marker gone")
-    stale = session.shell("ls /mnt/config/upgrade/slot-b.json 2>&1")
-    session.check("reinstall forgets the old slot B record", "No such file" in stale, stale)
+    label = session.shell(f"e2label {dev('ARETE-B')}")
+    session.check("reinstall leaves slot B without its label", label == "", label)
     session.check_identity_kept(session.run.host_key, session.run.cert)
 
 
@@ -809,13 +828,13 @@ def upgrade_scenario(session):
     session.check("arete-upgrade stages the image", code == 0 and f"staged build {build} in ARETE-B" in out, out)
     session.check("staging sets no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()),
                   " ".join(session.grubenv()))
-    record = session.shell("cat /mnt/config/upgrade/slot-b.json")
-    session.check("slot B has a completion record for the build", f'"build_id": "{build}"' in record, record)
-    session.shell("mkdir -p /tmp/b && mount -o ro $(findfs LABEL=ARETE-B) /tmp/b")
+    label = session.shell(f"e2label {dev('ARETE-B')}")
+    session.check("slot B is labelled once written", label == "ARETE-B", label)
+    session.shell(f"mkdir -p /tmp/b && mount -o ro {dev('ARETE-B')} /tmp/b")
     session.installed_rootfs_matches_image("/tmp/b", "slot B")
     session.shell("umount /tmp/b")
     session.installed_rootfs_matches_image()
-    features = set(session.shell("dumpe2fs -h $(findfs LABEL=ARETE-B) 2>/dev/null"
+    features = set(session.shell(f"dumpe2fs -h {dev('ARETE-B')} 2>/dev/null"
                                  " | sed -n 's/^Filesystem features: *//p'").split()) - {"needs_recovery"}
     session.check("slot B has the pinned ext4 features", features == EXT4_FEATURES, " ".join(sorted(features)))
 
@@ -851,9 +870,7 @@ def upgrade_during_trial_scenario(session):
     code, out = session.upgrade("--activate")
     session.check("--activate during the trial is refused (rc 2)",
                   code == 2 and "activating refused" in out, f"rc={code} {out}")
-    record = session.shell("cat /mnt/config/upgrade/slot-a.json")
-    session.check("slot A's record kept", f'"build_id": "{build}"' in record, record)
-    session.shell("mkdir -p /tmp/a && mount -o ro $(findfs LABEL=ARETE-A) /tmp/a")
+    session.shell(f"mkdir -p /tmp/a && mount -o ro {dev('ARETE-A')} /tmp/a")
     session.installed_rootfs_matches_image("/tmp/a", "slot A")
     session.shell("umount /tmp/a")
 
@@ -861,7 +878,7 @@ def upgrade_during_trial_scenario(session):
 def upgrade_refused_scenario(session):
     """A tampered image and one signed by an unknown key leave slot B and grubenv alone."""
     session.boot_checks()
-    marker = session.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
+    marker = session.shell(f"mkdir -p /tmp/b && mount {dev('ARETE-B')} /tmp/b"
                            " && echo kept > /tmp/b/verify-marker && echo written; umount /tmp/b")
     session.check("marker written into slot B", marker == "written", marker)
     for name, why in (("tampered.bin", "does not match its sha256"),
@@ -889,8 +906,6 @@ def upgrade_refused_scenario(session):
     session.check("--dangerous-skip-signature stages the other key's image with a warning",
                   code == 0 and "WARNING: not checking the signature" in out and "signature not checked" in out,
                   f"rc={code} {out}")
-    record = session.shell("cat /mnt/config/upgrade/slot-b.json")
-    session.check("its record says it was not signature-checked", '"signed_by": null' in record, record)
 
 
 def upgrade_power_cut_scenario(session):
@@ -909,16 +924,16 @@ def upgrade_power_cut_scenario(session):
         if not writing:
             time.sleep(0.2)
     session.check("slot B was being written when the power went", writing)
-    record = session.ssh("ls /mnt/config/upgrade/slot-b.json 2>&1")
-    session.check("the old record is gone while slot B is written", "No such file" in record, record)
+    label = session.ssh(f"e2label {dev('ARETE-B')}").strip()
+    session.check("slot B has no label while it is written", label == "", label)
     env = session.ssh(f"grub-editenv {GRUBENV} list").split()
     session.check("slot_try is unset while slot B is written",
                   "slot_active=a" in env and not any(v.startswith("slot_try=b") for v in env), " ".join(env))
     session.vm.stop()
     session.vm.start()
     session.boot_checks()
-    record = session.shell("ls /mnt/config/upgrade/slot-b.json 2>&1")
-    session.check("no completion record for the half-written slot", "No such file" in record, record)
+    label = session.shell(f"e2label {dev('ARETE-B')}")
+    session.check("the half-written slot B has no label", label == "", label)
     code, out = session.upgrade("--activate")
     session.check("--activate refuses the half-written slot", code == 2 and "holds no complete image" in out,
                   f"rc={code} {out}")
@@ -950,6 +965,7 @@ SCENARIOS = [
     ("reboot", reboot_scenario),
     ("slot-try", slot_try_scenario),
     ("slot-try-active", slot_try_active_scenario),
+    ("unlabelled-slot", unlabelled_slot_scenario),
     ("onie-then-trial", onie_then_trial_scenario),
     ("grubenv-nonsense", damaged_grubenv_scenario(f"grub-editenv {GRUBENV} set slot_try=zzz slot_active=zzz")),
     ("grubenv-random", damaged_grubenv_scenario(f"head -c 1024 /dev/urandom > {GRUBENV}")),
