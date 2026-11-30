@@ -112,6 +112,7 @@ pub trait Host {
     /// Make an empty ext4 filesystem labelled `label` on `device`.
     fn mkfs(&mut self, device: &Path, label: &str) -> Result<(), StageError>;
     fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
+    fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
     fn umount(&mut self, dir: &Path) -> Result<(), StageError>;
     /// Return whether a filesystem is mounted at `dir`.
     fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError>;
@@ -153,6 +154,10 @@ impl Host for System {
 
     fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
         run(Command::new("mount").arg(device).arg(dir)).map(drop)
+    }
+
+    fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
+        run(Command::new("mount").args(["-o", "ro"]).arg(device).arg(dir)).map(drop)
     }
 
     fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
@@ -428,13 +433,15 @@ fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
     slot::booted(&cmdline).context(NotBootedFromSlotSnafu)
 }
 
+/// Mount ARETE-BOOT read-only and return its grubenv; a damaged block
+/// reads as empty.
 fn read_grubenv(paths: &UpgradePaths, host: &mut dyn Host) -> Result<grubenv::GrubEnv, StageError> {
-    let mut read = None;
-    with_grubenv(paths, host, |env| {
-        read = Some(env.clone());
-        Ok(false)
-    })?;
-    Ok(read.unwrap_or_default())
+    let device = host.device_of("ARETE-BOOT")?;
+    unmount_stale(host, &paths.boot_mount())?;
+    host.mount_read_only(&device, &paths.boot_mount())?;
+    let env = grubenv::read(&paths.grubenv()).unwrap_or_default();
+    host.umount(&paths.boot_mount())?;
+    Ok(env)
 }
 
 /// Return the completion record for `slot`, if it holds a whole image.
@@ -577,6 +584,11 @@ mod tests {
                 }
             );
             self.mounted.push(dir.to_owned());
+            Ok(())
+        }
+        fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError> {
+            self.mount(device, dir)?;
+            self.calls.last_mut().unwrap().push_str(" ro");
             Ok(())
         }
         fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
@@ -730,6 +742,20 @@ mod tests {
         assert!(matches!(err, StageError::Command { .. }), "{err}");
         assert_eq!(host.calls.last().map(String::as_str), Some("umount"));
         assert_eq!(record(&paths, Slot::B), None);
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
+    fn status_mounts_arete_boot_read_only() {
+        let signer = signer();
+        let (paths, _) = scratch("status", "a", &signer);
+        let mut host = FakeHost::default();
+        let status = status(&paths, &mut host).unwrap();
+        assert_eq!(status.state, State::Steady { active: Slot::A });
+        assert_eq!(
+            host.calls,
+            ["device_of ARETE-BOOT", "mount /dev/ARETE-BOOT ro", "umount"]
+        );
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 
