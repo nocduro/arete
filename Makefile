@@ -113,8 +113,11 @@ $(STAMPS)/kernel: $(KERNEL_SRC) | $(STAMPS)
 # -f: make is the freshness checker. areted builds from ../../areted,
 # which is outside source=, so without -f abuild sees the existing
 # $pkgver-r$pkgrel.apk and skips ("Package is up to date").
+# CARGO_HOME: abuild defaults it to its tmpdir, which it deletes after
+# every build, so each build would download every crate again.
 $(STAMPS)/areted: $(ARETED_SRC) | $(STAMPS)
-	cd packages/areted && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) abuild -f -r
+	cd packages/areted && REPODEST=$(REPODEST) SRCDEST=$(SRCDEST) \
+		CARGO_HOME=$(OUT)/cargo abuild -f -r
 	touch $@
 
 $(ROOTFS_TARBALL): $(STAMPS)/kernel $(STAMPS)/firmware $(STAMPS)/areted \
