@@ -1,13 +1,9 @@
 //! Staging and activation: write a verified image into the slot that
-//! is not running, then boot it once.
-//!
-//! Order matters for a power cut at any point. The target slot's
-//! completion record is removed before its partition is touched and
-//! written only after the new files are synced and unmounted, so a
-//! record always means a whole image. Staging never touches grubenv:
-//! a staged slot is ready, not pending. [`activate`] sets `slot_try`
-//! just before the reboot, so an unplanned reboot never boots a staged
-//! image by surprise.
+//! is not running, then boot it once. Follows the rules in the module
+//! doc of [`super`]: a record means a whole image, grubenv last, never
+//! write the slot the next reboot goes to. A staged slot is ready, not
+//! pending: [`activate`] sets `slot_try` just before the reboot, so an
+//! unplanned reboot never boots a staged image by surprise.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -205,12 +201,24 @@ pub fn stage(
     image_path: &Path,
     trust: Trust,
 ) -> Result<Staged, StageError> {
-    let cmdline = std::fs::read_to_string(paths.cmdline()).context(ReadSnafu {
-        path: paths.cmdline(),
-    })?;
-    let booted = slot::booted(&cmdline).context(NotBootedFromSlotSnafu)?;
+    let booted = read_booted(paths)?;
     let image = image::verify(image_path, trust).context(ImageSnafu)?;
     let target = booted.slot.other();
+    // Staging is allowed only while running the active slot. When the
+    // next boot was set to try the target, unset that first: the slot is
+    // about to be rewritten.
+    with_grubenv(paths, host, |env| match state::derive(booted, env) {
+        State::Steady { .. } => Ok(false),
+        State::Armed { .. } => {
+            env.unset("slot_try");
+            Ok(true)
+        }
+        state => WrongStateSnafu {
+            action: "staging",
+            state,
+        }
+        .fail(),
+    })?;
 
     std::fs::create_dir_all(paths.upgrade_dir()).context(WriteSnafu {
         path: paths.upgrade_dir(),
@@ -262,10 +270,7 @@ pub struct Activated {
 /// the running build, then set `slot_try` in grubenv. The caller
 /// reboots.
 pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, StageError> {
-    let cmdline = std::fs::read_to_string(paths.cmdline()).context(ReadSnafu {
-        path: paths.cmdline(),
-    })?;
-    let booted = slot::booted(&cmdline).context(NotBootedFromSlotSnafu)?;
+    let booted = read_booted(paths)?;
     let target = booted.slot.other();
     let staged = record(paths, target).context(NothingStagedSnafu { slot: target })?;
     let release = std::fs::read_to_string(paths.release()).context(ReadSnafu {
@@ -277,19 +282,28 @@ pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, 
         .context(NoBuildIdSnafu)?
         .to_string();
 
-    let config = std::fs::read(paths.config_json()).context(ReadSnafu {
-        path: paths.config_json(),
+    with_grubenv(paths, host, |env| {
+        match state::derive(booted, env) {
+            State::Steady { .. } | State::Armed { .. } => {}
+            state => {
+                return WrongStateSnafu {
+                    action: "activating",
+                    state,
+                }
+                .fail();
+            }
+        }
+        // config.json is saved first: the copy is only read after a
+        // trial of the other slot, which slot_try below starts.
+        let config = std::fs::read(paths.config_json()).context(ReadSnafu {
+            path: paths.config_json(),
+        })?;
+        atomic_write(&paths.config_snapshot(&from_build), &config, 0o600).context(WriteSnafu {
+            path: paths.config_snapshot(&from_build),
+        })?;
+        env.set("slot_try", target.name()).context(GrubEnvSnafu)?;
+        Ok(true)
     })?;
-    atomic_write(&paths.config_snapshot(&from_build), &config, 0o600).context(WriteSnafu {
-        path: paths.config_snapshot(&from_build),
-    })?;
-
-    let device = host.device_of("ARETE-BOOT")?;
-    host.mount(&device, &paths.boot_mount())?;
-    let written = set_slot_try(paths, target);
-    let unmounted = host.sync().and_then(|()| host.umount(&paths.boot_mount()));
-    written?;
-    unmounted?;
     Ok(Activated {
         slot: target,
         record: staged,
@@ -297,12 +311,26 @@ pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, 
     })
 }
 
-fn set_slot_try(paths: &UpgradePaths, slot: Slot) -> Result<(), StageError> {
-    // A damaged grubenv already boots slot A (onie/grub.cfg); start
-    // from an empty one rather than refuse.
+/// Mount ARETE-BOOT and run `change` on its grubenv, writing the
+/// result back when `change` returns true. A damaged block reads as
+/// empty, as GRUB treats it.
+fn with_grubenv(
+    paths: &UpgradePaths,
+    host: &mut dyn Host,
+    change: impl FnOnce(&mut grubenv::GrubEnv) -> Result<bool, StageError>,
+) -> Result<(), StageError> {
+    let device = host.device_of("ARETE-BOOT")?;
+    host.mount(&device, &paths.boot_mount())?;
     let mut env = grubenv::read(&paths.grubenv()).unwrap_or_default();
-    env.set("slot_try", slot.name()).context(GrubEnvSnafu)?;
-    grubenv::write(&paths.grubenv(), &env).context(GrubEnvSnafu)
+    let changed = change(&mut env).and_then(|write| {
+        if write {
+            grubenv::write(&paths.grubenv(), &env).context(GrubEnvSnafu)?;
+        }
+        Ok(())
+    });
+    let unmounted = host.sync().and_then(|()| host.umount(&paths.boot_mount()));
+    changed?;
+    unmounted
 }
 
 /// The last upgrade action and how it ended, in
@@ -363,14 +391,13 @@ fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
     slot::booted(&cmdline).context(NotBootedFromSlotSnafu)
 }
 
-/// Read grubenv from ARETE-BOOT, mounting it for the read. A damaged
-/// block reads as empty, as GRUB treats it.
 fn read_grubenv(paths: &UpgradePaths, host: &mut dyn Host) -> Result<grubenv::GrubEnv, StageError> {
-    let device = host.device_of("ARETE-BOOT")?;
-    host.mount(&device, &paths.boot_mount())?;
-    let env = grubenv::read(&paths.grubenv()).unwrap_or_default();
-    host.umount(&paths.boot_mount())?;
-    Ok(env)
+    let mut read = None;
+    with_grubenv(paths, host, |env| {
+        read = Some(env.clone());
+        Ok(false)
+    })?;
+    Ok(read.unwrap_or_default())
 }
 
 /// Return the completion record for `slot`, if it holds a whole image.
@@ -474,6 +501,9 @@ pub enum StageError {
 
     #[snafu(display("{source}"))]
     GrubEnv { source: GrubEnvError },
+
+    #[snafu(display("{action} refused: {state}"))]
+    WrongState { action: &'static str, state: State },
 }
 
 #[cfg(test)]
@@ -537,7 +567,18 @@ mod tests {
         .unwrap();
         let image = root.join("image.bin");
         std::fs::write(&image, signed_bin(signer)).unwrap();
-        (UpgradePaths::under(root), image)
+        let paths = UpgradePaths::under(root);
+        set_env(&paths, &[("slot_active", slot)]);
+        (paths, image)
+    }
+
+    fn set_env(paths: &UpgradePaths, vars: &[(&str, &str)]) {
+        std::fs::create_dir_all(paths.grubenv().parent().unwrap()).unwrap();
+        let mut env = grubenv::GrubEnv::default();
+        for (k, v) in vars {
+            env.set(k, v).unwrap();
+        }
+        grubenv::write(&paths.grubenv(), &env).unwrap();
     }
 
     fn old_record(paths: &UpgradePaths, slot: Slot) {
@@ -568,6 +609,10 @@ mod tests {
         assert_eq!(
             host.calls,
             [
+                "device_of ARETE-BOOT",
+                "mount /dev/ARETE-BOOT",
+                "sync",
+                "umount",
                 "sync",
                 "device_of ARETE-B",
                 "mkfs /dev/ARETE-B ARETE-B",
@@ -648,10 +693,6 @@ mod tests {
         std::fs::write(paths.release(), "ARETE_BUILD_ID=20261129-running\n").unwrap();
         std::fs::create_dir_all(paths.config_json().parent().unwrap()).unwrap();
         std::fs::write(paths.config_json(), r#"{"system": {}}"#).unwrap();
-        std::fs::create_dir_all(paths.grubenv().parent().unwrap()).unwrap();
-        let mut env = grubenv::GrubEnv::default();
-        env.set("slot_active", "a").unwrap();
-        grubenv::write(&paths.grubenv(), &env).unwrap();
         paths
     }
 
@@ -709,6 +750,78 @@ mod tests {
         activate(&paths, &mut FakeHost::default()).unwrap();
         let env = grubenv::read(&paths.grubenv()).unwrap();
         assert_eq!(env.get("slot_try"), Some("b"));
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    /// A trial boot of B: A is where the next reboot goes, so it must
+    /// not be overwritten.
+    #[test]
+    fn staging_during_a_trial_is_refused() {
+        let signer = signer();
+        let (paths, image) = scratch("trial", "b", &signer);
+        std::fs::write(paths.cmdline(), "arete.slot=b arete.trial=1\n").unwrap();
+        set_env(&paths, &[("slot_active", "a"), ("slot_try", "")]);
+        old_record(&paths, Slot::A);
+        let mut host = FakeHost::default();
+
+        let err = stage(&paths, &mut host, &image, Trust::Keys(&[signer.trusted])).unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                StageError::WrongState {
+                    state: State::Trial { .. },
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(
+            !host.calls.iter().any(|c| c.starts_with("mkfs")),
+            "{:?}",
+            host.calls
+        );
+        assert_eq!(record(&paths, Slot::A).unwrap().build_id, "old");
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    /// Armed for B and B is restaged: slot_try goes first, so a power
+    /// cut mid-write cannot trial-boot a half-written slot.
+    #[test]
+    fn staging_while_armed_unsets_slot_try() {
+        let signer = signer();
+        let (paths, image) = scratch("armed", "a", &signer);
+        set_env(&paths, &[("slot_active", "a"), ("slot_try", "b")]);
+        stage(
+            &paths,
+            &mut FakeHost::default(),
+            &image,
+            Trust::Keys(&[signer.trusted]),
+        )
+        .unwrap();
+        let env = grubenv::read(&paths.grubenv()).unwrap();
+        assert_eq!(env.get("slot_try"), None);
+        assert_eq!(env.get("slot_active"), Some("a"));
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    #[test]
+    fn activating_off_the_active_slot_is_refused() {
+        let paths = activatable("off-active");
+        // GRUB fell back to A past a broken B.
+        set_env(&paths, &[("slot_active", "b")]);
+        let err = activate(&paths, &mut FakeHost::default()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StageError::WrongState {
+                    state: State::OffActive { .. },
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(!paths.config_snapshot("20261129-running").exists());
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 

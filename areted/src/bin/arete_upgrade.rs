@@ -37,7 +37,7 @@ exit codes:
   0  done              4  untrusted signer      8  staging failed
   1  usage             5  bad signature         9  not booted from a slot
   2  not an image      6  corrupt or changed   10  nothing staged
-  3  incomplete file   7  manifest too new
+  3  incomplete file   7  manifest too new    11  refused in this state
 ";
 
 /// The exit code for each way an upgrade can fail.
@@ -55,6 +55,7 @@ fn exit_code(error: &StageError) -> u8 {
         StageError::ChangedSinceVerify => 6,
         StageError::NotBootedFromSlot => 9,
         StageError::NothingStaged { .. } => 10,
+        StageError::WrongState { .. } => 11,
         _ => 8,
     }
 }
