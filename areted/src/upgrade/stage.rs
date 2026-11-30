@@ -82,6 +82,15 @@ impl UpgradePaths {
         self.path("etc/arete-release")
     }
 
+    /// Return the running build's id from /etc/arete-release.
+    pub fn build_id(&self) -> Option<String> {
+        let release = std::fs::read_to_string(self.release()).ok()?;
+        release
+            .lines()
+            .find_map(|line| line.strip_prefix("ARETE_BUILD_ID="))
+            .map(Into::into)
+    }
+
     pub fn config_json(&self) -> PathBuf {
         self.path("mnt/config/areted/config.json")
     }
@@ -324,14 +333,7 @@ pub fn activate(paths: &UpgradePaths, host: &mut dyn Host) -> Result<Activated, 
     let booted = read_booted(paths)?;
     let target = booted.slot.other();
     let staged = record(paths, target).context(NothingStagedSnafu { slot: target })?;
-    let release = std::fs::read_to_string(paths.release()).context(ReadSnafu {
-        path: paths.release(),
-    })?;
-    let from_build = release
-        .lines()
-        .find_map(|line| line.strip_prefix("ARETE_BUILD_ID="))
-        .context(NoBuildIdSnafu)?
-        .to_string();
+    let from_build = paths.build_id().context(NoBuildIdSnafu)?;
 
     with_grubenv(paths, host, |env| {
         match state::derive(booted, env) {
@@ -487,12 +489,7 @@ fn extract_rootfs(
     host.extract(&mut reader, dir)?;
     // Drain anything tar did not read, so the hash covers the member.
     std::io::copy(&mut reader, &mut std::io::sink()).context(ReadSnafu { path: &image.path })?;
-    let digest: String = reader
-        .hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = super::hex(&reader.hasher.finalize());
     ensure!(
         digest.eq_ignore_ascii_case(&image.rootfs_sha256),
         ChangedSinceVerifySnafu
@@ -554,7 +551,7 @@ pub enum StageError {
     #[snafu(display("{slot} holds no complete image; stage one first with arete-upgrade FILE"))]
     NothingStaged { slot: Slot },
 
-    #[snafu(display("no ARETE_BUILD_ID in /etc/arete-release"))]
+    #[snafu(display("no readable ARETE_BUILD_ID in /etc/arete-release"))]
     NoBuildId,
 
     #[snafu(display("{source}"))]

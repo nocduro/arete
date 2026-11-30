@@ -84,6 +84,11 @@
 //! by any later image stays readable by the GRUB installed once in the
 //! MBR because every slot gets the same pinned ext4 features.
 
+/// Return `bytes` as lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub mod grubenv;
 pub mod image;
 pub mod keys;

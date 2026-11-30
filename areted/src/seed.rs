@@ -639,12 +639,9 @@ fn restore_rollback_config(paths: &SeedPaths) -> Option<String> {
     if found <= CONFIG_VERSION {
         return None;
     }
-    let release = std::fs::read_to_string(paths.path("etc/arete-release")).ok()?;
-    let build = release
-        .lines()
-        .find_map(|line| line.strip_prefix("ARETE_BUILD_ID="))?;
     let upgrade = UpgradePaths::under(&paths.root);
-    let snapshot = upgrade.config_snapshot(build);
+    let build = upgrade.build_id()?;
+    let snapshot = upgrade.config_snapshot(&build);
     let saved = std::fs::read(&snapshot).ok()?;
     Config::load(&snapshot).ok()??;
     let cmdline = std::fs::read_to_string(upgrade.cmdline()).ok()?;

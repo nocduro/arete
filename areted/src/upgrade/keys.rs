@@ -38,7 +38,7 @@ impl TrustedKey {
             NotEd25519Snafu
         );
         let digest = Sha256::digest(&der);
-        let id = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let id = super::hex(&digest[..8]);
         let mut key = [0; 32];
         key.copy_from_slice(&der[ED25519_SPKI_PREFIX.len()..]);
         Ok(Self { id, key })

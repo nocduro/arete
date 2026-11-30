@@ -4,12 +4,12 @@
 //! A thin main over [`areted::upgrade::stage`].
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use areted::upgrade::image::{ImageError, Trust};
-use areted::upgrade::keys;
+use areted::upgrade::keys::{self, TrustedKey};
 use areted::upgrade::slot::Slot;
 use areted::upgrade::stage::{
     self, Outcome, StageError, System, UpgradePaths, activate, write_outcome,
@@ -232,14 +232,19 @@ fn run_status(paths: &UpgradePaths) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_check(file: &PathBuf, skip_signature: bool) -> ExitCode {
-    let keys = keys::built_in();
-    let trust = if skip_signature {
+/// Return whose signatures to accept, warning when none is checked.
+fn trust<'a>(keys: &'a [TrustedKey], file: &Path, skip_signature: bool) -> Trust<'a> {
+    if skip_signature {
         eprintln!("WARNING: not checking the signature of {}", file.display());
         Trust::SkipSignature
     } else {
-        Trust::Keys(&keys)
-    };
+        Trust::Keys(keys)
+    }
+}
+
+fn run_check(file: &PathBuf, skip_signature: bool) -> ExitCode {
+    let keys = keys::built_in();
+    let trust = trust(&keys, file, skip_signature);
     match areted::upgrade::image::verify(file, trust) {
         Ok(image) => {
             println!(
@@ -262,12 +267,7 @@ fn run_check(file: &PathBuf, skip_signature: bool) -> ExitCode {
 
 fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> ExitCode {
     let keys = keys::built_in();
-    let trust = if skip_signature {
-        eprintln!("WARNING: not checking the signature of {}", file.display());
-        Trust::SkipSignature
-    } else {
-        Trust::Keys(&keys)
-    };
+    let trust = trust(&keys, file, skip_signature);
     println!(
         "Checking {} and writing it into the other slot...",
         file.display()

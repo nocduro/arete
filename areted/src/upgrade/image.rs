@@ -30,6 +30,13 @@ pub const MEMBERS: [&str; 5] = [
     "installer/arete-rootfs.tar.gz",
 ];
 
+/// Indices into [`MEMBERS`]. The manifest lists the members from
+/// `LISTED` on.
+const MANIFEST: usize = 0;
+const SIGNATURE: usize = 1;
+const LISTED: usize = 2;
+const ROOTFS: usize = 4;
+
 /// The manifest format this build reads.
 pub const MANIFEST_FORMAT: u32 = 1;
 
@@ -104,8 +111,8 @@ pub fn verify(path: &Path, trust: Trust) -> Result<VerifiedImage, ImageError> {
     let payload = find_payload(&mut file, path)?;
     let members = read_members(&mut file, path, payload, len)?;
 
-    let manifest_json = read_small(&mut file, path, MEMBERS[0], members[0])?;
-    let signatures = read_small(&mut file, path, MEMBERS[1], members[1])?;
+    let manifest_json = read_small(&mut file, path, MEMBERS[MANIFEST], members[MANIFEST])?;
+    let signatures = read_small(&mut file, path, MEMBERS[SIGNATURE], members[SIGNATURE])?;
     let signed_by = match trust {
         Trust::Keys(keys) => Some(check_signature(&manifest_json, &signatures, keys)?),
         Trust::SkipSignature => None,
@@ -143,12 +150,12 @@ pub fn verify(path: &Path, trust: Trust) -> Result<VerifiedImage, ImageError> {
     );
     let listed: Vec<&str> = manifest.members.iter().map(|m| m.name.as_str()).collect();
     ensure!(
-        listed == MEMBERS[2..],
+        listed == MEMBERS[LISTED..],
         ManifestMembersSnafu {
             listed: listed.join(" ")
         }
     );
-    for (location, listed) in members[2..].iter().zip(&manifest.members) {
+    for (location, listed) in members[LISTED..].iter().zip(&manifest.members) {
         ensure!(
             location.size == listed.size,
             SizeMismatchSnafu {
@@ -166,13 +173,13 @@ pub fn verify(path: &Path, trust: Trust) -> Result<VerifiedImage, ImageError> {
         );
     }
 
-    let rootfs_sha256 = manifest.members[2].sha256.clone();
+    let rootfs_sha256 = manifest.members[ROOTFS - LISTED].sha256.clone();
     Ok(VerifiedImage {
         path: path.to_owned(),
         file,
         manifest,
         signed_by,
-        rootfs: members[4],
+        rootfs: members[ROOTFS],
         rootfs_sha256,
     })
 }
@@ -356,11 +363,7 @@ fn sha256_of(file: &mut File, path: &Path, location: Location) -> Result<String,
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(super::hex(&hasher.finalize()))
 }
 
 /// Return the id of the first trusted key with a valid signature line.
@@ -523,7 +526,7 @@ pub(crate) mod testing {
     pub const STUB: &[u8] = b"#!/bin/sh\necho installer\nexit 0\nexit_marker\n";
 
     fn hex_sha256(data: &[u8]) -> String {
-        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+        crate::upgrade::hex(&Sha256::digest(data))
     }
 
     /// A sharch-style file: [`STUB`], then a ustar archive of `members`.
