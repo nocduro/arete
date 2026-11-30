@@ -367,8 +367,8 @@ fn sha256_of(file: &mut File, path: &Path, location: Location) -> Result<String,
 }
 
 /// Return the id of the first trusted key with a valid signature line.
-/// A bad signature by a trusted key refuses the image only when no
-/// other line verifies.
+/// A line that does not parse is skipped, and a bad signature by a
+/// trusted key refuses the image only when no other line verifies.
 fn check_signature(
     manifest: &[u8],
     signatures: &[u8],
@@ -380,11 +380,12 @@ fn check_signature(
     let mut ids = Vec::new();
     let mut bad = None;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let (id, signature) = line.split_once(' ').context(SignatureTextSnafu)?;
-        let signature = STANDARD
-            .decode(signature.trim())
-            .ok()
-            .context(SignatureTextSnafu)?;
+        let Some((id, signature)) = line
+            .split_once(' ')
+            .and_then(|(id, sig)| Some((id, STANDARD.decode(sig.trim()).ok()?)))
+        else {
+            continue;
+        };
         if let Some(key) = keys.iter().find(|k| k.id == id) {
             if key.verifies(manifest, &signature) {
                 return Ok(id.to_string());
@@ -397,6 +398,7 @@ fn check_signature(
     if let Some(key_id) = bad {
         return BadSignatureSnafu { key_id }.fail();
     }
+    ensure!(!ids.is_empty(), SignatureTextSnafu);
     UntrustedSnafu {
         key_ids: ids.join(" "),
     }
@@ -688,6 +690,20 @@ mod tests {
 
         let err = check("bad-only", &data, Trust::Keys(&keys[..1])).unwrap_err();
         assert!(matches!(err, ImageError::BadSignature { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_malformed_signature_line_is_skipped() {
+        let signer = signer();
+        let mut members = signed_members(&signer, MANIFEST_FORMAT, None);
+        members[1].1 = [b"no-space-here\nid not+base64!\n".to_vec(), members[1].1.clone()].concat();
+        let data = bin(&members);
+        let image = check("malformed", &data, Trust::Keys(std::slice::from_ref(&signer.trusted))).unwrap();
+        assert_eq!(image.signed_by.as_deref(), Some(signer.trusted.id.as_str()));
+
+        members[1].1 = b"no-space-here\n".to_vec();
+        let err = check("only-malformed", &bin(&members), Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(matches!(err, ImageError::SignatureText), "{err}");
     }
 
     /// Skipping the signature still checks every member's hash.
