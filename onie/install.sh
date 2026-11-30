@@ -596,13 +596,14 @@ EOF
 echo "Install metadata written to /mnt/config/arete-install"
 
 # Record slot A as holding this whole image, so arete-upgrade can roll
-# back to it, and forget what the previous install's slots held: both
-# were just formatted. The record says what manifest.json says; ONIE
+# back to it, and forget what the previous install's slots held, config
+# copies included: both were just formatted. The record says what manifest.json says; ONIE
 # does not check the signature (signed_by null).
 build_id=$(sed -n 's/^  "build_id": "\(.*\)",$/\1/p' "$install_dir/manifest.json")
 config_version=$(sed -n 's/^  "config_version": \([0-9]*\),$/\1/p' "$install_dir/manifest.json")
 mkdir -p "$config_mnt/upgrade"
-rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json"
+rm -f "$config_mnt/upgrade/slot-a.json" "$config_mnt/upgrade/slot-b.json" "$config_mnt/upgrade/last.json" \
+    "$config_mnt"/upgrade/config-*.json
 cat > "$config_mnt/upgrade/slot-a.json" << EOF
 {
   "build_id": "$build_id",

@@ -5,6 +5,9 @@
 //! dhcpcd and sshd. The root filesystem is a fresh overlay each boot, so
 //! `/etc` is rebuilt from `config.json` every time. The flow:
 //!
+//! 0. after a rollback, put back the `config.json` this build saved
+//!    before it activated the newer one (the config copy rules in
+//!    [`crate::upgrade`]);
 //! 1. copy the image's default `config.json` to the config partition if
 //!    it has none;
 //! 2. if `arete-config.txt` is there, parse it tolerantly, merge it into
@@ -51,6 +54,7 @@ use crate::config::system::{
 use crate::config::{BRIDGE_NAME, CONFIG_VERSION, Config, file_version};
 use crate::converge::system::SystemFiles;
 use crate::persist::atomic_write_private;
+use crate::upgrade::slot;
 use crate::upgrade::stage::UpgradePaths;
 
 /// The web account PASSWORD= provisions, matching the shipped default
@@ -540,7 +544,7 @@ pub fn ensure_config(paths: &SeedPaths) -> Result<bool, SeedError> {
 /// Run the boot flow from the module doc: default config, seed, system
 /// apply. Returns the seed outcome and the log lines.
 pub fn boot(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
-    let mut log = Vec::new();
+    let mut log: Vec<String> = restore_rollback_config(paths).into_iter().collect();
     if ensure_config(paths)? {
         log.push("config.json copied from the image default".into());
     }
@@ -569,7 +573,7 @@ pub fn boot(paths: &SeedPaths) -> Result<(Outcome, Vec<String>), SeedError> {
 /// ssh keys. config.json is never written here.
 pub fn apply_system(paths: &SeedPaths) -> Vec<String> {
     let json_path = paths.config_json();
-    let mut log: Vec<String> = restore_rollback_config(paths).into_iter().collect();
+    let mut log = Vec::new();
     let (manage_system, system) = match Config::load(&json_path) {
         Ok(Some(config)) => (config.bootstrap.manage_system, config.system),
         Ok(None) => {
@@ -625,8 +629,9 @@ pub fn apply_system(paths: &SeedPaths) -> Vec<String> {
 
 /// After a rollback: when config.json is from a newer build and this
 /// build saved its own copy before activating that one, put the copy
-/// back and keep the newer file aside. Returns the log line when it
-/// restored; on any doubt it changes nothing.
+/// back, keep the newer file aside, and rename the copy so it is used
+/// once. A trial boot restores nothing. Returns the log line; on any
+/// doubt it changes nothing.
 fn restore_rollback_config(paths: &SeedPaths) -> Option<String> {
     let json_path = paths.config_json();
     let newer = std::fs::read(&json_path).ok()?;
@@ -642,15 +647,30 @@ fn restore_rollback_config(paths: &SeedPaths) -> Option<String> {
     let snapshot = upgrade.config_snapshot(build);
     let saved = std::fs::read(&snapshot).ok()?;
     Config::load(&snapshot).ok()??;
+    let cmdline = std::fs::read_to_string(upgrade.cmdline()).ok()?;
+    if slot::booted(&cmdline)?.trial {
+        return Some(format!(
+            "warning: config.json is version {found}, from a newer build; this is a trial \
+             boot, so the copy this build ({build}) saved is not restored"
+        ));
+    }
     let aside = upgrade
         .upgrade_dir()
         .join(format!("config-from-newer-v{found}.json"));
     atomic_write_private(&aside, &newer).ok()?;
     atomic_write_private(&json_path, &saved).ok()?;
+    let used = upgrade
+        .upgrade_dir()
+        .join(format!("config-{build}.restored.json"));
+    let renamed = std::fs::rename(&snapshot, &used);
     Some(format!(
         "warning: config.json is version {found}, from a newer build: restored the copy \
-         this build ({build}) saved before activating it; the newer file is kept at {}",
-        aside.display()
+         this build ({build}) saved before activating it; the newer file is kept at {}{}",
+        aside.display(),
+        match renamed {
+            Ok(()) => String::new(),
+            Err(e) => format!(" (could not rename the copy: {e})"),
+        }
     ))
 }
 
@@ -1413,24 +1433,8 @@ mod tests {
     /// The saved copy comes back, and the newer file is kept aside.
     #[test]
     fn rollback_restores_the_config_this_build_saved() {
-        let paths = scratch("rollback");
-        std::fs::create_dir_all(paths.path("mnt/config/upgrade")).unwrap();
-        std::fs::write(
-            paths.path("etc/arete-release"),
-            "ARETE_BUILD_ID=20261129-old\n",
-        )
-        .unwrap();
-        let mut saved: Value = serde_json::from_str(base_config_json()).unwrap();
-        saved["system"]["hostname"] = json!("leaf-saved");
-        std::fs::write(
-            paths.path("mnt/config/upgrade/config-20261129-old.json"),
-            saved.to_string(),
-        )
-        .unwrap();
-        let mut newer = saved.clone();
-        newer["config_version"] = json!(CONFIG_VERSION + 1);
-        newer["system"]["hostname"] = json!("leaf-newer");
-        std::fs::write(paths.config_json(), newer.to_string()).unwrap();
+        let paths = rollback_scratch("rollback", "arete.slot=a arete.trial=0");
+        let (saved, newer) = rollback_configs(&paths);
 
         let (_, log) = boot(&paths).unwrap();
 
@@ -1451,7 +1455,61 @@ mod tests {
             std::fs::read_to_string(paths.path("etc/hostname")).unwrap(),
             "leaf-saved\n"
         );
+        let upgrade = paths.path("mnt/config/upgrade");
+        assert!(!upgrade.join("config-20261129-old.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(upgrade.join("config-20261129-old.restored.json")).unwrap(),
+            saved.to_string()
+        );
         cleanup(&paths);
+    }
+
+    /// A trial boot of an older build must not rewrite the active
+    /// build's newer config.json.
+    #[test]
+    fn a_trial_boot_restores_nothing() {
+        let paths = rollback_scratch("rollback-trial", "arete.slot=b arete.trial=1");
+        let (_, newer) = rollback_configs(&paths);
+
+        let (_, log) = boot(&paths).unwrap();
+
+        assert!(log.iter().any(|l| l.contains("trial boot")), "{log:?}");
+        assert_eq!(
+            std::fs::read_to_string(paths.config_json()).unwrap(),
+            newer.to_string()
+        );
+        assert!(paths.path("mnt/config/upgrade/config-20261129-old.json").exists());
+        cleanup(&paths);
+    }
+
+    /// A scratch root running build 20261129-old with `cmdline`.
+    fn rollback_scratch(tag: &str, cmdline: &str) -> SeedPaths {
+        let paths = scratch(tag);
+        std::fs::create_dir_all(paths.path("mnt/config/upgrade")).unwrap();
+        std::fs::write(paths.path("proc/cmdline"), format!("{cmdline}\n")).unwrap();
+        std::fs::write(
+            paths.path("etc/arete-release"),
+            "ARETE_BUILD_ID=20261129-old\n",
+        )
+        .unwrap();
+        paths
+    }
+
+    /// Write the copy build 20261129-old saved and a newer config.json
+    /// over it; return both.
+    fn rollback_configs(paths: &SeedPaths) -> (Value, Value) {
+        let mut saved: Value = serde_json::from_str(base_config_json()).unwrap();
+        saved["system"]["hostname"] = json!("leaf-saved");
+        std::fs::write(
+            paths.path("mnt/config/upgrade/config-20261129-old.json"),
+            saved.to_string(),
+        )
+        .unwrap();
+        let mut newer = saved.clone();
+        newer["config_version"] = json!(CONFIG_VERSION + 1);
+        newer["system"]["hostname"] = json!("leaf-newer");
+        std::fs::write(paths.config_json(), newer.to_string()).unwrap();
+        (saved, newer)
     }
 
     /// After a rollback an older image boots with a config.json that a
