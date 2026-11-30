@@ -599,11 +599,6 @@ pub(crate) mod testing {
         members.extend(rest);
         members
     }
-
-    /// A valid image signed by `signer`, as file bytes.
-    pub fn signed_bin(signer: &Signer) -> Vec<u8> {
-        bin(&signed_members(signer, MANIFEST_FORMAT, None))
-    }
 }
 
 #[cfg(test)]

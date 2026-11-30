@@ -10,9 +10,7 @@ use std::process::{Command, ExitCode};
 use areted::upgrade::image::Trust;
 use areted::upgrade::keys::{self, TrustedKey};
 use areted::upgrade::slot::Slot;
-use areted::upgrade::stage::{
-    self, StageError, System, UpgradePaths, activate,
-};
+use areted::upgrade::stage::{self, StageError, UpgradePaths, activate};
 use areted::upgrade::state::State;
 
 const USAGE: &str = "\
@@ -47,7 +45,6 @@ fn exit_code(error: &StageError) -> u8 {
         _ => 2,
     }
 }
-
 
 enum Reboot {
     Ask,
@@ -148,7 +145,7 @@ fn ask(question: &str) -> bool {
 }
 
 fn run_status(paths: &UpgradePaths) -> ExitCode {
-    let status = match stage::status(paths, &mut System) {
+    let status = match stage::status(paths) {
         Ok(status) => status,
         Err(e) => {
             eprintln!("arete-upgrade: {e}");
@@ -259,7 +256,7 @@ fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> Exit
         "Checking {} and writing it into the other slot...",
         file.display()
     );
-    let result = stage::stage(paths, &mut System, file, trust);
+    let result = stage::stage(paths, file, trust);
     match &result {
         Ok(staged) => report(
             paths,
@@ -284,7 +281,7 @@ fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> Exit
 }
 
 fn run_activate(paths: &UpgradePaths) -> ExitCode {
-    let result = activate(paths, &mut System);
+    let result = activate(paths);
     match &result {
         Ok(activated) => report(
             paths,
@@ -325,6 +322,9 @@ fn report(paths: &UpgradePaths, action: &str, result: Result<String, &StageError
         }
     };
     if let Err(e) = stage::log(paths, &line) {
-        eprintln!("warning: could not append to {}: {e}", paths.log().display());
+        eprintln!(
+            "warning: could not append to {}: {e}",
+            paths.log().display()
+        );
     }
 }
