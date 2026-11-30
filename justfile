@@ -28,6 +28,30 @@ packages:
 rootfs:
     make rootfs
 
+# Fast checks, no build: package checksums, shell and Python syntax, unit tests
+check:
+    #!/bin/sh
+    set -eu
+    fail=0
+    for pkg in packages/*/; do
+        (cd "$pkg" && SRCDEST="$PWD/../../out/distfiles" abuild verify >/dev/null 2>&1) \
+            || { echo "FAIL checksums: $pkg (run abuild checksum there)"; fail=1; }
+    done
+    for f in $(git ls-files '*.sh' '*/APKBUILD' '*.initd' 'rootfs/overlay/etc/init.d/*' \
+               'rootfs/overlay/usr/sbin/*' rootfs/alpine-make-rootfs); do
+        case "$(head -n 1 "$f")" in *bash*) shell=bash ;; *) shell=sh ;; esac
+        "$shell" -n "$f" || { echo "FAIL syntax: $f"; fail=1; }
+    done
+    python3 -I -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' \
+        $(git ls-files '*.py') || fail=1
+    if ! out=$(cd areted && cargo test --quiet 2>&1); then
+        printf '%s\n' "$out" | tail -n 30
+        echo "FAIL cargo test"
+        fail=1
+    fi
+    [ "$fail" = 0 ] && echo "check: ok"
+    exit "$fail"
+
 # Install and boot an installer in QEMU under real ONIE (default: newest in out/)
 verify *installer:
     python3 -I verify/verify.py {{installer}}
