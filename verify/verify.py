@@ -745,7 +745,8 @@ def missing_kernel_scenario(session):
     status = session.shell("arete-upgrade --status")
     session.check("--status: off the active slot", "off the active slot" in status, status)
     code, out = session.upgrade("--activate")
-    session.check("--activate off the active slot is refused with exit code 11", code == 11, f"rc={code} {out}")
+    session.check("--activate off the active slot is refused (rc 2)", code == 2 and "activating refused" in out,
+                  f"rc={code} {out}")
 
 
 def newer_config_scenario(session):
@@ -848,11 +849,11 @@ def upgrade_during_trial_scenario(session):
     status = session.shell("arete-upgrade --status")
     session.check("--status: trial of B", "trial of ARETE-B" in status, status)
     code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
-    session.check("staging during the trial is refused with exit code 11",
-                  code == 11 and "staging refused" in out, f"rc={code} {out}")
+    session.check("staging during the trial is refused (rc 2)",
+                  code == 2 and "staging refused" in out, f"rc={code} {out}")
     code, out = session.upgrade("--activate")
-    session.check("--activate during the trial is refused with exit code 11",
-                  code == 11 and "activating refused" in out, f"rc={code} {out}")
+    session.check("--activate during the trial is refused (rc 2)",
+                  code == 2 and "activating refused" in out, f"rc={code} {out}")
     record = session.shell("cat /mnt/config/upgrade/slot-a.json")
     session.check("slot A's record kept", f'"build_id": "{build}"' in record, record)
     session.shell("mkdir -p /tmp/a && mount -o ro $(findfs LABEL=ARETE-A) /tmp/a")
@@ -866,20 +867,18 @@ def upgrade_refused_scenario(session):
     marker = session.shell("mkdir -p /tmp/b && mount $(findfs LABEL=ARETE-B) /tmp/b"
                            " && echo kept > /tmp/b/verify-marker && echo written; umount /tmp/b")
     session.check("marker written into slot B", marker == "written", marker)
-    for name, expected_code, why in (("tampered.bin", 6, "does not match its sha256"),
-                                     ("stub-tampered.bin", 6, "the stub does not match"),
-                                     ("appended.bin", 6, "data after the last payload member"),
-                                     ("other-key.bin", 4, "does not trust"),
-                                     ("bad-sig.bin", 5, "does not match manifest.json"),
-                                     ("truncated.bin", 3, "incomplete download")):
+    for name, why in (("tampered.bin", "does not match its sha256"),
+                      ("stub-tampered.bin", "the stub does not match"),
+                      ("appended.bin", "data after the last payload member"),
+                      ("other-key.bin", "does not trust"),
+                      ("bad-sig.bin", "does not match manifest.json"),
+                      ("truncated.bin", "incomplete download")):
         session.copy_from_usb(name, f"/mnt/config/upgrade/{name}")
         code, out = session.upgrade(f"--no-reboot /mnt/config/upgrade/{name}")
-        session.check(f"{name} refused with exit code {expected_code}", code == expected_code and why in out,
+        session.check(f"{name} refused (rc 2)", code == 2 and why in out,
                       f"rc={code} {out}")
         kept = session.on_slot_b("cat /tmp/b/verify-marker")
         session.check(f"{name}: slot B untouched", kept == "kept", kept)
-        log = session.shell("tail -n 1 /mnt/config/arete-upgrade.log")
-        session.check(f"{name}: the log records the refusal", "stage failed:" in log, log)
     for name in ("tampered.bin", "stub-tampered.bin", "appended.bin"):
         session.shell(f"cp /mnt/config/upgrade/{name} /mnt/config/onie-installer-{name}")
         out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
@@ -925,7 +924,8 @@ def upgrade_power_cut_scenario(session):
     record = session.shell("ls /mnt/config/upgrade/slot-b.json 2>&1")
     session.check("no completion record for the half-written slot", "No such file" in record, record)
     code, out = session.upgrade("--activate")
-    session.check("--activate refuses the half-written slot", code == 10, f"rc={code} {out}")
+    session.check("--activate refuses the half-written slot", code == 2 and "holds no complete image" in out,
+                  f"rc={code} {out}")
     code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
     session.check("staging again succeeds", code == 0, out)
 

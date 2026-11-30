@@ -270,6 +270,35 @@ pub fn stage(
         .fail(),
     })?;
 
+    let device = host.device_of(target.label())?;
+    let boot = host.device_of("ARETE-BOOT")?;
+    ensure!(
+        host.disk_of(&device)? == host.disk_of(&boot)?,
+        OtherDiskSnafu {
+            label: target.label(),
+            device
+        }
+    );
+    let record = write_slot(paths, host, &image, target, &device).map_err(|source| {
+        StageError::Erased {
+            slot: target,
+            source: Box::new(source),
+        }
+    })?;
+    Ok(Staged {
+        slot: target,
+        record,
+    })
+}
+
+/// Erase `target` and write the image into it, then record it.
+fn write_slot(
+    paths: &UpgradePaths,
+    host: &mut dyn Host,
+    image: &VerifiedImage,
+    target: Slot,
+    device: &Path,
+) -> Result<SlotRecord, StageError> {
     match std::fs::remove_file(paths.record(target)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -280,21 +309,11 @@ pub fn stage(
         }
     }
     host.sync()?;
-
-    let device = host.device_of(target.label())?;
-    let boot = host.device_of("ARETE-BOOT")?;
-    ensure!(
-        host.disk_of(&device)? == host.disk_of(&boot)?,
-        OtherDiskSnafu {
-            label: target.label(),
-            device
-        }
-    );
     unmount_stale(host, &paths.slot_mount())?;
-    host.mkfs(&device, target.label())?;
+    host.mkfs(device, target.label())?;
     // Setuid bits and device nodes stay inert while the slot is written.
-    host.mount(&device, &paths.slot_mount(), &["nosuid", "nodev"])?;
-    let extracted = extract_rootfs(host, &image, &paths.slot_mount());
+    host.mount(device, &paths.slot_mount(), &["nosuid", "nodev"])?;
+    let extracted = extract_rootfs(host, image, &paths.slot_mount());
     let synced = host.sync();
     let unmounted = host.umount(&paths.slot_mount());
     extracted?;
@@ -310,10 +329,7 @@ pub fn stage(
     atomic_write(&paths.record(target), &json, 0o644).context(WriteSnafu {
         path: paths.record(target),
     })?;
-    Ok(Staged {
-        slot: target,
-        record,
-    })
+    Ok(record)
 }
 
 /// What [`activate`] set up.
@@ -580,6 +596,12 @@ pub enum StageError {
 
     #[snafu(display("another arete-upgrade is staging or activating"))]
     Busy,
+
+    #[snafu(display("{slot} is erased and holds no usable image: {source}"))]
+    Erased {
+        slot: Slot,
+        source: Box<StageError>,
+    },
 }
 
 #[cfg(test)]
@@ -716,9 +738,9 @@ mod tests {
                 "mount /dev/ARETE-BOOT",
                 "sync",
                 "umount",
-                "sync",
                 "device_of ARETE-B",
                 "device_of ARETE-BOOT",
+                "sync",
                 "mkfs /dev/ARETE-B ARETE-B",
                 "mount /dev/ARETE-B nosuid,nodev",
                 "extract",
@@ -781,7 +803,10 @@ mod tests {
 
         let err = stage(&paths, &mut host, &image, Trust::Keys(&[signer.trusted])).unwrap_err();
 
-        assert!(matches!(err, StageError::Command { .. }), "{err}");
+        assert!(
+            matches!(&err, StageError::Erased { source, .. } if matches!(**source, StageError::Command { .. })),
+            "{err}"
+        );
         assert_eq!(host.calls.last().map(String::as_str), Some("umount"));
         assert_eq!(record(&paths, Slot::B), None);
         std::fs::remove_dir_all(&paths.root).unwrap();

@@ -7,7 +7,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use areted::upgrade::image::{ImageError, Trust};
+use areted::upgrade::image::Trust;
 use areted::upgrade::keys::{self, TrustedKey};
 use areted::upgrade::slot::Slot;
 use areted::upgrade::stage::{
@@ -34,33 +34,17 @@ returns to the current one.
                             the manifest.
 
 exit codes:
-  0  done              4  untrusted signer      8  staging failed
-  1  usage             5  bad signature         9  not booted from a slot
-  2  not an image      6  corrupt or changed   10  nothing staged
-  3  incomplete file   7  manifest too new    11  refused in this state
-                                             12  another upgrade running
+  0  done
+  1  usage
+  2  refused: nothing was changed (the message says why)
+  3  failed part-way: the other slot is erased, or the reboot failed
 ";
 
-/// The exit code for each way an upgrade can fail.
+/// Return 3 when `error` left the other slot erased, else 2.
 fn exit_code(error: &StageError) -> u8 {
     match error {
-        StageError::Image { source } => match source {
-            ImageError::Truncated { .. } => 3,
-            ImageError::Untrusted { .. } => 4,
-            ImageError::BadSignature { .. } => 5,
-            ImageError::HashMismatch { .. }
-            | ImageError::SizeMismatch { .. }
-            | ImageError::TrailingData => 6,
-            ImageError::UnknownFormat { .. } => 7,
-            ImageError::Read { .. } => 8,
-            _ => 2,
-        },
-        StageError::ChangedSinceVerify => 6,
-        StageError::NotBootedFromSlot => 9,
-        StageError::NothingStaged { .. } => 10,
-        StageError::WrongState { .. } => 11,
-        StageError::Busy => 12,
-        _ => 8,
+        StageError::Erased { .. } => 3,
+        _ => 2,
     }
 }
 
@@ -317,15 +301,15 @@ fn run_activate(paths: &UpgradePaths) -> ExitCode {
             Ok(status) if status.success() => ExitCode::SUCCESS,
             _ => {
                 eprintln!("reboot failed; the trial boot happens on the next reboot");
-                ExitCode::from(8)
+                ExitCode::from(3)
             }
         },
         Err(e) => ExitCode::from(exit_code(&e)),
     }
 }
 
-/// Print how `action` ended and append it to the upgrade log. A run
-/// refused because another one holds the lock is not logged.
+/// Print how `action` ended, and append it to the upgrade log unless
+/// it was refused with nothing changed.
 fn report(paths: &UpgradePaths, action: &str, result: Result<String, &StageError>) {
     let line = match &result {
         Ok(message) => {
@@ -334,7 +318,7 @@ fn report(paths: &UpgradePaths, action: &str, result: Result<String, &StageError
         }
         Err(e) => {
             eprintln!("arete-upgrade: {e}");
-            if matches!(e, StageError::Busy) {
+            if exit_code(e) == 2 {
                 return;
             }
             format!("{action} failed: {e}")
