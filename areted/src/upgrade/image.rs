@@ -356,6 +356,8 @@ fn sha256_of(file: &mut File, path: &Path, location: Location) -> Result<String,
 }
 
 /// Return the id of the first trusted key with a valid signature line.
+/// A bad signature by a trusted key refuses the image only when no
+/// other line verifies.
 fn check_signature(
     manifest: &[u8],
     signatures: &[u8],
@@ -365,6 +367,7 @@ fn check_signature(
         .ok()
         .context(SignatureTextSnafu)?;
     let mut ids = Vec::new();
+    let mut bad = None;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let (id, signature) = line.split_once(' ').context(SignatureTextSnafu)?;
         let signature = STANDARD
@@ -372,13 +375,16 @@ fn check_signature(
             .ok()
             .context(SignatureTextSnafu)?;
         if let Some(key) = keys.iter().find(|k| k.id == id) {
-            ensure!(
-                key.verifies(manifest, &signature),
-                BadSignatureSnafu { key_id: id }
-            );
-            return Ok(id.to_string());
+            if key.verifies(manifest, &signature) {
+                return Ok(id.to_string());
+            }
+            bad.get_or_insert_with(|| id.to_string());
+            continue;
         }
         ids.push(id.to_string());
+    }
+    if let Some(key_id) = bad {
+        return BadSignatureSnafu { key_id }.fail();
     }
     UntrustedSnafu {
         key_ids: ids.join(" "),
@@ -653,6 +659,24 @@ mod tests {
             matches!(&err, ImageError::HashMismatch { member } if member == MEMBERS[4]),
             "{err}"
         );
+    }
+
+    /// A bad line by one trusted key does not hide a good line by
+    /// another, as when a release is signed by an old and a new key.
+    #[test]
+    fn a_later_good_signature_line_is_accepted() {
+        let good = signer();
+        let other = signer();
+        let mut members = signed_members(&good, MANIFEST_FORMAT, None);
+        let forged = format!("{} {}\n", other.trusted.id, STANDARD.encode([7u8; 64]));
+        members[1].1 = [forged.into_bytes(), members[1].1.clone()].concat();
+        let data = bin(&members);
+        let keys = [other.trusted, good.trusted];
+        let image = check("two-lines", &data, Trust::Keys(&keys)).unwrap();
+        assert_eq!(image.signed_by.as_deref(), Some(keys[1].id.as_str()));
+
+        let err = check("bad-only", &data, Trust::Keys(&keys[..1])).unwrap_err();
+        assert!(matches!(err, ImageError::BadSignature { .. }), "{err}");
     }
 
     /// Skipping the signature still checks every member's hash.
