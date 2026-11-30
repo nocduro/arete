@@ -50,6 +50,12 @@ impl UpgradePaths {
         self.path("mnt/config/arete-upgrade.log")
     }
 
+    /// Present once this boot's slot was confirmed; the trial timer
+    /// (init.d/arete-trial) reboots a trial without it.
+    pub fn confirmed(&self) -> PathBuf {
+        self.path("run/arete-confirmed")
+    }
+
     /// The upgrade lock, shared with arete-reinstall.
     pub fn lock(&self) -> PathBuf {
         self.path("run/arete-upgrade.lock")
@@ -289,6 +295,27 @@ pub fn cancel(paths: &UpgradePaths) -> Result<bool, StageError> {
     Ok(armed)
 }
 
+/// Keep the slot this boot is running: make it the active one, remove
+/// `slot_try`, and mark this boot confirmed. Returns the slot.
+pub fn confirm(paths: &UpgradePaths) -> Result<Slot, StageError> {
+    let booted = read_booted(paths)?;
+    let _lock = lock(paths)?;
+    with_grubenv(paths, |env| {
+        let state = slot::derive(booted, env);
+        ensure!(
+            matches!(state, State::Unconfirmed { .. }),
+            NothingToConfirmSnafu { state }
+        );
+        env.set("slot_active", booted.slot.name()).context(GrubEnvSnafu)?;
+        env.unset("slot_try");
+        Ok(true)
+    })?;
+    std::fs::write(paths.confirmed(), b"").context(WriteSnafu {
+        path: paths.confirmed(),
+    })?;
+    Ok(booted.slot)
+}
+
 /// Set `slot_try` to `target`, re-checking that the running slot is
 /// the active one.
 fn arm(paths: &UpgradePaths, target: Slot) -> Result<(), StageError> {
@@ -456,6 +483,9 @@ pub enum StageError {
 
     #[snafu(display("{command} failed: {stderr}"))]
     Command { command: String, stderr: String },
+
+    #[snafu(display("nothing to confirm: {state}"))]
+    NothingToConfirm { state: State },
 
     #[snafu(display("{slot} holds no complete image"))]
     NoImage { slot: Slot },

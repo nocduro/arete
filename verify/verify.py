@@ -752,6 +752,10 @@ def missing_kernel_scenario(session):
     code, out = session.upgrade("--rollback")
     session.check("--rollback off the active slot is refused (rc 2)", code == 2 and "rolling back refused" in out,
                   f"rc={code} {out}")
+    code, out = session.upgrade("--confirm")
+    session.check("--confirm adopts B", code == 0 and "kept ARETE-B" in out, f"rc={code} {out}")
+    session.reboot()
+    session.boot_checks(slot="b")
 
 
 def newer_config_scenario(session):
@@ -856,6 +860,35 @@ def upgrade_scenario(session):
     session.check("--status: steady on A", "steady on ARETE-A" in status, status)
 
 
+def confirm_scenario(session):
+    """A confirmed trial of B stays; a rollback to A that is not confirmed returns to B and says so."""
+    session.boot_checks()
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.check("slot B written and armed", code == 0, out)
+    session.reboot()
+    session.boot_checks(slot="b", trial="1")
+    code, out = session.upgrade("--confirm")
+    session.check("--confirm keeps B", code == 0 and "kept ARETE-B" in out, f"rc={code} {out}")
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: steady on B right after the confirm", "steady on ARETE-B" in status, status)
+    code, out = session.upgrade("--confirm")
+    session.check("a second --confirm is refused (rc 2)", code == 2 and "nothing to confirm" in out,
+                  f"rc={code} {out}")
+    session.reboot()
+    session.boot_checks(slot="b", trial="0")
+    session.check_identity_kept(session.run.host_key, session.run.cert)
+    code, out = session.upgrade("--rollback")
+    session.check("--rollback arms A", code == 0 and "ARETE-A" in out, f"rc={code} {out}")
+    session.reboot()
+    session.boot_checks(slot="a", trial="1")
+    session.reboot()
+    session.boot_checks(slot="b", trial="0")
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: back on B, and the trial of A was not confirmed",
+                  "steady on ARETE-B" in status and "last trial was not confirmed" in status, status)
+
+
 def upgrade_refused_scenario(session):
     """A tampered image and one signed by an unknown key leave slot B and grubenv alone."""
     session.boot_checks()
@@ -953,6 +986,7 @@ SCENARIOS = [
     ("apk", apk_scenario),
     ("reinstall", reinstall_scenario),
     ("upgrade", upgrade_scenario),
+    ("confirm", confirm_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
     ("upgrade-interrupted", upgrade_interrupted_scenario),

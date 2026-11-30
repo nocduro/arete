@@ -121,7 +121,7 @@ impl fmt::Display for State {
             State::Unconfirmed { active, booted } => write!(
                 f,
                 "unconfirmed: running {booted}, but {active} is active; \
-                 the next reboot returns to {active}"
+                 the next reboot returns to {active} unless --confirm keeps {booted}"
             ),
         }
     }

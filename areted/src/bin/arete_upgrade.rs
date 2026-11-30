@@ -13,13 +13,13 @@ use areted::upgrade::stage::{self, StageError, UpgradePaths};
 
 const USAGE: &str = "\
 usage: arete-upgrade [--dangerous-skip-signature] FILE
-       arete-upgrade --rollback | --cancel | --status
+       arete-upgrade --confirm | --rollback | --cancel | --status
        arete-upgrade --check [--dangerous-skip-signature] FILE
 
 FILE, an onie-installer-arete-*.bin, is checked and written into the slot
 that is not running, and the next boot tries it once: reboot when ready.
-Until the trial is confirmed, the next reboot returns to the current slot.
---rollback makes the next boot try the image already in the other slot.
+Until the trial is confirmed with --confirm, any reboot returns to the
+current slot. --rollback makes the next boot try the image already in the other slot.
 --cancel drops a pending trial. --check only checks FILE. --status shows
 where the switch stands.
 
@@ -38,6 +38,7 @@ exit codes:
 enum Mode {
     Upgrade(PathBuf),
     Check(PathBuf),
+    Confirm,
     Rollback,
     Cancel,
     Status,
@@ -54,6 +55,7 @@ fn parse(args: &[String]) -> Option<(Mode, bool)> {
     let mode = match rest.as_slice() {
         [file] if !file.starts_with('-') => Mode::Upgrade(file.into()),
         ["--check", file] if !file.starts_with('-') => Mode::Check(file.into()),
+        ["--confirm"] if !skip => Mode::Confirm,
         ["--rollback"] if !skip => Mode::Rollback,
         ["--cancel"] if !skip => Mode::Cancel,
         ["--status"] if !skip => Mode::Status,
@@ -107,6 +109,8 @@ fn main() -> ExitCode {
                 )
             })
         }
+        Mode::Confirm => stage::confirm(&paths)
+            .map(|slot| format!("kept {slot}: it is the active slot now")),
         Mode::Rollback => stage::rollback(&paths)
             .map(|slot| format!("the next boot tries the image in {slot} once")),
         Mode::Cancel => stage::cancel(&paths).map(|armed| {
@@ -180,6 +184,9 @@ fn run_status(paths: &UpgradePaths) -> ExitCode {
             "no image"
         }
     );
+    if matches!(status.state, State::Steady { .. }) && status.env.get("slot_try") == Some("") {
+        println!("The last trial was not confirmed; the log says which build it was.");
+    }
     if status.env.get("next_entry").is_some_and(|e| !e.is_empty()) {
         println!("The next boot goes to ONIE (arete-reinstall).");
     }
@@ -190,7 +197,10 @@ fn run_status(paths: &UpgradePaths) -> ExitCode {
                 println!("--rollback: would try {other} on the next boot");
             }
         }
-        State::Unconfirmed { .. } => println!("FILE, --rollback: refused in this state"),
+        State::Unconfirmed { booted, .. } => {
+            println!("--confirm:  would keep {booted}");
+            println!("FILE, --rollback: refused until then");
+        }
     }
     let tail = stage::log_tail(paths, 5);
     if !tail.is_empty() {

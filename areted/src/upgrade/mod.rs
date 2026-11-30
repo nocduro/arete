@@ -26,11 +26,12 @@
 //!
 //! | Fact | Where | Written by | Damaged or missing means |
 //! |---|---|---|---|
-//! | `slot_active` | grubenv on ARETE-BOOT | installer; confirming a trial (not built yet) | slot A |
-//! | `slot_try` | grubenv | FILE and --rollback set it, last; GRUB clears it before the trial boot; FILE (first) and --cancel remove it | no trial |
+//! | `slot_active` | grubenv on ARETE-BOOT | installer; --confirm | slot A |
+//! | `slot_try` | grubenv | FILE and --rollback set it, last; GRUB clears it before the trial boot; FILE (first), --confirm and --cancel remove it | absent: no trial; present but empty on a steady boot: the last trial was not confirmed |
 //! | `next_entry` | grubenv | arete-reinstall (`grub-reboot`); GRUB clears | a normal boot |
 //! | `arete.slot`, `arete.trial` | kernel command line, from grub.cfg via slot.cfg | GRUB | not an A/B boot: everything refuses |
 //! | the slot holds a whole image | the slot's filesystem label, `ARETE-A` or `ARETE-B` | the installer (A); FILE, as its last write to the slot | GRUB cannot find the slot; --rollback refuses |
+//! | this boot was confirmed | `/run/arete-confirmed` | --confirm | the trial timer reboots a trial |
 //! | log | `/mnt/config/arete-upgrade.log`, appended | arete-upgrade; the installer | nothing: report only |
 //! | `onie_nos_mode` | ONIE's grubenv on ONIE-BOOT | installer | ONIE thinks no OS is installed |
 //!
@@ -42,14 +43,15 @@
 //! [`slot::derive`] names the state from the boot and grubenv; nothing
 //! stores it. `arete-upgrade --status` prints it.
 //!
-//! | State | FILE | --rollback | --cancel |
-//! |---|---|---|---|
-//! | Steady: running the active slot | writes the other slot, then sets the trial | sets the trial, if the other slot has its label | nothing to do |
-//! | Armed: the next boot tries the other slot | removes the trial, then the same | the same | removes the trial |
-//! | Unconfirmed: running the slot that is not active (a trial, GRUB's fallback, or picked by hand) | refused | refused | refused |
+//! | State | FILE | --rollback | --cancel | --confirm |
+//! |---|---|---|---|---|
+//! | Steady: running the active slot | writes the other slot, then sets the trial | sets the trial, if the other slot has its label | clears the not-confirmed note | refused |
+//! | Armed: the next boot tries the other slot | removes the trial, then the same | the same | removes the trial | refused |
+//! | Unconfirmed: running the slot that is not active (a trial, GRUB's fallback, or picked by hand) | refused | refused | refused | the running slot becomes active |
 //!
 //! FILE from Steady: Armed. Reboot (GRUB clears `slot_try`):
-//! Unconfirmed. Any reboot of it returns to the active slot. Rolling
+//! Unconfirmed. --confirm: Steady on the new slot. Any reboot before
+//! that returns to the active slot. Rolling
 //! back is the same path with the image already in the other slot.
 //! A pending arete-reinstall (`next_entry`) changes nothing here: ONIE
 //! erases both slots anyway.
