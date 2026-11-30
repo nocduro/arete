@@ -865,8 +865,9 @@ def rollback_restore_scenario(session):
                   f"{restored} vs {saved}")
     aside = session.shell("md5sum /mnt/config/upgrade/config-from-newer-v99.json | cut -d' ' -f1")
     session.check("the newer config.json is kept aside", newer.startswith(aside + " "), f"{aside} vs {newer}")
-    gone = session.shell(f"ls {copy} 2>&1; ls /mnt/config/upgrade/config-{build}.restored.json")
-    session.check("the copy is used once", "No such file" in gone and gone.endswith(".restored.json"), gone)
+    used = session.shell(f"[ -e {copy} ] || echo gone; [ -e /mnt/config/upgrade/config-{build}.restored.json ]"
+                         " && echo renamed")
+    session.check("the copy is used once", used.split() == ["gone", "renamed"], used)
 
 
 def upgrade_during_trial_scenario(session):
