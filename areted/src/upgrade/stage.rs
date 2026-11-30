@@ -114,6 +114,8 @@ pub trait Host {
     fn mount(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
     fn mount_read_only(&mut self, device: &Path, dir: &Path) -> Result<(), StageError>;
     fn umount(&mut self, dir: &Path) -> Result<(), StageError>;
+    /// Return the name of the disk that holds the partition `device`.
+    fn disk_of(&mut self, device: &Path) -> Result<String, StageError>;
     /// Return whether a filesystem is mounted at `dir`.
     fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError>;
     /// Extract the gzipped tarball read from `tarball` into `dir`,
@@ -162,6 +164,17 @@ impl Host for System {
 
     fn umount(&mut self, dir: &Path) -> Result<(), StageError> {
         run(Command::new("umount").arg(dir)).map(drop)
+    }
+
+    fn disk_of(&mut self, device: &Path) -> Result<String, StageError> {
+        // A partition's sysfs directory sits inside its disk's.
+        let sys = Path::new("/sys/class/block").join(device.file_name().unwrap_or_default());
+        let real = std::fs::canonicalize(&sys).context(ReadSnafu { path: &sys })?;
+        Ok(real
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default())
     }
 
     fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError> {
@@ -263,6 +276,14 @@ pub fn stage(
     host.sync()?;
 
     let device = host.device_of(target.label())?;
+    let boot = host.device_of("ARETE-BOOT")?;
+    ensure!(
+        host.disk_of(&device)? == host.disk_of(&boot)?,
+        OtherDiskSnafu {
+            label: target.label(),
+            device
+        }
+    );
     unmount_stale(host, &paths.slot_mount())?;
     host.mkfs(&device, target.label())?;
     host.mount(&device, &paths.slot_mount())?;
@@ -546,6 +567,12 @@ pub enum StageError {
     #[snafu(display("{source}"))]
     GrubEnv { source: GrubEnvError },
 
+    #[snafu(display(
+        "{label} is {}, which is not on the disk holding ARETE-BOOT; not writing it",
+        device.display()
+    ))]
+    OtherDisk { label: &'static str, device: PathBuf },
+
     #[snafu(display("{action} refused: {state}"))]
     WrongState { action: &'static str, state: State },
 }
@@ -562,6 +589,8 @@ mod tests {
         extracted: Vec<u8>,
         fail_extract: bool,
         mounted: Vec<PathBuf>,
+        /// Labels whose partition is on another disk.
+        elsewhere: Vec<&'static str>,
     }
 
     impl Host for FakeHost {
@@ -598,6 +627,14 @@ mod tests {
         }
         fn is_mounted(&mut self, dir: &Path) -> Result<bool, StageError> {
             Ok(self.mounted.iter().any(|d| d == dir))
+        }
+        fn disk_of(&mut self, device: &Path) -> Result<String, StageError> {
+            let label = device.file_name().unwrap().to_str().unwrap();
+            Ok(if self.elsewhere.contains(&label) {
+                "usb".into()
+            } else {
+                "ssd".into()
+            })
         }
         fn extract(&mut self, tarball: &mut dyn Read, _dir: &Path) -> Result<(), StageError> {
             self.calls.push("extract".into());
@@ -677,6 +714,7 @@ mod tests {
                 "umount",
                 "sync",
                 "device_of ARETE-B",
+                "device_of ARETE-BOOT",
                 "mkfs /dev/ARETE-B ARETE-B",
                 "mount /dev/ARETE-B",
                 "extract",
@@ -742,6 +780,21 @@ mod tests {
         assert!(matches!(err, StageError::Command { .. }), "{err}");
         assert_eq!(host.calls.last().map(String::as_str), Some("umount"));
         assert_eq!(record(&paths, Slot::B), None);
+        std::fs::remove_dir_all(&paths.root).unwrap();
+    }
+
+    /// A second disk carrying the label is never formatted.
+    #[test]
+    fn a_slot_label_on_another_disk_is_refused() {
+        let signer = signer();
+        let (paths, image) = scratch("other-disk", "a", &signer);
+        let mut host = FakeHost {
+            elsewhere: vec!["ARETE-B"],
+            ..Default::default()
+        };
+        let err = stage(&paths, &mut host, &image, Trust::Keys(&[signer.trusted])).unwrap_err();
+        assert!(matches!(err, StageError::OtherDisk { .. }), "{err}");
+        assert!(!host.calls.iter().any(|c| c.starts_with("mkfs")), "{:?}", host.calls);
         std::fs::remove_dir_all(&paths.root).unwrap();
     }
 
