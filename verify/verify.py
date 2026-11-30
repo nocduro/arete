@@ -17,8 +17,10 @@ What QEMU can't provide, and what stands in for it:
 - There is no Mellanox status LED, so arete-status fails to start.
 """
 
+import base64
 import hashlib
 import io
+import json
 import os
 import re
 import socket
@@ -172,13 +174,64 @@ EXT4_FEATURES = {"has_journal", "ext_attr", "resize_inode", "dir_index", "filety
 LAYOUT = {"ARETE-BOOT": 128, "ARETE-A": 3072, "ARETE-B": 3072, "ARETE-CONFIG": 2048}
 
 
+# The installer payload's members, in order. manifest.json lists the
+# sha256 and size of the others; manifest.sig signs manifest.json.
+PAYLOAD_MEMBERS = ["installer/manifest.json", "installer/manifest.sig", "installer/install.sh",
+                   "installer/grub.cfg", "installer/arete-rootfs.tar.gz"]
+
+
+def payload_members(installer):
+    """Return [(name, bytes)] for the members of the installer's tar payload, in order."""
+    data = open(installer, "rb").read()
+    marker = b"\nexit_marker\n"
+    payload = data[data.index(marker) + len(marker):]
+    with tarfile.open(fileobj=io.BytesIO(payload)) as tar:
+        return [(m.name, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
+
+
+def check_payload(installer, results):
+    """Check the payload's members, manifest hashes and release signature, without a VM."""
+    check = lambda name, ok, detail="": results.check(f"payload: {name}", ok, detail)  # noqa: E731
+    members = payload_members(installer)
+    names = [name for name, _ in members]
+    check("members are exactly the expected files, in order", names == PAYLOAD_MEMBERS, " ".join(names))
+    content = dict(members)
+    if "installer/manifest.json" not in content:
+        return
+    manifest = json.loads(content["installer/manifest.json"])
+    check("manifest format 1, arete, x86_64",
+          (manifest.get("format"), manifest.get("product"), manifest.get("arch")) == (1, "arete", "x86_64"),
+          str(manifest))
+    check("manifest build id matches the file name", manifest.get("build_id") == build_id_of(installer),
+          str(manifest.get("build_id")))
+    listed = {m["name"]: m for m in manifest.get("members", [])}
+    check("manifest lists every member but itself and the signature",
+          sorted(listed) == sorted(PAYLOAD_MEMBERS[2:]), " ".join(sorted(listed)))
+    bad = [name for name, m in listed.items()
+           if content.get(name) is None or len(content[name]) != m["size"]
+           or hashlib.sha256(content[name]).hexdigest() != m["sha256"]]
+    check("every member matches its manifest size and sha256", not bad, " ".join(bad))
+    lines = content.get("installer/manifest.sig", b"").decode().split("\n")
+    verified = []
+    for line in filter(None, lines):
+        key_id, _, signature = line.partition(" ")
+        pub = os.path.join(REPO, "keys", f"release-{key_id}.pub")
+        if not os.path.exists(pub):
+            continue
+        sig_path = os.path.join(VERIFY_OUT, "manifest.sig.bin")
+        man_path = os.path.join(VERIFY_OUT, "manifest.json")
+        open(sig_path, "wb").write(base64.b64decode(signature))
+        open(man_path, "wb").write(content["installer/manifest.json"])
+        done = subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", pub,
+                               "-in", man_path, "-sigfile", sig_path], capture_output=True, text=True)
+        if done.returncode == 0:
+            verified.append(key_id)
+    check("manifest is signed by a key in keys/", bool(verified), " ".join(lines))
+
+
 def rootfs_files(installer):
     """Return {path: md5} for the regular files in the installer's rootfs."""
-    data = open(installer, "rb").read()
-    payload = data[data.index(b"\nexit_marker\n") + len(b"\nexit_marker\n"):]
-    with tarfile.open(fileobj=io.BytesIO(payload)) as outer:
-        member = next(m for m in outer if m.name.endswith(".tar.gz") and "arete-rootfs" in m.name)
-        rootfs = outer.extractfile(member).read()
+    rootfs = dict(payload_members(installer))["installer/arete-rootfs.tar.gz"]
     files = {}
     with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
         for m in tar:
@@ -511,6 +564,8 @@ def main():
     fetch_onie_iso()
     make_onie_disk()
     results = Results()
+    os.makedirs(VERIFY_OUT, exist_ok=True)
+    check_payload(installer, results)
     run_scenarios(installer, results)
     print(f"\n{len(results.failed)} failed" + (": " + ", ".join(results.failed) if results.failed else ""))
     sys.exit(len(results.failed))

@@ -102,9 +102,9 @@ echo ""
 
 install_dir="$(cd "$(dirname "$0")" && pwd)"
 
-rootfs_tarball=$(ls "$install_dir"/arete-rootfs*.tar.gz 2>/dev/null | head -1)
-if [ -z "$rootfs_tarball" ]; then
-    echo "ERROR: No rootfs tarball (arete-rootfs*.tar.gz) found" >&2
+rootfs_tarball="$install_dir/arete-rootfs.tar.gz"
+if [ ! -f "$rootfs_tarball" ]; then
+    echo "ERROR: No rootfs tarball (arete-rootfs.tar.gz) found" >&2
     exit 1
 fi
 echo "Rootfs: $(basename "$rootfs_tarball")"

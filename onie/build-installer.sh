@@ -77,6 +77,15 @@ for f in "$sharch_template" "$install_script"; do
     fi
 done
 
+# The release signing key (see `just release-key`). Every installer is
+# signed: switches upgrade only from a .bin signed by a key they trust.
+release_key="${ARETE_RELEASE_KEY:-$HOME/.config/arete/release.ed25519}"
+if [ ! -f "$release_key" ]; then
+    echo "ERROR: no release signing key at $release_key" >&2
+    echo "  Create one with: just release-key" >&2
+    exit 1
+fi
+
 # --- Setup ---
 
 build_id=$(tar -xzOf "$rootfs_tarball" ./etc/arete-release \
@@ -102,7 +111,7 @@ echo ""
 #
 # Create an installer/ directory containing everything the installer
 # needs: the install.sh script, the boot menu it writes to ARETE-BOOT,
-# and the rootfs tarball.
+# and the rootfs tarball under a fixed name.
 # This directory structure is what the sharch wrapper expects after
 # extracting the tar.
 
@@ -112,18 +121,62 @@ mkdir -p "$work_dir/installer"
 cp "$install_script" "$work_dir/installer/install.sh"
 chmod 755 "$work_dir/installer/install.sh"
 cp "$(dirname "$install_script")/grub.cfg" "$work_dir/installer/grub.cfg"
-cp "$rootfs_tarball" "$work_dir/installer/"
+cp "$rootfs_tarball" "$work_dir/installer/arete-rootfs.tar.gz"
 
 echo "OK"
+
+# --- Step 1b: Write and sign the manifest ---
+#
+# manifest.json records the build and the size and sha256 of every
+# other member; manifest.sig signs manifest.json. arete-upgrade reads
+# the same .bin as data: it checks the signature, then each member
+# against the manifest, before writing anything. manifest.sig holds
+# one "<key-id> <base64 Ed25519 signature>" line per signing key; the
+# key id is the first 16 hex digits of the public key's sha256.
+
+echo -n "Signing manifest... "
+
+member() {
+    f="$work_dir/installer/$1"
+    printf '    {"name": "installer/%s", "size": %s, "sha256": "%s"}' \
+        "$1" "$(wc -c < "$f" | tr -d ' ')" "$(sha256sum "$f" | cut -d' ' -f1)"
+}
+{
+    printf '{\n  "format": 1,\n  "product": "arete",\n  "arch": "x86_64",\n'
+    printf '  "build_id": "%s",\n  "members": [\n' "$build_id"
+    member install.sh
+    printf ',\n'
+    member grub.cfg
+    printf ',\n'
+    member arete-rootfs.tar.gz
+    printf '\n  ]\n}\n'
+} > "$work_dir/installer/manifest.json"
+
+key_id=$(openssl pkey -in "$release_key" -pubout -outform DER | sha256sum | cut -c1-16)
+openssl pkeyutl -sign -rawin -inkey "$release_key" \
+    -in "$work_dir/installer/manifest.json" -out "$work_dir/manifest.sig.bin"
+printf '%s %s\n' "$key_id" "$(openssl base64 -A -in "$work_dir/manifest.sig.bin")" \
+    > "$work_dir/installer/manifest.sig"
+
+echo "OK (key $key_id)"
+if [ ! -f "$script_dir/../keys/release-$key_id.pub" ]; then
+    echo "WARNING: keys/release-$key_id.pub is not in this tree, so images" >&2
+    echo "  built from it will not trust this key. Commit it there." >&2
+fi
 
 # --- Step 2: Create the payload tar ---
 #
 # Tar up the installer/ directory. No compression (-cf not -czf)
-# because the rootfs inside is already gzip-compressed.
+# because the rootfs inside is already gzip-compressed. The members
+# go in a fixed order, manifest first, in plain ustar format, so
+# arete-upgrade can check the manifest before reading the rest.
 
 echo -n "Creating payload tar... "
 
-tar -C "$work_dir" -cf "$work_dir/payload.tar" installer/
+tar -C "$work_dir" --format=ustar --owner=0 --group=0 --numeric-owner \
+    -cf "$work_dir/payload.tar" \
+    installer/manifest.json installer/manifest.sig installer/install.sh \
+    installer/grub.cfg installer/arete-rootfs.tar.gz
 
 echo "OK"
 
