@@ -1,0 +1,29 @@
+{
+  "bootstrap": {
+    "listen": "0.0.0.0",
+    "https_port": 443,
+    "http_port": 80,
+    "certs_dir": "/mnt/config/areted/certs",
+    "manage_dataplane": true,
+    "manage_system": true,
+    "mdns": true
+  },
+  "system": {
+    "hostname": "arete",
+    "management": {
+      "oob": {
+        "name": "eth0",
+        "ipv4": "dhcp",
+        "ipv6": "slaac",
+        "dns": []
+      }
+    },
+    "users": [
+      {
+        "username": "admin",
+        "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$1t4PCaZ3drUYGaCQoSgoFw$+BVVTVtCET7xGG6ISxCnkP09wxdtZU8Vr4OGnUsAWuo"
+      }
+    ]
+  },
+  "dataplane": {}
+}

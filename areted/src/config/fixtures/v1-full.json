@@ -1,0 +1,60 @@
+{
+  "config_version": 1,
+  "bootstrap": {
+    "listen": "0.0.0.0",
+    "https_port": 443,
+    "http_port": 80,
+    "sans": ["leaf-01.example.net"],
+    "certs_dir": "/mnt/config/areted/certs",
+    "manage_dataplane": true,
+    "manage_system": true,
+    "manage_sensors": true,
+    "mdns": false
+  },
+  "system": {
+    "hostname": "leaf-01",
+    "domain": "example.net",
+    "root_password_hash": "$6$arete$Cp1x8l9U0o8ufS2VmXbXk1n0Zq1lB0g2WcT0yqgq6dYvZr5G1c8bJ0r6kQ2m3X9c0n4Y8a2bZ5v7d6e1f0g9h.",
+    "ssh_authorized_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv3rI1nT3stK3yF0rTh3F1xtur3s0nlyN0tR3alK3yXX operator@example"],
+    "management": {
+      "oob": {
+        "name": "eth0",
+        "ipv4": {"static": {"address": "192.0.2.10/24", "gateway": "192.0.2.1"}},
+        "ipv6": {"static": {"address": "2001:db8::10/64"}},
+        "dns": ["192.0.2.53", "2001:db8::53"]
+      },
+      "inband": {"vlan": {"vid": 10, "ipv4": "dhcp", "ipv6": "slaac", "dns": []}}
+    },
+    "users": [
+      {
+        "username": "admin",
+        "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$1t4PCaZ3drUYGaCQoSgoFw$+BVVTVtCET7xGG6ISxCnkP09wxdtZU8Vr4OGnUsAWuo"
+      }
+    ]
+  },
+  "dataplane": {
+    "bridge": {"vlan_filtering": true},
+    "ports": [
+      {
+        "name": "swp1",
+        "description": "uplink",
+        "admin_up": true,
+        "mtu": 9216,
+        "speed": "S25G",
+        "allowed_vlans": "1,10-20",
+        "native_vlan": 1,
+        "controller": {"Bridge": "bridge"}
+      },
+      {
+        "name": "swp2",
+        "description": "",
+        "admin_up": false,
+        "mtu": 1500,
+        "speed": "Auto",
+        "allowed_vlans": "",
+        "native_vlan": null,
+        "controller": null
+      }
+    ]
+  }
+}

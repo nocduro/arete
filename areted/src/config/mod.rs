@@ -976,6 +976,77 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    fn fixtures_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config/fixtures")
+    }
+
+    /// Every released sample file loads and validates in this build
+    /// (module doc, Compatibility).
+    #[test]
+    fn released_config_samples_load() {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(fixtures_dir()).unwrap() {
+            let path = entry.unwrap().path();
+            let config = Config::load(&path)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap();
+            config.dataplane.validate().unwrap();
+            config.validate_cross().unwrap();
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        let full = Config::load(&fixtures_dir().join("v1-full.json"))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            full.system.management.inband,
+            Some(Inband::Vlan { vid: 10, .. })
+        ));
+        assert_eq!(full.dataplane.ports.len(), 2);
+        assert_eq!(full.system.ssh_authorized_keys.len(), 1);
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with(&format!("v{CONFIG_VERSION}-"))),
+            "no sample config for CONFIG_VERSION {CONFIG_VERSION} in {names:?}"
+        );
+    }
+
+    /// Which structs reject unknown fields. An older build reads a
+    /// newer file by these rules, so changing one changes which
+    /// changes need a CONFIG_VERSION bump.
+    #[test]
+    fn unknown_fields_are_ignored_except_in_strict_structs() {
+        let sample: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir().join("v1-full.json")).unwrap(),
+        )
+        .unwrap();
+        let cases = [
+            ("", true),
+            ("/bootstrap", true),
+            ("/system", true),
+            ("/system/management", false),
+            ("/system/management/oob", true),
+            ("/system/users/0", true),
+            ("/dataplane", true),
+            ("/dataplane/bridge", false),
+            ("/dataplane/ports/0", true),
+        ];
+        for (pointer, accepted) in cases {
+            let mut json = sample.clone();
+            json.pointer_mut(pointer)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("field_from_the_future".into(), true.into());
+            let parsed = serde_json::from_value::<Config>(json);
+            assert_eq!(
+                parsed.is_ok(),
+                accepted,
+                "unknown field at {pointer:?}: {parsed:?}"
+            );
+        }
+    }
+
     /// A file that parses but fails system validation is rejected at
     /// load: `{}` is valid JSON whose defaults have no users, and a box
     /// nobody can log in to must not boot quietly.
