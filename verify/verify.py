@@ -161,6 +161,13 @@ def build_id_of(installer):
     return name[len(prefix):-len(".bin")] if name.startswith(prefix) else None
 
 
+# The ext4 features every Arete partition gets, whichever mkfs made it.
+# GRUB is installed once and never upgraded, so a slot formatted by a
+# later image must not use a feature that GRUB cannot read.
+EXT4_FEATURES = {"has_journal", "ext_attr", "resize_inode", "dir_index", "filetype", "extent",
+                 "64bit", "flex_bg", "sparse_super", "large_file", "huge_file", "uninit_bg",
+                 "dir_nlink", "extra_isize"}
+
 # Written by the installer outside the image until GRUB moves to ARETE-BOOT.
 ROOTFS_UNCHECKED = ("./boot/grub/",)
 
@@ -239,6 +246,10 @@ class Session:
         self.check("hostname comes from arete-config.txt", hostname == CONFIG_HOSTNAME, hostname)
 
         serial_login(vm)
+        banner = re.search(r"version (\S+)", menu)
+        grub_pkg = self.shell("sed -n 's/^grub-\\([0-9.]*\\)-r[0-9]*$/\\1/p' /etc/arete-packages")
+        self.check("GRUB on serial is the image's GRUB", banner is not None and banner.group(1) == grub_pkg,
+                   f"banner {banner.group(1) if banner else None}, image grub {grub_pkg}")
         release = self.shell("cat /etc/arete-release")
         self.check("booted image has the installer's build id",
                    f"ARETE_BUILD_ID={build_id_of(self.installer)}" in release, release)
@@ -344,6 +355,13 @@ def run_scenarios(installer, results):
         session.check("Arete is installed on the ONIE disk, not the blank one",
                       len(disks.split()) == 2 and len(set(disks.split())) == 1, disks)
         session.installed_rootfs_matches_image()
+        for label in ("ARETE-ROOT", "ARETE-CONFIG"):
+            features = set(session.shell(f"dumpe2fs -h $(findfs LABEL={label}) 2>/dev/null"
+                                         " | sed -n 's/^Filesystem features: *//p'").split())
+            # needs_recovery only means mounted with an active journal.
+            features.discard("needs_recovery")
+            session.check(f"{label} has the pinned ext4 features", features == EXT4_FEATURES,
+                          f"extra {sorted(features - EXT4_FEATURES)} missing {sorted(EXT4_FEATURES - features)}")
         onie_env = session.shell("mkdir -p /tmp/onie-boot"
                                  " && mount -o ro,noload $(findfs LABEL=ONIE-BOOT) /tmp/onie-boot"
                                  " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")

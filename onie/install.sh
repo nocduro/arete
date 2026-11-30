@@ -229,11 +229,23 @@ echo ""
 #              existing filesystem (always the case on reinstall)
 #   -L LABEL — set the filesystem label
 #   -q       — quiet output (less noise during install)
+#   -O none,<list> — exactly these ext4 features, not mkfs's defaults.
+#              This runs ONIE's mkfs; later slots are formatted by the
+#              running image's. GRUB is installed once and never
+#              upgraded, so every slot must stay readable by it,
+#              whichever e2fsprogs made it. The list is what ONIE's
+#              e2fsprogs 1.42 makes by default (it predates
+#              metadata_csum), so ONIE's e2fsck can also check every
+#              Arete partition. verify checks this list.
+
+ext4_features="none,has_journal,ext_attr,resize_inode,dir_index,filetype,extent,64bit"
+ext4_features="$ext4_features,flex_bg,sparse_super,large_file,huge_file,uninit_bg,dir_nlink"
+ext4_features="$ext4_features,extra_isize"
 
 echo "=== Formatting filesystems ==="
 
 echo "  ${blk_dev}${blk_suffix}3 -> ARETE-ROOT (ext4)"
-mkfs.ext4 -F -L ARETE-ROOT -q "${blk_dev}${blk_suffix}3"
+mkfs.ext4 -F -L ARETE-ROOT -O "$ext4_features" -q "${blk_dev}${blk_suffix}3"
 
 if [ "$config_kept" = yes ]; then
     # e2fsck -p exits 1 when it fixed something; above 1 is an error.
@@ -241,7 +253,7 @@ if [ "$config_kept" = yes ]; then
     e2fsck -p "${blk_dev}${blk_suffix}4" || [ $? -le 1 ]
 else
     echo "  ${blk_dev}${blk_suffix}4 -> ARETE-CONFIG (ext4)"
-    mkfs.ext4 -F -L ARETE-CONFIG -q "${blk_dev}${blk_suffix}4"
+    mkfs.ext4 -F -L ARETE-CONFIG -O "$ext4_features" -q "${blk_dev}${blk_suffix}4"
 fi
 
 echo ""
@@ -279,6 +291,9 @@ cleanup() {
     echo ""
     echo "Cleaning up mounts..."
     cd /
+    for d in sys proc dev; do
+        umount "$rootfs_mnt/$d" 2>/dev/null || true
+    done
     umount "$source_mnt" 2>/dev/null || true
     umount "$config_mnt" 2>/dev/null || true
     umount "$rootfs_mnt" 2>/dev/null || true
@@ -480,18 +495,25 @@ echo ""
 #      (the MBR is the first 512 bytes of the disk — BIOS reads it)
 #   2. Copies GRUB's modules into /boot/grub/ on the target partition
 #
+# It runs inside a chroot of the new rootfs, so the switch boots the
+# image's GRUB, not whatever version ONIE carries. The chroot needs
+# /dev, /proc and /sys to find the disk and the filesystem under /boot.
+#
 # grub-install flags:
-#   --boot-directory  where to put GRUB's files (our rootfs /boot)
-#   --recheck         re-probe the disk (useful after repartitioning)
+#   --target=i386-pc  legacy BIOS boot, as ONIE boots on the SN2410
+#   --boot-directory  where to put GRUB's files (the rootfs's /boot)
 
 echo "=== Installing GRUB bootloader ==="
 
-grub-install \
-    --boot-directory="$rootfs_mnt/boot" \
-    --recheck \
-    "$blk_dev"
+for d in dev proc sys; do
+    mount -o bind "/$d" "$rootfs_mnt/$d"
+done
+chroot "$rootfs_mnt" grub-install --target=i386-pc --boot-directory=/boot "$blk_dev"
+for d in sys proc dev; do
+    umount "$rootfs_mnt/$d"
+done
 
-echo "GRUB installed to MBR of $blk_dev"
+echo "GRUB $(chroot "$rootfs_mnt" grub-install --version | awk '{print $NF}') installed to MBR of $blk_dev"
 
 # =========================================================
 # Section 10: Write GRUB configuration

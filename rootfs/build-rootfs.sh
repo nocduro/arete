@@ -92,6 +92,7 @@ ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 # Utilities:
 #   nano         — text editor
 #   e2fsprogs    — ext4 tools (fsck.ext4 at boot)
+#   e2fsprogs-extra — dumpe2fs, tune2fs, e2label
 #   libgcc       — used by some rust programs compiled on Alpine
 #
 # Arete:
@@ -100,7 +101,7 @@ ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 BASE_PKGS="alpine-base"
 BOOT_PKGS="linux-arete arete-firmware mkinitfs intel-ucode"
 NET_PKGS="ifupdown-ng dhcpcd openssh iproute2 iproute2-rdma mtr ethtool"
-UTIL_PKGS="nano libgcc e2fsprogs"
+UTIL_PKGS="nano libgcc e2fsprogs e2fsprogs-extra"
 ARETE_PKGS="areted"
 
 PKGS="$BASE_PKGS $BOOT_PKGS $NET_PKGS $UTIL_PKGS $ARETE_PKGS"
