@@ -1,9 +1,9 @@
-//! Staging and activation: write a verified image into the slot that
-//! is not running, then boot it once. Follows the rules in the module
-//! doc of [`super`]: a label means a whole image, grubenv last, never
-//! write the slot the next reboot goes to. A staged slot is ready, not
-//! pending: [`activate`] sets `slot_try` just before the reboot, so an
-//! unplanned reboot never boots a staged image by surprise.
+//! The upgrade commands: write a verified image into the slot that is
+//! not running and boot it once, roll back to the image already
+//! there, cancel a pending trial, and report where the switch stands.
+//! Follows the rules in the module doc of [`super`]: a label means a
+//! whole image, grubenv last, never write the slot the next reboot
+//! goes to.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,8 +14,7 @@ use snafu::prelude::*;
 
 use super::grubenv::{self, GrubEnvError};
 use super::image::{self, ImageError, Trust, VerifiedImage};
-use super::slot::{self, Booted, Slot};
-use super::state::{self, State};
+use super::slot::{self, Booted, Slot, State};
 
 /// The ext4 features every slot gets, whichever mkfs makes it: what
 /// ONIE's e2fsprogs 1.42 makes by default (onie/install.sh, section 6).
@@ -199,45 +198,42 @@ fn sync() -> Result<(), StageError> {
     run(&mut Command::new("sync")).map(drop)
 }
 
-/// The result of a successful [`stage`].
+/// The result of a successful [`upgrade`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct Staged {
+pub struct Upgraded {
     pub slot: Slot,
     pub build_id: String,
-    /// The key that signed the image; `None` if staged with the
+    /// The key that signed the image; `None` if written with the
     /// signature check skipped.
     pub signed_by: Option<String>,
 }
 
-/// Verify the image at `image_path` and write it into the slot that is
-/// not running.
-pub fn stage(paths: &UpgradePaths, image_path: &Path, trust: Trust) -> Result<Staged, StageError> {
+/// Verify the image at `image_path`, write it into the slot that is
+/// not running, and make the next boot try it once.
+pub fn upgrade(
+    paths: &UpgradePaths,
+    image_path: &Path,
+    trust: Trust,
+) -> Result<Upgraded, StageError> {
     let booted = read_booted(paths)?;
     let _lock = lock(paths)?;
     let image = image::verify(image_path, trust).context(ImageSnafu)?;
     let target = booted.slot.other();
-    // Staging is allowed only while running the active slot. When the
-    // next boot was set to try the target, unset that first: the slot is
+    // A trial of the target that is already set goes first: the slot is
     // about to be rewritten.
-    with_grubenv(paths, |env| match state::derive(booted, env) {
-        State::Steady { .. } => Ok(false),
-        State::Armed { .. } => {
-            env.unset("slot_try");
-            Ok(true)
-        }
-        state => WrongStateSnafu {
-            action: "staging",
-            state,
-        }
-        .fail(),
+    with_grubenv(paths, |env| {
+        require_active(booted, env, "upgrading")?;
+        let set = env.get("slot_try").is_some();
+        env.unset("slot_try");
+        Ok(set)
     })?;
-
     let device = other_slot_device(booted.slot)?;
     write_slot(paths, &image, target, &device).map_err(|source| StageError::Erased {
         slot: target,
         source: Box::new(source),
     })?;
-    Ok(Staged {
+    arm(paths, target)?;
+    Ok(Upgraded {
         slot: target,
         build_id: image.manifest.build_id.clone(),
         signed_by: image.signed_by.clone(),
@@ -264,44 +260,53 @@ fn write_slot(
     set_label(device, target.label())
 }
 
-/// What [`activate`] set up.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Activated {
-    pub slot: Slot,
-    /// The running build.
-    pub from_build: String,
-}
-
-/// Make the next boot try the staged slot once by setting `slot_try`
-/// in grubenv. The caller reboots.
-pub fn activate(paths: &UpgradePaths) -> Result<Activated, StageError> {
+/// Make the next boot try the image already in the other slot once.
+/// Returns that slot.
+pub fn rollback(paths: &UpgradePaths) -> Result<Slot, StageError> {
     let booted = read_booted(paths)?;
     let _lock = lock(paths)?;
     let target = booted.slot.other();
+    require_active(booted, &read_grubenv(paths)?, "rolling back")?;
     ensure!(
         holds_image(&other_slot_device(booted.slot)?, target),
-        NothingStagedSnafu { slot: target }
+        NoImageSnafu { slot: target }
     );
-    let from_build = paths.build_id().context(NoBuildIdSnafu)?;
+    arm(paths, target)?;
+    Ok(target)
+}
 
+/// Remove a trial set for the next boot. Returns whether one was set.
+pub fn cancel(paths: &UpgradePaths) -> Result<bool, StageError> {
+    let booted = read_booted(paths)?;
+    let _lock = lock(paths)?;
+    let mut armed = false;
     with_grubenv(paths, |env| {
-        match state::derive(booted, env) {
-            State::Steady { .. } | State::Armed { .. } => {}
-            state => {
-                return WrongStateSnafu {
-                    action: "activating",
-                    state,
-                }
-                .fail();
-            }
-        }
+        armed = matches!(require_active(booted, env, "cancelling")?, State::Armed { .. });
+        let set = env.get("slot_try").is_some();
+        env.unset("slot_try");
+        Ok(set)
+    })?;
+    Ok(armed)
+}
+
+/// Set `slot_try` to `target`, re-checking that the running slot is
+/// the active one.
+fn arm(paths: &UpgradePaths, target: Slot) -> Result<(), StageError> {
+    let booted = read_booted(paths)?;
+    with_grubenv(paths, |env| {
+        require_active(booted, env, "arming")?;
         env.set("slot_try", target.name()).context(GrubEnvSnafu)?;
         Ok(true)
-    })?;
-    Ok(Activated {
-        slot: target,
-        from_build,
     })
+}
+
+/// Return the state, or refuse `action` unless the running slot is the
+/// active one.
+fn require_active(booted: Booted, env: &grubenv::GrubEnv, action: &'static str) -> Result<State, StageError> {
+    match slot::derive(booted, env) {
+        state @ (State::Steady { .. } | State::Armed { .. }) => Ok(state),
+        state => WrongStateSnafu { action, state }.fail(),
+    }
 }
 
 /// Run `change` on grubenv. When it returns true, remount ARETE-BOOT
@@ -392,7 +397,7 @@ pub fn status(paths: &UpgradePaths) -> Result<Status, StageError> {
     let env = read_grubenv(paths)?;
     Ok(Status {
         booted,
-        state: state::derive(booted, &env),
+        state: slot::derive(booted, &env),
         env,
         other_holds_image: holds_image(&other_slot_device(booted.slot)?, booted.slot.other()),
     })
@@ -452,11 +457,8 @@ pub enum StageError {
     #[snafu(display("{command} failed: {stderr}"))]
     Command { command: String, stderr: String },
 
-    #[snafu(display("{slot} holds no complete image; stage one first with arete-upgrade FILE"))]
-    NothingStaged { slot: Slot },
-
-    #[snafu(display("no readable ARETE_BUILD_ID in /etc/arete-release"))]
-    NoBuildId,
+    #[snafu(display("{slot} holds no complete image"))]
+    NoImage { slot: Slot },
 
     #[snafu(display("{source}"))]
     GrubEnv { source: GrubEnvError },

@@ -692,20 +692,6 @@ def reboot_scenario(session):
 GRUBENV = "/mnt/arete-boot/grub/grubenv"
 
 
-def slot_try_scenario(session):
-    """slot_try=b boots B once as a trial, then A again."""
-    session.boot_checks()
-    session.copy_a_into_b()
-    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b")
-    session.reboot()
-    session.boot_checks(slot="b", trial="1")
-    left = session.grubenv()
-    session.check("GRUB cleared slot_try before booting the trial",
-                  "slot_try=" in left and "slot_active=a" in left, " ".join(left))
-    session.reboot()
-    session.boot_checks(slot="a")
-
-
 def slot_try_active_scenario(session):
     """slot_try naming the active slot boots it normally, not as a trial, and is cleared."""
     session.boot_checks()
@@ -762,9 +748,9 @@ def missing_kernel_scenario(session):
     session.reboot()
     session.boot_checks(slot="b")
     status = session.shell("arete-upgrade --status")
-    session.check("--status: off the active slot", "off the active slot" in status, status)
-    code, out = session.upgrade("--activate")
-    session.check("--activate off the active slot is refused (rc 2)", code == 2 and "activating refused" in out,
+    session.check("--status: unconfirmed on B", "unconfirmed: running ARETE-B" in status, status)
+    code, out = session.upgrade("--rollback")
+    session.check("--rollback off the active slot is refused (rc 2)", code == 2 and "rolling back refused" in out,
                   f"rc={code} {out}")
 
 
@@ -819,15 +805,17 @@ UPGRADE_BIN = "/mnt/config/upgrade/verify.bin"
 
 
 def upgrade_scenario(session):
-    """Stage the installed .bin into slot B, boot it once, then return to A."""
+    """FILE writes slot B and arms it; the trial of B boots once; then back on A, roll back, cancel."""
     session.boot_checks()
     build = build_id_of(session.installer)
     session.copy_from_usb("onie-installer", UPGRADE_BIN)
     grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
-    session.check("arete-upgrade stages the image", code == 0 and f"staged build {build} in ARETE-B" in out, out)
-    session.check("staging sets no slot_try", not any(v.startswith("slot_try=b") for v in session.grubenv()),
-                  " ".join(session.grubenv()))
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.check("arete-upgrade writes the image and arms it",
+                  code == 0 and f"wrote build {build}" in out and "into ARETE-B" in out, out)
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: armed for B", "armed: running ARETE-A, the next boot tries ARETE-B once" in status,
+                  status)
     label = session.shell(f"e2label {dev('ARETE-B')}")
     session.check("slot B is labelled once written", label == "ARETE-B", label)
     session.shell(f"mkdir -p /tmp/b && mount -o ro {dev('ARETE-B')} /tmp/b")
@@ -838,41 +826,34 @@ def upgrade_scenario(session):
                                  " | sed -n 's/^Filesystem features: *//p'").split()) - {"needs_recovery"}
     session.check("slot B has the pinned ext4 features", features == EXT4_FEATURES, " ".join(sorted(features)))
 
-    session.vm.send("arete-upgrade --activate\r")
+    session.reboot()
     session.boot_checks(slot="b", trial="1")
+    left = session.grubenv()
+    session.check("GRUB cleared slot_try before booting the trial",
+                  "slot_try=" in left and "slot_active=a" in left, " ".join(left))
     session.check_identity_kept(session.run.host_key, session.run.cert)
     session.check("grub.cfg on ARETE-BOOT unchanged by the upgrade",
                   session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg") == grub_cfg)
-    log = session.shell("tail -n 2 /mnt/config/arete-upgrade.log")
-    session.check("the log records the stage and the activation",
-                  f"stage ok: staged build {build}" in log and "activate ok: rebooting" in log, log)
-    # No boot confirmation yet: the trial is not kept.
-    session.reboot()
-    session.boot_checks(slot="a")
-
-
-def upgrade_during_trial_scenario(session):
-    """During a trial of B, staging is refused: A is where the next reboot goes."""
-    session.boot_checks()
-    build = build_id_of(session.installer)
+    log = session.shell("tail -n 1 /mnt/config/arete-upgrade.log")
+    session.check("the log records the upgrade", f"ok: wrote build {build}" in log, log)
     status = session.shell("arete-upgrade --status")
-    session.check("--status: steady on A after the install", "steady on ARETE-A" in status, status)
-    session.copy_from_usb("onie-installer", UPGRADE_BIN)
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
-    session.check("staged into B", code == 0, out)
-    session.vm.send("arete-upgrade --activate\r")
-    session.boot_checks(slot="b", trial="1")
-    status = session.shell("arete-upgrade --status")
-    session.check("--status: trial of B", "trial of ARETE-B" in status, status)
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
-    session.check("staging during the trial is refused (rc 2)",
-                  code == 2 and "staging refused" in out, f"rc={code} {out}")
-    code, out = session.upgrade("--activate")
-    session.check("--activate during the trial is refused (rc 2)",
-                  code == 2 and "activating refused" in out, f"rc={code} {out}")
+    session.check("--status: unconfirmed on B", "unconfirmed: running ARETE-B" in status, status)
+    for args, why in ((UPGRADE_BIN, "upgrading refused"), ("--rollback", "rolling back refused")):
+        code, out = session.upgrade(args)
+        session.check(f"{args.split()[-1]} during the trial is refused (rc 2)", code == 2 and why in out,
+                      f"rc={code} {out}")
     session.shell(f"mkdir -p /tmp/a && mount -o ro {dev('ARETE-A')} /tmp/a")
     session.installed_rootfs_matches_image("/tmp/a", "slot A")
     session.shell("umount /tmp/a")
+
+    session.reboot()
+    session.boot_checks(slot="a")
+    code, out = session.upgrade("--rollback")
+    session.check("--rollback arms the image already in B", code == 0 and "ARETE-B" in out, f"rc={code} {out}")
+    code, out = session.upgrade("--cancel")
+    session.check("--cancel drops it", code == 0 and "no longer tries" in out, f"rc={code} {out}")
+    status = session.shell("arete-upgrade --status")
+    session.check("--status: steady on A", "steady on ARETE-A" in status, status)
 
 
 def upgrade_refused_scenario(session):
@@ -888,7 +869,7 @@ def upgrade_refused_scenario(session):
                       ("bad-sig.bin", "does not match manifest.json"),
                       ("truncated.bin", "incomplete download")):
         session.copy_from_usb(name, f"/mnt/config/upgrade/{name}")
-        code, out = session.upgrade(f"--no-reboot /mnt/config/upgrade/{name}")
+        code, out = session.upgrade(f"/mnt/config/upgrade/{name}")
         session.check(f"{name} refused (rc 2)", code == 2 and why in out,
                       f"rc={code} {out}")
         kept = session.on_slot_b("cat /tmp/b/verify-marker")
@@ -902,21 +883,19 @@ def upgrade_refused_scenario(session):
                       not any(v.startswith("next_entry=") and v != "next_entry=" for v in session.grubenv()),
                       " ".join(session.grubenv()))
         session.shell(f"rm /mnt/config/onie-installer-{name}")
-    code, out = session.upgrade("--dangerous-skip-signature --no-reboot /mnt/config/upgrade/other-key.bin")
+    code, out = session.upgrade("--dangerous-skip-signature /mnt/config/upgrade/other-key.bin")
     session.check("--dangerous-skip-signature stages the other key's image with a warning",
                   code == 0 and "WARNING: not checking the signature" in out and "signature not checked" in out,
                   f"rc={code} {out}")
 
 
 def upgrade_power_cut_scenario(session):
-    """QEMU killed while an armed slot B is restaged: A still boots and B cannot be activated."""
+    """QEMU killed while an armed slot B is rewritten: A still boots and B cannot be rolled back to."""
     session.boot_checks()
     session.copy_from_usb("onie-installer", UPGRADE_BIN)
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
-    session.check("slot B staged once", code == 0, out)
-    # Armed, as --activate leaves it before its reboot.
-    session.set_grubenv(f"grub-editenv {GRUBENV} set slot_try=b")
-    session.vm.send(f"arete-upgrade --no-reboot {UPGRADE_BIN}\r")
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.check("slot B written and armed once", code == 0, out)
+    session.vm.send(f"arete-upgrade {UPGRADE_BIN}\r")
     deadline = time.monotonic() + 120
     writing = False
     while time.monotonic() < deadline and not writing:
@@ -934,10 +913,10 @@ def upgrade_power_cut_scenario(session):
     session.boot_checks()
     label = session.shell(f"e2label {dev('ARETE-B')}")
     session.check("the half-written slot B has no label", label == "", label)
-    code, out = session.upgrade("--activate")
-    session.check("--activate refuses the half-written slot", code == 2 and "holds no complete image" in out,
+    code, out = session.upgrade("--rollback")
+    session.check("--rollback refuses the half-written slot", code == 2 and "holds no complete image" in out,
                   f"rc={code} {out}")
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    code, out = session.upgrade(UPGRADE_BIN)
     session.check("staging again succeeds", code == 0, out)
 
 
@@ -945,7 +924,7 @@ def upgrade_interrupted_scenario(session):
     """Ctrl-C while slot B is written leaves it mounted; the next stage still works."""
     session.boot_checks()
     session.copy_from_usb("onie-installer", UPGRADE_BIN)
-    session.vm.send(f"arete-upgrade --no-reboot {UPGRADE_BIN}\r")
+    session.vm.send(f"arete-upgrade {UPGRADE_BIN}\r")
     deadline = time.monotonic() + 120
     writing = False
     while time.monotonic() < deadline and not writing:
@@ -956,14 +935,13 @@ def upgrade_interrupted_scenario(session):
     session.vm.send("\x03")
     left = session.shell("sleep 2; grep -c ' /mnt/slot ' /proc/mounts")
     session.check("the interrupted stage left slot B mounted", left == "1", left)
-    code, out = session.upgrade(f"--no-reboot {UPGRADE_BIN}")
+    code, out = session.upgrade(UPGRADE_BIN)
     session.check("staging again succeeds", code == 0, out)
 
 
 # Each runs in its own VM on its own overlay of the installed disk.
 SCENARIOS = [
     ("reboot", reboot_scenario),
-    ("slot-try", slot_try_scenario),
     ("slot-try-active", slot_try_active_scenario),
     ("unlabelled-slot", unlabelled_slot_scenario),
     ("onie-then-trial", onie_then_trial_scenario),
@@ -975,7 +953,6 @@ SCENARIOS = [
     ("apk", apk_scenario),
     ("reinstall", reinstall_scenario),
     ("upgrade", upgrade_scenario),
-    ("upgrade-during-trial", upgrade_during_trial_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
     ("upgrade-interrupted", upgrade_interrupted_scenario),

@@ -27,10 +27,10 @@
 //! | Fact | Where | Written by | Damaged or missing means |
 //! |---|---|---|---|
 //! | `slot_active` | grubenv on ARETE-BOOT | installer; confirming a trial (not built yet) | slot A |
-//! | `slot_try` | grubenv | activate sets; GRUB clears before the trial boot; stage unsets | no trial |
+//! | `slot_try` | grubenv | FILE and --rollback set it, last; GRUB clears it before the trial boot; FILE (first) and --cancel remove it | no trial |
 //! | `next_entry` | grubenv | arete-reinstall (`grub-reboot`); GRUB clears | a normal boot |
 //! | `arete.slot`, `arete.trial` | kernel command line, from grub.cfg via slot.cfg | GRUB | not an A/B boot: everything refuses |
-//! | the slot holds a whole image | the slot's filesystem label, `ARETE-A` or `ARETE-B` | the installer (A); stage, as its last write | GRUB cannot find the slot; --activate refuses |
+//! | the slot holds a whole image | the slot's filesystem label, `ARETE-A` or `ARETE-B` | the installer (A); FILE, as its last write to the slot | GRUB cannot find the slot; --rollback refuses |
 //! | log | `/mnt/config/arete-upgrade.log`, appended | arete-upgrade; the installer | nothing: report only |
 //! | `onie_nos_mode` | ONIE's grubenv on ONIE-BOOT | installer | ONIE thinks no OS is installed |
 //!
@@ -39,22 +39,20 @@
 //!
 //! # States
 //!
-//! [`state::derive`] names the state from the boot and grubenv; nothing
+//! [`slot::derive`] names the state from the boot and grubenv; nothing
 //! stores it. `arete-upgrade --status` prints it.
 //!
-//! | State | stage FILE | --activate |
-//! |---|---|---|
-//! | Steady: running the active slot | writes the other slot | boots the other slot once, if it has its label |
-//! | Armed: the next boot tries the other slot | unsets `slot_try`, then writes | sets `slot_try` again |
-//! | Trial: an unconfirmed trial boot | refused | refused |
-//! | OffActive: running the inactive slot, not as a trial | refused | refused |
-//! | ReinstallPending: the next boot goes to ONIE | refused | refused |
+//! | State | FILE | --rollback | --cancel |
+//! |---|---|---|---|
+//! | Steady: running the active slot | writes the other slot, then sets the trial | sets the trial, if the other slot has its label | nothing to do |
+//! | Armed: the next boot tries the other slot | removes the trial, then the same | the same | removes the trial |
+//! | Unconfirmed: running the slot that is not active (a trial, GRUB's fallback, or picked by hand) | refused | refused | refused |
 //!
-//! Steady, stage: Steady with the other slot staged. activate: Armed.
-//! reboot (GRUB clears `slot_try`): Trial. Any reboot of a Trial
-//! returns to the old slot; confirming a trial, which makes it Steady
-//! on the new slot, is not built yet. Rolling back is the same path
-//! with the slots swapped.
+//! FILE from Steady: Armed. Reboot (GRUB clears `slot_try`):
+//! Unconfirmed. Any reboot of it returns to the active slot. Rolling
+//! back is the same path with the image already in the other slot.
+//! A pending arete-reinstall (`next_entry`) changes nothing here: ONIE
+//! erases both slots anyway.
 //!
 //! # Rules
 //!
@@ -68,11 +66,11 @@
 //! - **The trial clears before it boots.** GRUB clears `slot_try`
 //!   before booting the trial, so a trial that dies returns to the
 //!   active slot.
-//! - **One at a time.** stage, activate and arete-reinstall's grubenv
+//! - **One at a time.** arete-upgrade's commands and arete-reinstall's grubenv
 //!   write hold an flock on `/run/arete-upgrade.lock`.
-//! - **Never write the slot the next reboot goes to.** Staging is
-//!   refused outside Steady and Armed, and in Armed `slot_try` goes
-//!   first.
+//! - **Never write the slot the next reboot goes to.** FILE is refused
+//!   unless the running slot is the active one, and removes `slot_try`
+//!   before it touches the other slot.
 //!
 //! # Backstops
 //!
@@ -93,4 +91,3 @@ pub mod image;
 pub mod keys;
 pub mod slot;
 pub mod stage;
-pub mod state;

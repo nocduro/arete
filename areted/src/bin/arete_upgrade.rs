@@ -1,30 +1,27 @@
-//! arete-upgrade: stage a signed installer .bin into the slot that is
-//! not running, and boot it once.
+//! arete-upgrade: write a signed installer .bin into the slot that is
+//! not running and boot it once; roll back; report.
 //!
 //! A thin main over [`areted::upgrade::stage`].
 
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
-use areted::upgrade::image::Trust;
+use areted::upgrade::image::{self, Trust};
 use areted::upgrade::keys::{self, TrustedKey};
-use areted::upgrade::stage::{self, StageError, UpgradePaths, activate};
-use areted::upgrade::state::State;
+use areted::upgrade::slot::State;
+use areted::upgrade::stage::{self, StageError, UpgradePaths};
 
 const USAGE: &str = "\
-usage: arete-upgrade [--dangerous-skip-signature] [--reboot | --no-reboot] FILE
-       arete-upgrade --activate
+usage: arete-upgrade [--dangerous-skip-signature] FILE
+       arete-upgrade --rollback | --cancel | --status
        arete-upgrade --check [--dangerous-skip-signature] FILE
-       arete-upgrade --status
 
-Checks FILE, an onie-installer-arete-*.bin, and writes its image into the
-slot that is not running. Then asks whether to reboot into it; --reboot and
---no-reboot answer for scripts. --activate reboots into a staged image
-later. --check only checks FILE. --status shows both slots and what each
-command would do now.
-The new image boots once as a trial; until it is confirmed, the next reboot
-returns to the current one.
+FILE, an onie-installer-arete-*.bin, is checked and written into the slot
+that is not running, and the next boot tries it once: reboot when ready.
+Until the trial is confirmed, the next reboot returns to the current slot.
+--rollback makes the next boot try the image already in the other slot.
+--cancel drops a pending trial. --check only checks FILE. --status shows
+where the switch stands.
 
 --dangerous-skip-signature  accept an image no trusted key signed. Every
                             member is still checked against its sha256 in
@@ -34,8 +31,36 @@ exit codes:
   0  done
   1  usage
   2  refused: nothing was changed (the message says why)
-  3  failed part-way: the other slot is erased, or the reboot failed
+  3  failed part-way: the other slot is erased
 ";
+
+/// What the command line asks for.
+enum Mode {
+    Upgrade(PathBuf),
+    Check(PathBuf),
+    Rollback,
+    Cancel,
+    Status,
+}
+
+/// Parse the arguments; `None` is a usage error.
+fn parse(args: &[String]) -> Option<(Mode, bool)> {
+    let skip = args.iter().any(|a| a == "--dangerous-skip-signature");
+    let rest: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| *a != "--dangerous-skip-signature")
+        .collect();
+    let mode = match rest.as_slice() {
+        [file] if !file.starts_with('-') => Mode::Upgrade(file.into()),
+        ["--check", file] if !file.starts_with('-') => Mode::Check(file.into()),
+        ["--rollback"] if !skip => Mode::Rollback,
+        ["--cancel"] if !skip => Mode::Cancel,
+        ["--status"] if !skip => Mode::Status,
+        _ => return None,
+    };
+    Some((mode, skip))
+}
 
 /// Return 3 when `error` left the other slot erased, else 2.
 fn exit_code(error: &StageError) -> u8 {
@@ -45,142 +70,54 @@ fn exit_code(error: &StageError) -> u8 {
     }
 }
 
-enum Reboot {
-    Ask,
-    Yes,
-    No,
-}
-
-/// What the command line asks for.
-enum Mode {
-    Stage,
-    Activate,
-    Check,
-    Status,
-}
-
 fn main() -> ExitCode {
-    let mut skip_signature = false;
-    let mut reboot = None;
-    let mut mode = None;
-    let mut file = None;
-    let mut ok = true;
-    for arg in std::env::args().skip(1) {
-        let (set_mode, set_reboot) = match arg.as_str() {
-            "--dangerous-skip-signature" => {
-                skip_signature = true;
-                (None, None)
-            }
-            "--reboot" => (None, Some(Reboot::Yes)),
-            "--no-reboot" => (None, Some(Reboot::No)),
-            "--activate" => (Some(Mode::Activate), None),
-            "--check" => (Some(Mode::Check), None),
-            "--status" => (Some(Mode::Status), None),
-            "-h" | "--help" => {
-                print!("{USAGE}");
-                return ExitCode::SUCCESS;
-            }
-            _ if arg.starts_with('-') || file.is_some() => {
-                ok = false;
-                (None, None)
-            }
-            _ => {
-                file = Some(PathBuf::from(arg));
-                (None, None)
-            }
-        };
-        if set_mode.is_some() {
-            ok &= mode.is_none();
-            mode = set_mode;
-        }
-        if set_reboot.is_some() {
-            ok &= reboot.is_none();
-            reboot = set_reboot;
-        }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
     }
-    let mode = mode.unwrap_or(Mode::Stage);
-    // Each mode takes only its own flags.
-    ok &= match mode {
-        Mode::Stage => file.is_some(),
-        Mode::Check => file.is_some() && reboot.is_none(),
-        Mode::Activate | Mode::Status => file.is_none() && !skip_signature && reboot.is_none(),
-    };
-    if !ok {
+    let Some((mode, skip)) = parse(&args) else {
         eprint!("{USAGE}");
         return ExitCode::from(1);
-    }
-    let paths = UpgradePaths::live();
-    match (mode, file) {
-        (Mode::Status, _) => run_status(&paths),
-        (Mode::Activate, _) => run_activate(&paths),
-        (Mode::Check, Some(file)) => run_check(&file, skip_signature),
-        (Mode::Stage, Some(file)) => {
-            let code = run_stage(&paths, &file, skip_signature);
-            if code != ExitCode::SUCCESS {
-                return code;
-            }
-            let yes = match reboot.unwrap_or(Reboot::Ask) {
-                Reboot::Yes => true,
-                Reboot::No => false,
-                Reboot::Ask => std::io::stdin().is_terminal() && ask("Reboot into it now? [y/N] "),
-            };
-            if yes {
-                run_activate(&paths)
-            } else {
-                println!("Not rebooting. Boot it later with: arete-upgrade --activate");
-                ExitCode::SUCCESS
-            }
-        }
-        (Mode::Check | Mode::Stage, None) => unreachable!("checked above"),
-    }
-}
-
-fn ask(question: &str) -> bool {
-    print!("{question}");
-    let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut answer);
-    matches!(answer.trim(), "y" | "Y" | "yes")
-}
-
-fn run_status(paths: &UpgradePaths) -> ExitCode {
-    let status = match stage::status(paths) {
-        Ok(status) => status,
-        Err(e) => {
-            eprintln!("arete-upgrade: {e}");
-            return ExitCode::from(exit_code(&e));
-        }
     };
-    println!("State:   {}", status.state);
-    let other = status.booted.slot.other();
-    println!("{}: running", status.booted.slot);
-    println!(
-        "{other}: {}",
-        if status.other_holds_image {
-            "holds an image"
-        } else {
-            "no image"
-        }
-    );
-    match status.state {
-        State::Steady { .. } | State::Armed { .. } => {
-            println!("FILE:    would replace {other}");
-            if status.other_holds_image {
-                println!("--activate: would boot {other} once as a trial");
-            } else {
-                println!("--activate: nothing to boot; stage an image first");
+    let paths = UpgradePaths::live();
+    let keys = keys::built_in();
+    let result = match mode {
+        Mode::Status => return run_status(&paths),
+        Mode::Check(file) => match image::verify(&file, trust(&keys, &file, skip)) {
+            Ok(image) => {
+                println!(
+                    "{}: build {}, {}",
+                    file.display(),
+                    image.manifest.build_id,
+                    signed(&image.signed_by)
+                );
+                return ExitCode::SUCCESS;
             }
+            Err(source) => Err(StageError::Image { source }),
+        },
+        Mode::Upgrade(file) => {
+            println!("Checking {} and writing it into the other slot...", file.display());
+            stage::upgrade(&paths, &file, trust(&keys, &file, skip)).map(|up| {
+                format!(
+                    "wrote build {} ({}) into {}; the next boot tries it once",
+                    up.build_id,
+                    signed(&up.signed_by),
+                    up.slot
+                )
+            })
         }
-        _ => println!("FILE, --activate: refused in this state"),
-    }
-    let tail = stage::log_tail(paths, 5);
-    if !tail.is_empty() {
-        println!("Log ({}):", paths.log().display());
-        for line in tail {
-            println!("  {line}");
-        }
-    }
-    ExitCode::SUCCESS
+        Mode::Rollback => stage::rollback(&paths)
+            .map(|slot| format!("the next boot tries the image in {slot} once")),
+        Mode::Cancel => stage::cancel(&paths).map(|armed| {
+            if armed {
+                "the next boot no longer tries the other slot".into()
+            } else {
+                "no trial was set".into()
+            }
+        }),
+    };
+    report(&paths, &args, result)
 }
 
 /// Return whose signatures to accept, warning when none is checked.
@@ -193,105 +130,74 @@ fn trust<'a>(keys: &'a [TrustedKey], file: &Path, skip_signature: bool) -> Trust
     }
 }
 
-fn run_check(file: &PathBuf, skip_signature: bool) -> ExitCode {
-    let keys = keys::built_in();
-    let trust = trust(&keys, file, skip_signature);
-    match areted::upgrade::image::verify(file, trust) {
-        Ok(image) => {
-            println!(
-                "{}: build {}, {}",
-                file.display(),
-                image.manifest.build_id,
-                match &image.signed_by {
-                    Some(key) => format!("signed by key {key}"),
-                    None => "signature not checked".into(),
-                }
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("arete-upgrade: {}: {e}", file.display());
-            ExitCode::from(exit_code(&StageError::Image { source: e }))
-        }
+fn signed(by: &Option<String>) -> String {
+    match by {
+        Some(key) => format!("signed by key {key}"),
+        None => "signature not checked".into(),
     }
 }
 
-fn run_stage(paths: &UpgradePaths, file: &PathBuf, skip_signature: bool) -> ExitCode {
-    let keys = keys::built_in();
-    let trust = trust(&keys, file, skip_signature);
-    println!(
-        "Checking {} and writing it into the other slot...",
-        file.display()
-    );
-    let result = stage::stage(paths, file, trust);
-    match &result {
-        Ok(staged) => report(
-            paths,
-            "stage",
-            Ok(format!(
-                "staged build {} in {}{}",
-                staged.build_id,
-                staged.slot,
-                if staged.signed_by.is_none() {
-                    " (signature not checked)"
-                } else {
-                    ""
-                }
-            )),
-        ),
-        Err(e) => report(paths, "stage", Err(e)),
-    }
-    match result {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) => ExitCode::from(exit_code(&e)),
-    }
-}
-
-fn run_activate(paths: &UpgradePaths) -> ExitCode {
-    let result = activate(paths);
-    match &result {
-        Ok(activated) => report(
-            paths,
-            "activate",
-            Ok(format!(
-                "rebooting from {} into {} for one trial boot",
-                activated.from_build, activated.slot
-            )),
-        ),
-        Err(e) => report(paths, "activate", Err(e)),
-    }
-    match result {
-        Ok(_) => match Command::new("reboot").status() {
-            Ok(status) if status.success() => ExitCode::SUCCESS,
-            _ => {
-                eprintln!("reboot failed; the trial boot happens on the next reboot");
-                ExitCode::from(3)
-            }
-        },
-        Err(e) => ExitCode::from(exit_code(&e)),
-    }
-}
-
-/// Print how `action` ended, and append it to the upgrade log unless
-/// it was refused with nothing changed.
-fn report(paths: &UpgradePaths, action: &str, result: Result<String, &StageError>) {
-    let line = match &result {
+/// Print how the command ended, and append it to the upgrade log unless
+/// it was refused with nothing changed. Return the exit code.
+fn report(paths: &UpgradePaths, args: &[String], result: Result<String, StageError>) -> ExitCode {
+    let (line, code) = match result {
         Ok(message) => {
             println!("{message}");
-            format!("{action} ok: {message}")
+            (format!("ok: {message}"), 0)
         }
         Err(e) => {
             eprintln!("arete-upgrade: {e}");
-            if exit_code(e) == 2 {
-                return;
+            let code = exit_code(&e);
+            if code == 2 {
+                return ExitCode::from(2);
             }
-            format!("{action} failed: {e}")
+            (format!("failed: {e}"), code)
         }
     };
+    let line = format!("arete-upgrade {}: {line}", args.join(" "));
     if let Err(e) = stage::log(paths, &line) {
-        eprintln!(
-            "warning: could not append to {}: {e}",
-            paths.log().display()
-        );
+        eprintln!("warning: could not append to {}: {e}", paths.log().display());
     }
+    ExitCode::from(code)
+}
+
+fn run_status(paths: &UpgradePaths) -> ExitCode {
+    let status = match stage::status(paths) {
+        Ok(status) => status,
+        Err(e) => {
+            eprintln!("arete-upgrade: {e}");
+            return ExitCode::from(exit_code(&e));
+        }
+    };
+    let other = status.booted.slot.other();
+    println!("State:   {}", status.state);
+    println!("{}: running", status.booted.slot);
+    println!(
+        "{other}: {}",
+        if status.other_holds_image {
+            "holds an image"
+        } else {
+            "no image"
+        }
+    );
+    if status.env.get("next_entry").is_some_and(|e| !e.is_empty()) {
+        println!("The next boot goes to ONIE (arete-reinstall).");
+    }
+    match status.state {
+        State::Steady { .. } | State::Armed { .. } => {
+            println!("FILE:       would replace {other} and try it on the next boot");
+            if status.other_holds_image {
+                println!("--rollback: would try {other} on the next boot");
+            }
+        }
+        State::Unconfirmed { .. } => println!("FILE, --rollback: refused in this state"),
+    }
+    let tail = stage::log_tail(paths, 5);
+    if !tail.is_empty() {
+        println!("Log ({}):", paths.log().display());
+        for line in tail {
+            println!("  {line}");
+        }
+    }
+    ExitCode::SUCCESS
 }
