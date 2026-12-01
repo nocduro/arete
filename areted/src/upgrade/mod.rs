@@ -65,7 +65,7 @@
 //! - **grubenv last.** Every grubenv change is a whole-block atomic
 //!   replace ([`grubenv::write`]), done after everything it points at.
 //! - **The trial clears before it boots.** GRUB clears `slot_try`
-//!   before booting the trial, so a trial that dies returns to the
+//!   before booting the trial, so the boot after a failed trial is the
 //!   active slot.
 //! - **ARETE-BOOT is read-only** from boot on (fstab); a grubenv write
 //!   remounts it read-write for the write alone.
@@ -92,6 +92,14 @@
 //! init.d/arete-trial when nobody confirms it within ten minutes.
 //! arete-trial starts in sysinit and the watchdog in boot, before the
 //! services that can hang a boot.
+//!
+//! Not covered: a trial that stops before OpenRC starts. A kernel that
+//! cannot mount `root=LABEL=ARETE-B` leaves the initramfs at its
+//! emergency shell, which is not a panic, with no watchdog open yet.
+//! A power cycle returns to the active slot; nothing causes one. To
+//! close it: a custom initramfs init (`mkinitfs -i`) that runs
+//! `reboot -f` instead of the emergency shell when the command line
+//! has `arete.trial=1`.
 //!
 //! A slot written by any later image stays readable by the GRUB
 //! installed once in the MBR because every slot gets the same pinned
