@@ -1,15 +1,18 @@
 # Arete build entrypoints. Each build stage is skipped while its stamp
-# (tools/stamp.sh) matches the sha256 of its inputs; delete
+# matches the sha256 of its inputs (tools/stage.sh); delete
 # out/v<release>/stamps/<stage> to force one. Upstream Alpine package
 # updates are not inputs: delete out/arete-rootfs.tar.gz to pick them up.
+
+set ignore-comments := true
 
 alpine_version := `cat ALPINE_VERSION`
 out := justfile_directory() / "out"
 # abuild writes to $REPODEST/<parent dir name>/<arch>: out/v<release>/packages/x86_64.
 repodest := out / "v" + alpine_version
-stamps := repodest / "stamps"
 srcdest := out / "distfiles"
 doas := env_var_or_default("DOAS", "doas")
+export STAMPS := repodest / "stamps"
+export TIMINGS := out / "timings"
 
 kernel_inputs := "packages/linux-arete/APKBUILD packages/linux-arete/arete.x86_64.config packages/linux-arete/check-config.sh"
 areted_inputs := "packages/areted areted/Cargo.toml areted/Cargo.lock areted/build.rs areted/src areted/static keys netlink/Cargo.toml netlink/src"
@@ -19,39 +22,30 @@ onie_inputs := "onie/build-installer.sh onie/install.sh onie/grub.cfg"
 default:
     @just --list
 
-# Build the ONIE installer, rebuilding only the stale stages
+# Build the ONIE installer, rebuilding only the stale stages; prints each stage's time
 installer: rootfs
     #!/bin/sh
     set -eu
     id=$(tar -xzOf {{out}}/arete-rootfs.tar.gz ./etc/arete-release | sed -n 's/^ARETE_BUILD_ID=//p')
-    if [ -f "{{out}}/onie-installer-arete-x86_64-$id.bin" ] \
-        && tools/stamp.sh check {{stamps}}/installer {{stamps}}/rootfs {{onie_inputs}}; then
-        echo "installer: up to date ({{out}}/onie-installer-arete-x86_64-$id.bin)"; exit 0
-    fi
-    onie/build-installer.sh {{out}}/arete-rootfs.tar.gz {{out}}
-    tools/stamp.sh record {{stamps}}/installer {{stamps}}/rootfs {{onie_inputs}}
+    tools/stage.sh run installer {{out}}/onie-installer-arete-x86_64-$id.bin \
+        $STAMPS/rootfs {{onie_inputs}} -- onie/build-installer.sh {{out}}/arete-rootfs.tar.gz {{out}}
+    tools/stage.sh report kernel firmware areted rootfs installer
 
 # Build the rootfs tarball (asks for doas)
 rootfs: kernel firmware areted
     #!/bin/sh
     set -eu
-    inputs="{{rootfs_inputs}} {{stamps}}/kernel {{stamps}}/firmware {{stamps}}/areted"
-    if [ -f {{out}}/arete-rootfs.tar.gz ] && tools/stamp.sh check {{stamps}}/rootfs $inputs; then
-        echo "rootfs: up to date"; exit 0
-    fi
     # The build id: UTC date plus git describe, -dirty for an uncommitted tree.
     id="$(date -u +%Y%m%d)-$(git describe --always --dirty)"
-    {{doas}} rootfs/build-rootfs.sh {{repodest}}/packages {{out}}/arete-rootfs.tar.gz "$id"
-    tools/stamp.sh record {{stamps}}/rootfs $inputs
+    tools/stage.sh run rootfs {{out}}/arete-rootfs.tar.gz \
+        {{rootfs_inputs}} $STAMPS/kernel $STAMPS/firmware $STAMPS/areted \
+        -- {{doas}} rootfs/build-rootfs.sh {{repodest}}/packages {{out}}/arete-rootfs.tar.gz "$id"
 
 # Build the custom kernel package
 kernel:
-    #!/bin/sh
-    set -eu
-    tools/stamp.sh check {{stamps}}/kernel {{kernel_inputs}} && { echo "kernel: up to date"; exit 0; }
     # -f: abuild cannot see the config change, so it would skip as "up to date".
-    (cd packages/linux-arete && REPODEST={{repodest}} SRCDEST={{srcdest}} abuild -f -r)
-    tools/stamp.sh record {{stamps}}/kernel {{kernel_inputs}}
+    @tools/stage.sh run kernel - {{kernel_inputs}} -- sh -c 'cd packages/linux-arete \
+        && REPODEST={{repodest}} SRCDEST={{srcdest}} abuild -f -r'
 
 # Move the kernel to a newer point release (default: the newest of its series)
 kernel-bump *version:
@@ -59,22 +53,16 @@ kernel-bump *version:
 
 # Build the mlxsw firmware package
 firmware:
-    #!/bin/sh
-    set -eu
-    tools/stamp.sh check {{stamps}}/firmware packages/arete-firmware && { echo "firmware: up to date"; exit 0; }
-    (cd packages/arete-firmware && REPODEST={{repodest}} SRCDEST={{srcdest}} abuild -r)
-    tools/stamp.sh record {{stamps}}/firmware packages/arete-firmware
+    @tools/stage.sh run firmware - packages/arete-firmware -- sh -c 'cd packages/arete-firmware \
+        && REPODEST={{repodest}} SRCDEST={{srcdest}} abuild -r'
 
 # Build the areted package
 areted:
-    #!/bin/sh
-    set -eu
-    tools/stamp.sh check {{stamps}}/areted {{areted_inputs}} && { echo "areted: up to date"; exit 0; }
     # -f: areted builds from ../../areted, outside source=, so abuild would
     # skip it as "up to date". CARGO_HOME: abuild's default is its tmpdir,
     # deleted after every build.
-    (cd packages/areted && REPODEST={{repodest}} SRCDEST={{srcdest}} CARGO_HOME={{out}}/cargo abuild -f -r)
-    tools/stamp.sh record {{stamps}}/areted {{areted_inputs}}
+    @tools/stage.sh run areted - {{areted_inputs}} -- sh -c 'cd packages/areted \
+        && REPODEST={{repodest}} SRCDEST={{srcdest}} CARGO_HOME={{out}}/cargo abuild -f -r'
 
 # Build the firmware and areted packages
 packages: firmware areted
@@ -130,4 +118,4 @@ verify *installer:
 # Delete build outputs; keeps out/distfiles and out/cargo, so nothing is downloaded again
 clean:
     rm -f {{out}}/arete-rootfs.tar.gz {{out}}/onie-installer-arete-x86_64-*.bin
-    rm -rf {{repodest}}
+    rm -rf {{repodest}} {{out}}/timings
