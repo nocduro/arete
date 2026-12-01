@@ -277,7 +277,10 @@ pub fn confirm() -> Result<Slot, StageError> {
         env.unset("slot_try");
         Ok(true)
     })?;
-    std::fs::write(CONFIRMED, b"").context(WriteSnafu { path: CONFIRMED })?;
+    // The slot is active now, so a trial timer that still fires reboots into it.
+    if let Err(e) = std::fs::write(CONFIRMED, b"") {
+        eprintln!("warning: could not write {CONFIRMED}: {e}");
+    }
     Ok(booted.slot)
 }
 
@@ -302,7 +305,8 @@ fn require_active(booted: Booted, env: &grubenv::GrubEnv, action: &'static str) 
 }
 
 /// Run `change` on grubenv. When it returns true, remount ARETE-BOOT
-/// read-write, write the result back, and remount it read-only.
+/// read-write, write the result back, and remount it read-only. A
+/// failed remount to read-only is a warning.
 fn with_grubenv(
     change: impl FnOnce(&mut grubenv::GrubEnv) -> Result<bool, StageError>,
 ) -> Result<(), StageError> {
@@ -312,9 +316,10 @@ fn with_grubenv(
     }
     remount(Path::new(BOOT_MOUNT), "rw")?;
     let written = grubenv::write(Path::new(GRUBENV), &env).context(GrubEnvSnafu);
-    let read_only = remount(Path::new(BOOT_MOUNT), "ro");
-    written?;
-    read_only
+    if let Err(e) = remount(Path::new(BOOT_MOUNT), "ro") {
+        eprintln!("warning: ARETE-BOOT is still read-write: {e}");
+    }
+    written
 }
 
 /// Take the upgrade lock; it is held until the returned file is
