@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use areted::upgrade::image::{self, Trust};
 use areted::upgrade::keys::{self, TrustedKey};
 use areted::upgrade::slot::State;
-use areted::upgrade::stage::{self, StageError, UpgradePaths};
+use areted::upgrade::stage::{self, StageError};
 
 const USAGE: &str = "\
 usage: arete-upgrade [--dangerous-skip-signature] FILE
@@ -81,10 +81,9 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(1);
     };
-    let paths = UpgradePaths::live();
     let keys = keys::built_in();
     let result = match mode {
-        Mode::Status => return run_status(&paths),
+        Mode::Status => return run_status(),
         Mode::Check(file) => match image::verify(&file, trust(&keys, &file, skip)) {
             Ok(image) => {
                 println!(
@@ -99,7 +98,7 @@ fn main() -> ExitCode {
         },
         Mode::Upgrade(file) => {
             println!("Checking {} and writing it into the other slot...", file.display());
-            stage::upgrade(&paths, &file, trust(&keys, &file, skip)).map(|up| {
+            stage::upgrade(&file, trust(&keys, &file, skip)).map(|up| {
                 format!(
                     "wrote build {} ({}) into {}; the next boot tries it once",
                     up.build_id,
@@ -108,11 +107,11 @@ fn main() -> ExitCode {
                 )
             })
         }
-        Mode::Confirm => stage::confirm(&paths)
+        Mode::Confirm => stage::confirm()
             .map(|slot| format!("kept {slot}: it is the active slot now")),
-        Mode::Rollback => stage::rollback(&paths)
+        Mode::Rollback => stage::rollback()
             .map(|slot| format!("the next boot tries the image in {slot} once")),
-        Mode::Cancel => stage::cancel(&paths).map(|armed| {
+        Mode::Cancel => stage::cancel().map(|armed| {
             if armed {
                 "the next boot no longer tries the other slot".into()
             } else {
@@ -120,7 +119,7 @@ fn main() -> ExitCode {
             }
         }),
     };
-    report(&paths, &args, result)
+    report(&args, result)
 }
 
 /// Return whose signatures to accept, warning when none is checked.
@@ -142,7 +141,7 @@ fn signed(by: &Option<String>) -> String {
 
 /// Print how the command ended, and append it to the upgrade log unless
 /// it was refused with nothing changed. Return the exit code.
-fn report(paths: &UpgradePaths, args: &[String], result: Result<String, StageError>) -> ExitCode {
+fn report(args: &[String], result: Result<String, StageError>) -> ExitCode {
     let (line, code) = match result {
         Ok(message) => {
             println!("{message}");
@@ -158,14 +157,14 @@ fn report(paths: &UpgradePaths, args: &[String], result: Result<String, StageErr
         }
     };
     let line = format!("arete-upgrade {}: {line}", args.join(" "));
-    if let Err(e) = stage::log(paths, &line) {
-        eprintln!("warning: could not append to {}: {e}", paths.log().display());
+    if let Err(e) = stage::log(&line) {
+        eprintln!("warning: could not append to {}: {e}", stage::LOG);
     }
     ExitCode::from(code)
 }
 
-fn run_status(paths: &UpgradePaths) -> ExitCode {
-    let status = match stage::status(paths) {
+fn run_status() -> ExitCode {
+    let status = match stage::status() {
         Ok(status) => status,
         Err(e) => {
             eprintln!("arete-upgrade: {e}");
@@ -201,9 +200,9 @@ fn run_status(paths: &UpgradePaths) -> ExitCode {
             println!("FILE, --rollback: refused until then");
         }
     }
-    let tail = stage::log_tail(paths, 5);
+    let tail = stage::log_tail(5);
     if !tail.is_empty() {
-        println!("Log ({}):", paths.log().display());
+        println!("Log ({}):", stage::LOG);
         for line in tail {
             println!("  {line}");
         }

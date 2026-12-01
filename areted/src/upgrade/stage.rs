@@ -24,70 +24,23 @@ pub const EXT4_FEATURES: &str = "none,has_journal,ext_attr,resize_inode,dir_inde
                                  extent,64bit,flex_bg,sparse_super,large_file,huge_file,\
                                  uninit_bg,dir_nlink,extra_isize";
 
-/// Where staging reads and writes.
-#[derive(Debug, Clone)]
-pub struct UpgradePaths {
-    pub root: PathBuf,
-}
+/// The upgrade log: one line per action, for people to read.
+pub const LOG: &str = "/mnt/config/arete-upgrade.log";
 
-impl UpgradePaths {
-    pub fn live() -> Self {
-        Self {
-            root: PathBuf::from("/"),
-        }
-    }
+/// Present once this boot's slot was confirmed; the trial timer
+/// (init.d/arete-trial) reboots a trial without it.
+const CONFIRMED: &str = "/run/arete-confirmed";
 
-    fn path(&self, rel: &str) -> PathBuf {
-        self.root.join(rel)
-    }
+/// The upgrade lock, shared with arete-reinstall.
+const LOCK: &str = "/run/arete-upgrade.lock";
 
-    pub fn cmdline(&self) -> PathBuf {
-        self.path("proc/cmdline")
-    }
+/// Where the target slot is mounted while it is written.
+const SLOT_MOUNT: &str = "/mnt/slot";
 
-    /// The upgrade log: one line per action, for people to read.
-    pub fn log(&self) -> PathBuf {
-        self.path("mnt/config/arete-upgrade.log")
-    }
+/// Where ARETE-BOOT is mounted read-only from boot on.
+const BOOT_MOUNT: &str = "/mnt/arete-boot";
 
-    /// Present once this boot's slot was confirmed; the trial timer
-    /// (init.d/arete-trial) reboots a trial without it.
-    pub fn confirmed(&self) -> PathBuf {
-        self.path("run/arete-confirmed")
-    }
-
-    /// The upgrade lock, shared with arete-reinstall.
-    pub fn lock(&self) -> PathBuf {
-        self.path("run/arete-upgrade.lock")
-    }
-
-    /// Where the target slot is mounted while it is written.
-    pub fn slot_mount(&self) -> PathBuf {
-        self.path("mnt/slot")
-    }
-
-    /// Where ARETE-BOOT is mounted read-only from boot on.
-    pub fn boot_mount(&self) -> PathBuf {
-        self.path("mnt/arete-boot")
-    }
-
-    pub fn grubenv(&self) -> PathBuf {
-        self.boot_mount().join("grub/grubenv")
-    }
-
-    pub fn release(&self) -> PathBuf {
-        self.path("etc/arete-release")
-    }
-
-    /// Return the running build's id from /etc/arete-release.
-    pub fn build_id(&self) -> Option<String> {
-        let release = std::fs::read_to_string(self.release()).ok()?;
-        release
-            .lines()
-            .find_map(|line| line.strip_prefix("ARETE_BUILD_ID="))
-            .map(Into::into)
-    }
-}
+const GRUBENV: &str = "/mnt/arete-boot/grub/grubenv";
 
 fn run(command: &mut Command) -> Result<String, StageError> {
     let name = format!("{command:?}");
@@ -216,29 +169,25 @@ pub struct Upgraded {
 
 /// Verify the image at `image_path`, write it into the slot that is
 /// not running, and make the next boot try it once.
-pub fn upgrade(
-    paths: &UpgradePaths,
-    image_path: &Path,
-    trust: Trust,
-) -> Result<Upgraded, StageError> {
-    let booted = read_booted(paths)?;
-    let _lock = lock(paths)?;
+pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> {
+    let booted = read_booted()?;
+    let _lock = lock()?;
     let image = image::verify(image_path, trust).context(ImageSnafu)?;
     let target = booted.slot.other();
     // A trial of the target that is already set goes first: the slot is
     // about to be rewritten.
-    with_grubenv(paths, |env| {
+    with_grubenv(|env| {
         require_active(booted, env, "upgrading")?;
         let set = env.get("slot_try").is_some();
         env.unset("slot_try");
         Ok(set)
     })?;
     let device = other_slot_device(booted.slot)?;
-    write_slot(paths, &image, target, &device).map_err(|source| StageError::Erased {
+    write_slot(&image, target, &device).map_err(|source| StageError::Erased {
         slot: target,
         source: Box::new(source),
     })?;
-    arm(paths, target).map_err(|source| StageError::NotArmed {
+    arm(target).map_err(|source| StageError::NotArmed {
         slot: target,
         source: Box::new(source),
     })?;
@@ -250,19 +199,15 @@ pub fn upgrade(
 }
 
 /// Erase `target`, write the image into it, and label it last.
-fn write_slot(
-    paths: &UpgradePaths,
-    image: &VerifiedImage,
-    target: Slot,
-    device: &Path,
-) -> Result<(), StageError> {
-    unmount_stale(&paths.slot_mount())?;
+fn write_slot(image: &VerifiedImage, target: Slot, device: &Path) -> Result<(), StageError> {
+    let dir = Path::new(SLOT_MOUNT);
+    unmount_stale(dir)?;
     mkfs(device)?;
     // Setuid bits and device nodes stay inert while the slot is written.
-    mount(device, &paths.slot_mount(), &["nosuid", "nodev"])?;
-    let extracted = extract_rootfs(image, &paths.slot_mount());
+    mount(device, dir, &["nosuid", "nodev"])?;
+    let extracted = extract_rootfs(image, dir);
     let synced = sync();
-    let unmounted = umount(&paths.slot_mount());
+    let unmounted = umount(dir);
     extracted?;
     synced?;
     unmounted?;
@@ -271,25 +216,25 @@ fn write_slot(
 
 /// Make the next boot try the image already in the other slot once.
 /// Returns that slot.
-pub fn rollback(paths: &UpgradePaths) -> Result<Slot, StageError> {
-    let booted = read_booted(paths)?;
-    let _lock = lock(paths)?;
+pub fn rollback() -> Result<Slot, StageError> {
+    let booted = read_booted()?;
+    let _lock = lock()?;
     let target = booted.slot.other();
-    require_active(booted, &read_grubenv(paths)?, "rolling back")?;
+    require_active(booted, &read_grubenv()?, "rolling back")?;
     ensure!(
         holds_image(&other_slot_device(booted.slot)?, target),
         NoImageSnafu { slot: target }
     );
-    arm(paths, target)?;
+    arm(target)?;
     Ok(target)
 }
 
 /// Remove a trial set for the next boot. Returns whether one was set.
-pub fn cancel(paths: &UpgradePaths) -> Result<bool, StageError> {
-    let booted = read_booted(paths)?;
-    let _lock = lock(paths)?;
+pub fn cancel() -> Result<bool, StageError> {
+    let booted = read_booted()?;
+    let _lock = lock()?;
     let mut armed = false;
-    with_grubenv(paths, |env| {
+    with_grubenv(|env| {
         armed = matches!(require_active(booted, env, "cancelling")?, State::Armed { .. });
         let set = env.get("slot_try").is_some();
         env.unset("slot_try");
@@ -300,10 +245,10 @@ pub fn cancel(paths: &UpgradePaths) -> Result<bool, StageError> {
 
 /// Keep the slot this boot is running: make it the active one, remove
 /// `slot_try`, and mark this boot confirmed. Returns the slot.
-pub fn confirm(paths: &UpgradePaths) -> Result<Slot, StageError> {
-    let booted = read_booted(paths)?;
-    let _lock = lock(paths)?;
-    with_grubenv(paths, |env| {
+pub fn confirm() -> Result<Slot, StageError> {
+    let booted = read_booted()?;
+    let _lock = lock()?;
+    with_grubenv(|env| {
         let state = slot::derive(booted, env);
         ensure!(
             matches!(state, State::Unconfirmed { .. }),
@@ -313,17 +258,15 @@ pub fn confirm(paths: &UpgradePaths) -> Result<Slot, StageError> {
         env.unset("slot_try");
         Ok(true)
     })?;
-    std::fs::write(paths.confirmed(), b"").context(WriteSnafu {
-        path: paths.confirmed(),
-    })?;
+    std::fs::write(CONFIRMED, b"").context(WriteSnafu { path: CONFIRMED })?;
     Ok(booted.slot)
 }
 
 /// Set `slot_try` to `target`, re-checking that the running slot is
 /// the active one.
-fn arm(paths: &UpgradePaths, target: Slot) -> Result<(), StageError> {
-    let booted = read_booted(paths)?;
-    with_grubenv(paths, |env| {
+fn arm(target: Slot) -> Result<(), StageError> {
+    let booted = read_booted()?;
+    with_grubenv(|env| {
         require_active(booted, env, "arming")?;
         env.set("slot_try", target.name()).context(GrubEnvSnafu)?;
         Ok(true)
@@ -342,34 +285,32 @@ fn require_active(booted: Booted, env: &grubenv::GrubEnv, action: &'static str) 
 /// Run `change` on grubenv. When it returns true, remount ARETE-BOOT
 /// read-write, write the result back, and remount it read-only.
 fn with_grubenv(
-    paths: &UpgradePaths,
     change: impl FnOnce(&mut grubenv::GrubEnv) -> Result<bool, StageError>,
 ) -> Result<(), StageError> {
-    let mut env = read_grubenv(paths)?;
+    let mut env = read_grubenv()?;
     if !change(&mut env)? {
         return Ok(());
     }
-    remount(&paths.boot_mount(), "rw")?;
-    let written = grubenv::write(&paths.grubenv(), &env).context(GrubEnvSnafu);
-    let read_only = remount(&paths.boot_mount(), "ro");
+    remount(Path::new(BOOT_MOUNT), "rw")?;
+    let written = grubenv::write(Path::new(GRUBENV), &env).context(GrubEnvSnafu);
+    let read_only = remount(Path::new(BOOT_MOUNT), "ro");
     written?;
     read_only
 }
 
 /// Take the upgrade lock; it is held until the returned file is
 /// dropped.
-fn lock(paths: &UpgradePaths) -> Result<File, StageError> {
-    let path = paths.lock();
+fn lock() -> Result<File, StageError> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
-        .context(WriteSnafu { path: &path })?;
+        .open(LOCK)
+        .context(WriteSnafu { path: LOCK })?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => BusySnafu.fail(),
-        Err(std::fs::TryLockError::Error(e)) => Err(e).context(WriteSnafu { path }),
+        Err(std::fs::TryLockError::Error(e)) => Err(e).context(WriteSnafu { path: LOCK }),
     }
 }
 
@@ -382,13 +323,13 @@ fn unmount_stale(dir: &Path) -> Result<(), StageError> {
 }
 
 /// Append `line` to the upgrade log, after the UTC time.
-pub fn log(paths: &UpgradePaths, line: &str) -> std::io::Result<()> {
+pub fn log(line: &str) -> std::io::Result<()> {
     use std::io::Write;
     let t = time::OffsetDateTime::now_utc();
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(paths.log())?;
+        .open(LOG)?;
     writeln!(
         file,
         "{}-{:02}-{:02}T{:02}:{:02}:{:02}Z {line}",
@@ -402,8 +343,8 @@ pub fn log(paths: &UpgradePaths, line: &str) -> std::io::Result<()> {
 }
 
 /// Return the last `n` lines of the upgrade log.
-pub fn log_tail(paths: &UpgradePaths, n: usize) -> Vec<String> {
-    let text = std::fs::read_to_string(paths.log()).unwrap_or_default();
+pub fn log_tail(n: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(LOG).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..]
         .iter()
@@ -422,9 +363,9 @@ pub struct Status {
 }
 
 /// Read the current [`Status`].
-pub fn status(paths: &UpgradePaths) -> Result<Status, StageError> {
-    let booted = read_booted(paths)?;
-    let env = read_grubenv(paths)?;
+pub fn status() -> Result<Status, StageError> {
+    let booted = read_booted()?;
+    let env = read_grubenv()?;
     Ok(Status {
         booted,
         state: slot::derive(booted, &env),
@@ -433,18 +374,18 @@ pub fn status(paths: &UpgradePaths) -> Result<Status, StageError> {
     })
 }
 
-fn read_booted(paths: &UpgradePaths) -> Result<Booted, StageError> {
-    let cmdline = std::fs::read_to_string(paths.cmdline()).context(ReadSnafu {
-        path: paths.cmdline(),
+fn read_booted() -> Result<Booted, StageError> {
+    let cmdline = std::fs::read_to_string("/proc/cmdline").context(ReadSnafu {
+        path: "/proc/cmdline",
     })?;
     slot::booted(&cmdline).context(NotBootedFromSlotSnafu)
 }
 
 /// Return grubenv from the mounted ARETE-BOOT; a damaged block reads
 /// as empty, as GRUB treats it.
-fn read_grubenv(paths: &UpgradePaths) -> Result<grubenv::GrubEnv, StageError> {
-    ensure!(is_mounted(&paths.boot_mount())?, BootNotMountedSnafu);
-    Ok(grubenv::read(&paths.grubenv()).unwrap_or_default())
+fn read_grubenv() -> Result<grubenv::GrubEnv, StageError> {
+    ensure!(is_mounted(Path::new(BOOT_MOUNT))?, BootNotMountedSnafu);
+    Ok(grubenv::read(Path::new(GRUBENV)).unwrap_or_default())
 }
 
 /// Extract the rootfs member of the verified file into `dir`.
