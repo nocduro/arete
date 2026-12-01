@@ -2,13 +2,13 @@
 
 # Build an Arete NOS rootfs tarball for the ONIE installer.
 #
-# This is a thin policy wrapper around the vendored alpine-make-rootfs
-# tool (https://github.com/alpinelinux/alpine-make-rootfs), which owns
-# the mechanism: apk bootstrap, chroot mounts, script execution, and
-# cleanup. The Arete-specific parts live in three places:
+# apk installs the packages into an empty directory, the overlay is
+# copied over them, setup.sh runs in a chroot of the result, and the
+# directory is packed into the tarball. The Arete-specific parts live
+# in three places:
 #
 #   - the package lists below
-#   - overlay/   — static files rsync'd over the rootfs
+#   - overlay/   — static files copied over the rootfs, owned by root
 #   - setup.sh   — runs inside the chroot after packages + overlay
 #
 # Usage:
@@ -35,7 +35,7 @@ build_id="$3"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: This script must be run as root (doas)." >&2
-    echo "alpine-make-rootfs needs root to create device nodes and chroot." >&2
+    echo "Installing packages with their owners and running chroot need root." >&2
     exit 1
 fi
 
@@ -44,9 +44,9 @@ if ! command -v openssl >/dev/null 2>&1; then
     exit 1
 fi
 
-# alpine-make-rootfs derives its working directory from the output
-# name: arete-rootfs.tar.gz -> arete-rootfs/. If that directory
-# exists, a previous build failed mid-run — don't build on top of it.
+# The rootfs is assembled next to the output: arete-rootfs.tar.gz ->
+# arete-rootfs/. If that directory exists, a previous build failed
+# mid-run — don't build on top of it.
 work_dir="${output%.tar.gz}"
 if [ -e "$work_dir" ]; then
     echo "ERROR: $work_dir exists (leftover from a failed build?)" >&2
@@ -124,24 +124,6 @@ fi
 # Build
 # =========================================================
 
-# Build-time repositories: the local repo as a host path (the
-# package phase runs apk on the host with --root) plus the Alpine
-# mirrors. setup.sh replaces this with mirrors-only so the shipped
-# image has working repos.
-repos_file=$(mktemp /tmp/arete-repos.XXXXXX)
-# The overlay plus the empty mount points git cannot hold. setup.sh
-# cannot make them: inside its chroot, /mnt is alpine-make-rootfs's
-# bind mount of this directory.
-skel_dir=$(mktemp -d /tmp/arete-skel.XXXXXX)
-trap 'rm -f "$repos_file"; rm -rf "$skel_dir"' EXIT
-cp -a "$script_dir/overlay/." "$skel_dir/"
-mkdir -p "$skel_dir/mnt/config" "$skel_dir/mnt/arete-boot" "$skel_dir/mnt/slot"
-cat > "$repos_file" << EOF
-$LOCAL_REPO
-${ALPINE_MIRROR}/main
-${ALPINE_MIRROR}/community
-EOF
-
 # Default root password "arete" (fixed salt, so the hash — and the
 # rootfs — is the same on every build). Override at install time
 # via arete-config.txt on USB.
@@ -156,16 +138,77 @@ echo "  Output:     ${output}"
 echo "  Build id:   ${build_id}"
 echo ""
 
-"$script_dir/alpine-make-rootfs" \
-    --keys-dir /etc/apk/keys \
-    --repositories-file "$repos_file" \
-    --packages "$PKGS" \
-    --fs-skel-dir "$skel_dir" \
-    --fs-skel-chown root:root \
-    --script-chroot \
-    "$output" \
-    "$script_dir/setup.sh" "$root_hash" "$ALPINE_MIRROR" "$build_id"
+# No setgid bit from out/: subdirectories would inherit it.
+mkdir -m 0755 "$work_dir"
+chmod g-s "$work_dir"
+root_dir=$(realpath "$work_dir")
 
+# Print the mounts under the rootfs, deepest first.
+mounts_under() {
+    awk -v dir="${root_dir:?}/" 'index($2, dir) == 1 { print $2 }' /proc/mounts | sort -r
+}
+
+# Unmount everything under the rootfs; fail if anything stays mounted.
+unmount_all() {
+    for m in $(mounts_under); do
+        umount "$m" || true
+    done
+    if [ -n "$(mounts_under)" ]; then
+        echo "ERROR: still mounted under $root_dir:" $(mounts_under) >&2
+        return 1
+    fi
+}
+
+# Removed on exit only once nothing is mounted under it: /dev is a bind
+# mount of the host's while setup.sh runs.
+trap 'unmount_all && rm -rf "${root_dir:?}"' EXIT
+
+# --- Packages ---
+# Build-time repositories: the local repo as a host path plus the
+# Alpine mirrors. setup.sh replaces them with the mirrors alone, so the
+# shipped image has working repos.
+mkdir -p "$work_dir/etc/apk/keys"
+cp /etc/apk/keys/* "$work_dir/etc/apk/keys/"
+cat > "$work_dir/etc/apk/repositories" << EOF
+$LOCAL_REPO
+${ALPINE_MIRROR}/main
+${ALPINE_MIRROR}/community
+EOF
+echo "Installing packages..."
+# shellcheck disable=SC2086
+apk add --no-progress --root "$work_dir" --initdb $PKGS
+
+# --- Overlay ---
+# Owned by root whoever checked it out. The mount points are empty
+# directories git cannot hold.
+echo "Copying overlay/..."
+tar -C "$script_dir/overlay" --owner=0 --group=0 --numeric-owner -cf - . \
+    | tar -C "$work_dir" -xpf -
+mkdir -p "$work_dir/mnt/config" "$work_dir/mnt/arete-boot" "$work_dir/mnt/slot"
+
+# --- setup.sh, in a chroot ---
+# DNS from the host: setup.sh installs grub from the mirrors.
+echo "Running setup.sh in a chroot..."
+mount -t proc none "$work_dir/proc"
+for d in dev sys; do
+    mkdir -p "$work_dir/$d"
+    mount --bind "/$d" "$work_dir/$d"
+    mount --make-private "$work_dir/$d"
+done
+cp /etc/resolv.conf "$work_dir/etc/resolv.conf"
+cp "$script_dir/setup.sh" "$work_dir/tmp/setup.sh"
+chroot "$work_dir" /bin/sh /tmp/setup.sh "$root_hash" "$ALPINE_MIRROR" "$build_id"
+unmount_all
+
+# --- Clean up and pack ---
+rm -f "${root_dir:?}/tmp/setup.sh" "${root_dir:?}/etc/resolv.conf"
+rm -rf "${root_dir:?}"/dev/* "${root_dir:?}"/var/cache/apk/*
+for dir in /home /media/cdrom /media/floppy /media/usb /srv \
+        /usr/local/bin /usr/local/lib /usr/local/share; do
+    rmdir -p "${root_dir:?}$dir" 2>/dev/null || true
+done
+echo "Packing ${output}..."
+tar -C "$work_dir" -czf "$output" --numeric-owner .
 echo ""
 echo "Build complete: ${output}"
 echo ""

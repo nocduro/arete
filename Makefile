@@ -15,9 +15,6 @@
 #   rm out/arete-rootfs.tar.gz       — redo the rootfs (e.g. to pick up
 #                                      updated upstream Alpine packages,
 #                                      which make can't see)
-#
-# Maintenance:
-#   make alpine-make-rootfs-sync — re-fetch the vendored rootfs tool
 
 # Single source of truth for the Alpine release, shared with
 # rootfs/build-rootfs.sh
@@ -51,11 +48,6 @@ MAKEFLAGS += --jobs=$(shell nproc)
 # and cargo still parallelize internally via the inherited -j.
 .NOTPARALLEL:
 
-# Pinned release of the vendored rootfs/alpine-make-rootfs tool.
-# To upgrade: bump this tag, run `make alpine-make-rootfs-sync`,
-# test `make rootfs`, and commit both.
-AMR_VERSION := v0.8.1
-
 # abuild output filenames embed pkgver-pkgrel, so the .apk files
 # can't be make targets directly. Each package build touches a stamp
 # instead; the stamp's prerequisites are the package's real inputs.
@@ -78,14 +70,12 @@ ARETED_SRC := $(wildcard packages/areted/*) \
 	netlink/Cargo.toml \
 	$(shell find areted/src areted/static netlink/src -type f)
 
-ROOTFS_SRC := rootfs/build-rootfs.sh rootfs/setup.sh \
-	rootfs/alpine-make-rootfs ALPINE_VERSION \
+ROOTFS_SRC := rootfs/build-rootfs.sh rootfs/setup.sh ALPINE_VERSION \
 	$(shell find rootfs/overlay -type f)
 
 ONIE_SRC := onie/build-installer.sh onie/install.sh onie/grub.cfg
 
-.PHONY: all kernel firmware packages rootfs installer clean \
-	alpine-make-rootfs-sync
+.PHONY: all kernel firmware packages rootfs installer clean
 
 all: installer
 
@@ -136,13 +126,3 @@ $(STAMPS)/installer: $(ROOTFS_TARBALL) $(ONIE_SRC) | $(STAMPS)
 clean:
 	rm -f $(ROOTFS_TARBALL) $(OUT)/onie-installer-arete-x86_64-*.bin
 	rm -rf $(OUT)/v*/
-
-# Re-fetch the vendored alpine-make-rootfs at the pinned AMR_VERSION.
-# Downloads to a temp name first so a failed fetch can't truncate
-# the working copy.
-alpine-make-rootfs-sync:
-	curl -sfL https://raw.githubusercontent.com/alpinelinux/alpine-make-rootfs/$(AMR_VERSION)/alpine-make-rootfs \
-		-o rootfs/alpine-make-rootfs.new
-	chmod 755 rootfs/alpine-make-rootfs.new
-	mv rootfs/alpine-make-rootfs.new rootfs/alpine-make-rootfs
-	@rootfs/alpine-make-rootfs --version

@@ -38,7 +38,7 @@ check:
             || { echo "FAIL checksums: $pkg (run abuild checksum there)"; fail=1; }
     done
     for f in $(git ls-files '*.sh' '*/APKBUILD' '*.initd' 'rootfs/overlay/etc/init.d/*' \
-               'rootfs/overlay/usr/sbin/*' rootfs/alpine-make-rootfs); do
+               'rootfs/overlay/usr/sbin/*'); do
         case "$(head -n 1 "$f")" in *bash*) shell=bash ;; *) shell=sh ;; esac
         "$shell" -n "$f" || { echo "FAIL syntax: $f"; fail=1; }
     done

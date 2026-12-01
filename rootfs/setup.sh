@@ -1,8 +1,8 @@
 #!/bin/sh
 
-# Arete rootfs setup — executed by alpine-make-rootfs *inside the
-# chroot* (--script-chroot), after packages are installed and the
-# overlay/ files are copied in.
+# Arete rootfs setup — executed by build-rootfs.sh *inside the
+# chroot*, after packages are installed and the overlay/ files are
+# copied in.
 #
 # Static file content belongs in overlay/, not here. This script is
 # only for steps that need logic or a live chroot: installing grub
