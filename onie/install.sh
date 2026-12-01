@@ -5,16 +5,18 @@
 #  SPDX-License-Identifier: GPL-2.0
 #
 #  Disk detection and partition suffix logic based on ONIE's
-#  installer/grub-arch/install-arch:
+#  installer/grub-arch/install-arch, and the self-extracting layout on
+#  its sharch pattern:
 #  https://github.com/opencomputeproject/onie (GPL-2.0)
 #  Copyright (C) 2013-2021 Curt Brune <curt@cumulusnetworks.com>
+#  Copyright (C) 2021 Alex Doyle <adoyle@nvidia.com>
 #
 #
 # Arete NOS installer — runs inside ONIE on the switch
 #
-# This script is executed by the sharch wrapper after it extracts
-# the payload. At this point we're running in ONIE's BusyBox Linux
-# environment with root access and the switch's disk available.
+# This script is the start of the installer .bin, and ONIE runs the
+# .bin. We're in ONIE's BusyBox Linux environment with root access and
+# the switch's disk available.
 #
 # ONIE stores platform info in /etc/machine.conf as shell
 # variables (lowercase: onie_platform, onie_arch, etc.) rather
@@ -23,6 +25,46 @@
 #
 
 set -e
+
+# =========================================================
+# Section 0: Check this file, then unpack its payload
+# =========================================================
+#
+# After the `exit` at the bottom of this script come the payload tar
+# (arete-rootfs.tar.gz, grub.cfg) and the arete-image trailer (see
+# onie/build-installer.sh). ONIE cannot check the signature, so only
+# the trailer's sha256 is checked: it covers every byte before the
+# trailer, this script included. A corrupt download or USB copy stops
+# here, before anything is unpacked.
+
+self=$(realpath "$0")
+work_dir=$(mktemp -d /tmp/arete-installer.XXXXXX)
+trap 'rm -rf "$work_dir"' EXIT
+
+# The trailer is the last arete-image line and the signature lines
+# after it, at the very end of the file.
+tail -c 4096 "$self" | tr '\000' '\n' > "$work_dir/tail"
+n=$(grep -n '^arete-image ' "$work_dir/tail" | tail -n 1 | cut -d: -f1)
+
+echo -n "Checking the installer against its sha256... "
+want="" rootfs_offset="" got=""
+if [ -n "$n" ]; then
+    image_line=$(sed -n "${n}p" "$work_dir/tail")
+    want=$(echo "$image_line" | sed -n 's/.* sha256=\([0-9a-f]*\).*/\1/p')
+    rootfs_offset=$(echo "$image_line" | sed -n 's/.* rootfs=\([0-9]*\):.*/\1/p')
+    trailer_size=$(tail -n +"$n" "$work_dir/tail" | wc -c)
+    body_size=$(( $(wc -c < "$self") - trailer_size ))
+    got=$(head -c "$body_size" "$self" | sha256sum | cut -d' ' -f1)
+fi
+if [ -z "$want" ] || [ -z "$rootfs_offset" ] || [ "$got" != "$want" ]; then
+    echo "FAILED"
+    echo "ERROR: the installer is corrupted. Try re-downloading or re-copying it." >&2
+    exit 1
+fi
+echo "OK"
+
+# The payload tar starts one 512-byte header before the rootfs.
+tail -c +$(( rootfs_offset - 512 + 1 )) "$self" | tar -xf - -C "$work_dir"
 
 # =========================================================
 # Section 1: Environment check
@@ -80,10 +122,9 @@ echo ""
 # Section 3: Locate the rootfs tarball and target disk
 # =========================================================
 #
-# The rootfs tarball is in the same directory as this script —
-# both were extracted from the sharch payload. It's the compressed
-# Alpine root filesystem containing the kernel, initramfs, areted,
-# and all system files.
+# Section 0 unpacked the rootfs tarball into $work_dir. It's the
+# compressed Alpine root filesystem containing the kernel, initramfs,
+# areted, and all system files.
 #
 # Install on the disk that holds ONIE: find the partition labelled
 # ONIE-BOOT and take its parent device from sysfs. The first disk
@@ -100,9 +141,7 @@ echo ""
 # ambiguous — is that partition 3 or partition 13?
 # ONIE is on partitions 1-2, we use 3+ for the NOS.
 
-install_dir="$(cd "$(dirname "$0")" && pwd)"
-
-rootfs_tarball="$install_dir/arete-rootfs.tar.gz"
+rootfs_tarball="$work_dir/arete-rootfs.tar.gz"
 if [ ! -f "$rootfs_tarball" ]; then
     echo "ERROR: No rootfs tarball (arete-rootfs.tar.gz) found" >&2
     exit 1
@@ -301,8 +340,9 @@ mkdir -p "$rootfs_mnt" "$config_mnt"
 mount "${blk_dev}${blk_suffix}4" "$rootfs_mnt"
 mount "${blk_dev}${blk_suffix}6" "$config_mnt"
 
-# Cleanup function: unmount everything when we exit (success or failure).
-# trap runs this function on EXIT — even if the script hits an error.
+# Cleanup function: unmount everything and remove the unpacked payload
+# when we exit (success or failure). trap runs this function on EXIT —
+# even if the script hits an error.
 cleanup() {
     echo ""
     echo "Cleaning up mounts..."
@@ -313,6 +353,7 @@ cleanup() {
     umount "$source_mnt" 2>/dev/null || true
     umount "$config_mnt" 2>/dev/null || true
     umount "$rootfs_mnt" 2>/dev/null || true
+    rm -rf "$work_dir"
 }
 trap cleanup EXIT
 
@@ -536,7 +577,7 @@ echo "GRUB $(chroot "$rootfs_mnt" grub-install --version | awk '{print $NF}') in
 # Section 10: Write GRUB configuration
 # =========================================================
 #
-# The boot menu (grub.cfg, next to this script) goes on ARETE-BOOT,
+# The boot menu (grub.cfg, from the payload) goes on ARETE-BOOT,
 # where it picks a slot from grubenv. The kernel command line is in
 # the slot itself (/boot/slot.cfg), so each image carries its own.
 # Refuse an image missing any file the boot needs.
@@ -550,7 +591,7 @@ for f in boot/slot.cfg boot/vmlinuz-arete boot/initramfs-arete boot/intel-ucode.
     fi
 done
 
-cp "$install_dir/grub.cfg" "$boot_mnt/grub/grub.cfg"
+cp "$work_dir/grub.cfg" "$boot_mnt/grub/grub.cfg"
 chroot "$rootfs_mnt" grub-editenv /mnt/arete-boot/grub/grubenv set slot_active=a
 
 echo "  GRUB configuration written; slot A active."
@@ -601,4 +642,6 @@ echo ""
 echo "The system will boot into Arete NOS on next reboot."
 echo ""
 
-# The trap function handles unmounting.
+# The trap function handles unmounting. The payload follows this line,
+# so the shell must stop here.
+exit 0

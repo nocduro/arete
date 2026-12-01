@@ -1,8 +1,7 @@
 //! Read and check an installer `.bin` as data.
 //!
-//! The `.bin` is ONIE's sharch format, a shell script (the stub) up to a
-//! line holding only `exit_marker`, then a ustar archive, followed by a
-//! text trailer:
+//! The `.bin` is a shell script (onie/install.sh), then a ustar archive,
+//! followed by a text trailer:
 //!
 //! ```text
 //! arete-image format=1 product=arete arch=x86_64 build=<id> rootfs=<offset>:<size> sha256=<hex>
@@ -10,7 +9,7 @@
 //! ```
 //!
 //! The sha256 covers every byte before the `arete-image` line, so the
-//! stub and everything ONIE extracts are under the signature. There is
+//! script ONIE runs and everything it extracts are under the signature. There is
 //! one signature line per signing key. [`verify`] reads only the trailer
 //! and the hash; it never parses the archive.
 
@@ -242,9 +241,9 @@ mod tests {
         }
     }
 
-    /// What the line's sha256 covers: a stub, a stand-in archive with
+    /// What the line's sha256 covers: a script, a stand-in archive with
     /// the rootfs in it, and the newline before the line.
-    const BODY: &[u8] = b"#!/bin/sh\nexit 0\nexit_marker\nheader ROOTFS-BYTES end blocks\n";
+    const BODY: &[u8] = b"#!/bin/sh\nexit 0\nheader ROOTFS-BYTES end blocks\n";
 
     fn image_line(format: u32) -> String {
         let offset = BODY.windows(6).position(|w| w == b"ROOTFS").unwrap();
@@ -305,7 +304,7 @@ mod tests {
         assert!(matches!(err, ImageError::Untrusted { .. }), "{err}");
     }
 
-    /// Any changed byte before the line, in the stub or the archive.
+    /// Any changed byte before the line, in the script or the archive.
     #[test]
     fn a_changed_byte_is_refused() {
         let signer = signer();

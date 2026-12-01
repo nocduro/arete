@@ -163,11 +163,7 @@ def make_corrupt_usb(run_dir, installer):
     usb = os.path.join(run_dir, "usb-corrupt")
     os.makedirs(usb)
     data = bytearray(open(installer, "rb").read())
-    marker = b"\nexit_marker\n"
-    start = data.index(marker) + len(marker)
-    with tarfile.open(fileobj=io.BytesIO(bytes(data[start:]))) as tar:
-        script = tar.getmember("installer/install.sh")
-    at = start + script.offset_data + script.size // 2
+    at = payload_start(data) // 2
     data[at] = ord("#") if data[at] != ord("#") else ord(" ")
     open(os.path.join(usb, "onie-installer"), "wb").write(data)
     return usb
@@ -180,11 +176,18 @@ def image_trailer(data):
     return at, line, signatures
 
 
+def payload_start(data):
+    """Return where an installer's tar payload starts: one header before the rootfs, right after install.sh."""
+    _, line, _ = image_trailer(data)
+    fields = dict(f.split("=", 1) for f in line.split()[1:])
+    return int(fields["rootfs"].split(":")[0]) - 512
+
+
 def make_bad_installers(run_dir, usb, installer):
     """Put copies of the installer on the USB drive that arete-upgrade must refuse.
 
-    tampered.bin has one byte of its rootfs flipped, stub-tampered.bin a
-    changed shell stub. other-key.bin carries a valid signature from a key
+    tampered.bin has one byte of its rootfs flipped, script-tampered.bin a
+    changed install.sh. other-key.bin carries a valid signature from a key
     no switch trusts instead of the release key's. bad-sig.bin has the
     release key's signature changed. truncated.bin stops in the middle of
     the rootfs.
@@ -197,11 +200,10 @@ def make_bad_installers(run_dir, usb, installer):
     tampered[offset + size // 2] ^= 1
     open(os.path.join(usb, "tampered.bin"), "wb").write(tampered)
 
-    marker = b"\nexit_marker\n"
-    start = data.index(marker) + len(marker)
-    stub = data[:start].replace(b"Arete NOS ONIE installer", b"Arete NOS ONIE tampered!", 1)
-    assert stub != data[:start]
-    open(os.path.join(usb, "stub-tampered.bin"), "wb").write(stub + data[start:])
+    start = payload_start(data)
+    script = data[:start].replace(b"Arete NOS Installer", b"Arete NOS Tampered!", 1)
+    assert script != data[:start]
+    open(os.path.join(usb, "script-tampered.bin"), "wb").write(script + data[start:])
 
     key = os.path.join(run_dir, "other-key.pem")
     subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", key], check=True,
@@ -275,31 +277,25 @@ def dev(name):
     return f"$(findfs LABEL=ARETE-BOOT | sed 's/3$/{PARTITION[name]}/')"
 
 
-# The installer payload's members, in order. sha256sums lists the others.
-PAYLOAD_MEMBERS = ["installer/arete-rootfs.tar.gz", "installer/sha256sums", "installer/install.sh",
-                   "installer/grub.cfg"]
+# The installer payload's members, in order.
+PAYLOAD_MEMBERS = ["arete-rootfs.tar.gz", "grub.cfg"]
 
 
 def payload_members(installer):
     """Return [(name, bytes)] for the members of the installer's tar payload, in order."""
     data = open(installer, "rb").read()
-    marker = b"\nexit_marker\n"
-    payload = data[data.index(marker) + len(marker):]
+    payload = data[payload_start(data):]
     with tarfile.open(fileobj=io.BytesIO(payload)) as tar:
         return [(m.name, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
 
 
 def check_payload(installer, results):
-    """Check the payload, sha256sums and the signed arete-image line, without a VM."""
+    """Check the payload and the signed arete-image line, without a VM."""
     check = lambda name, ok, detail="": results.check(f"payload: {name}", ok, detail)  # noqa: E731
     members = payload_members(installer)
     names = [name for name, _ in members]
     check("members are exactly the expected files, in order", names == PAYLOAD_MEMBERS, " ".join(names))
     content = dict(members)
-    sums = dict(reversed(line.split("  ", 1)) for line in content.get("installer/sha256sums", b"").decode().splitlines())
-    bad = [name for name in PAYLOAD_MEMBERS if name != "installer/sha256sums"
-           and sums.get(name) != hashlib.sha256(content.get(name) or b"").hexdigest()]
-    check("sha256sums matches every other member", not bad, " ".join(bad))
     data = open(installer, "rb").read()
     at, line, signatures = image_trailer(data)
     fields = dict(f.split("=", 1) for f in line.split()[1:])
@@ -310,7 +306,7 @@ def check_payload(installer, results):
           fields.get("sha256") == hashlib.sha256(data[:at]).hexdigest(), line)
     offset, size = map(int, fields.get("rootfs", "0:0").split(":"))
     check("arete-image rootfs offset holds the rootfs member",
-          data[offset:offset + size] == content.get("installer/arete-rootfs.tar.gz"), fields.get("rootfs", ""))
+          data[offset:offset + size] == content.get("arete-rootfs.tar.gz"), fields.get("rootfs", ""))
     verified = []
     for sig_line in filter(None, signatures.split("\n")):
         key_id, _, signature = sig_line.partition(" ")
@@ -330,7 +326,7 @@ def check_payload(installer, results):
 
 def rootfs_files(installer):
     """Return {path: md5} for the regular files in the installer's rootfs."""
-    rootfs = dict(payload_members(installer))["installer/arete-rootfs.tar.gz"]
+    rootfs = dict(payload_members(installer))["arete-rootfs.tar.gz"]
     files = {}
     with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
         for m in tar:
@@ -958,7 +954,7 @@ def upgrade_refused_scenario(session):
                            " && echo kept > /tmp/b/verify-marker && echo written; umount /tmp/b")
     session.check("marker written into slot B", marker == "written", marker)
     for name, why in (("tampered.bin", "does not match its sha256"),
-                      ("stub-tampered.bin", "does not match its sha256"),
+                      ("script-tampered.bin", "does not match its sha256"),
                       ("other-key.bin", "not signed by a key this switch trusts"),
                       ("bad-sig.bin", "does not match the arete-image line"),
                       ("truncated.bin", "incomplete download")):
@@ -968,7 +964,7 @@ def upgrade_refused_scenario(session):
                       f"rc={code} {out}")
         kept = session.on_slot_b("cat /tmp/b/verify-marker")
         session.check(f"{name}: slot B untouched", kept == "kept", kept)
-    for name in ("tampered.bin", "stub-tampered.bin"):
+    for name in ("tampered.bin", "script-tampered.bin"):
         session.shell(f"cp /mnt/config/upgrade/{name} /mnt/config/onie-installer-{name}")
         out = session.shell("arete-reinstall < /dev/null 2>&1; echo rc=$?", timeout=120)
         session.check(f"arete-reinstall refuses {name} before leaving Arete",
@@ -1066,7 +1062,7 @@ SCENARIOS = [
 
 
 def corrupt_installer_scenario(session):
-    """ONIE runs an installer whose install.sh is corrupt: the stub stops before install.sh runs."""
+    """ONIE runs an installer whose install.sh is corrupt: it stops at its own sha256 check."""
     vm = session.vm
     vm.expect(r"Please press Enter to activate this console", 180)
     time.sleep(1)
@@ -1076,9 +1072,9 @@ def corrupt_installer_scenario(session):
             f" -e 's/^onie_platform=.*/onie_platform={SN2410_PLATFORM}/'"
             f" -e 's/^onie_machine=.*/onie_machine={SN2410_MACHINE}/'"
             " /etc/machine.conf; onie-discovery-start\r")
-    out = vm.expect(r"(?s)Checking the payload against sha256sums\.\.\. (.*?)(Arete NOS Installer|corrupted)",
+    out = vm.expect(r"(?s)Checking the installer against its sha256\.\.\. (.*?)(Arete NOS Installer|corrupted)",
                     300)
-    session.check("the stub refuses the corrupt installer before install.sh runs",
+    session.check("install.sh refuses its corrupt copy before unpacking it",
                   out.group(1).startswith("FAILED") and out.group(2) == "corrupted", out.group(0)[-300:])
 
 

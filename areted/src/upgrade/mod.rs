@@ -8,9 +8,8 @@
 //!
 //! There is one artifact per build: `onie-installer-arete-x86_64-<id>.bin`.
 //! ONIE executes it; a running switch only ever reads it as data. It is
-//! a shell stub, a tar payload (`arete-rootfs.tar.gz` first, then
-//! `sha256sums`, `install.sh`, `grub.cfg`), and a signed text trailer
-//! ([`image`]).
+//! install.sh, a tar payload (`arete-rootfs.tar.gz`, then `grub.cfg`),
+//! and a signed text trailer ([`image`]).
 //!
 //! Trust: an image is accepted when one of its signature lines is a
 //! valid signature of the `arete-image` line by a trusted key, and the

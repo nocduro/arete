@@ -27,16 +27,12 @@
 # How the .bin file is structured:
 #
 #   +---------------------------+
-#   | sharch_body.sh            |  <-- shell script (text), unchanged
-#   | ...                       |
-#   | exit_marker               |  <-- marks end of script
+#   | install.sh                |  <-- shell script (text), unchanged,
+#   | ...                       |      ends with `exit 0`
 #   +---------------------------+
 #   | payload.tar (ustar)       |  <-- binary tar data
-#   |   installer/              |
-#   |     arete-rootfs.tar.gz   |
-#   |     sha256sums            |
-#   |     install.sh            |
-#   |     grub.cfg              |
+#   |   arete-rootfs.tar.gz     |
+#   |   grub.cfg                |
 #   +---------------------------+
 #   | arete-image ... sha256=   |  <-- signed line: hash of all above
 #   | <key-id> <signature>      |
@@ -71,10 +67,10 @@ fi
 
 # Resolve paths relative to this script's location
 script_dir="$(cd "$(dirname "$0")" && pwd)"
-sharch_template="$script_dir/sharch_body.sh"
 install_script="$script_dir/install.sh"
+grub_cfg="$script_dir/grub.cfg"
 
-for f in "$sharch_template" "$install_script"; do
+for f in "$install_script" "$grub_cfg"; do
     if [ ! -f "$f" ]; then
         echo "ERROR: Required file not found: $f" >&2
         exit 1
@@ -111,58 +107,40 @@ echo "  Rootfs:   $(basename "$rootfs_tarball")"
 echo "  Output:   $output_name"
 echo ""
 
-# --- Step 1: Stage the payload ---
+# --- Step 1: Create the payload tar ---
 #
-# Create an installer/ directory containing everything the installer
-# needs: the install.sh script, the boot menu it writes to ARETE-BOOT,
-# and the rootfs tarball under a fixed name.
-# This directory structure is what the sharch wrapper expects after
-# extracting the tar.
-
-echo -n "Staging payload... "
-
-mkdir -p "$work_dir/installer"
-cp "$install_script" "$work_dir/installer/install.sh"
-chmod 755 "$work_dir/installer/install.sh"
-cp "$(dirname "$install_script")/grub.cfg" "$work_dir/installer/grub.cfg"
-cp "$rootfs_tarball" "$work_dir/installer/arete-rootfs.tar.gz"
-
-echo "OK"
-
-# --- Step 2: Create the payload tar ---
-#
-# Tar up the installer/ directory. No compression (-cf not -czf)
-# because the rootfs inside is already gzip-compressed. Plain ustar,
-# with the rootfs first, so it starts one 512-byte header after the
-# stub. sha256sums lists the other members for the stub's check.
+# The rootfs tarball under a fixed name, and the boot menu install.sh
+# writes to ARETE-BOOT. No compression (-cf not -czf) because the
+# rootfs is already gzip-compressed. Plain ustar, with the rootfs
+# first, so it starts one 512-byte header after install.sh.
 
 echo -n "Creating payload tar... "
 
-(cd "$work_dir/installer" && sha256sum arete-rootfs.tar.gz install.sh grub.cfg \
-    | sed 's|  |  installer/|') > "$work_dir/installer/sha256sums"
-tar -C "$work_dir" --format=ustar --owner=0 --group=0 --numeric-owner \
-    -cf "$work_dir/payload.tar" \
-    installer/arete-rootfs.tar.gz installer/sha256sums installer/install.sh installer/grub.cfg
+mkdir -p "$work_dir/payload"
+cp "$rootfs_tarball" "$work_dir/payload/arete-rootfs.tar.gz"
+cp "$grub_cfg" "$work_dir/payload/grub.cfg"
+tar -C "$work_dir/payload" --format=ustar --owner=0 --group=0 --numeric-owner \
+    -cf "$work_dir/payload.tar" arete-rootfs.tar.gz grub.cfg
 
 echo "OK"
 
-# --- Step 3: Build and sign the .bin file ---
+# --- Step 2: Build and sign the .bin file ---
 #
-# The shell script, then the tar payload, then one signed text line:
+# install.sh, then the tar payload, then one signed text line:
 #
 #   arete-image format=1 product=arete arch=x86_64 build=<id> rootfs=<offset>:<size> sha256=<hex>
 #   <key-id> <base64 Ed25519 signature of that line>
 #
 # The sha256 covers every byte before the line. The key id is the first
-# 16 hex digits of the public key's sha256. ONIE's tar stops at the end
-# of the archive, before the text.
+# 16 hex digits of the public key's sha256. install.sh's tar stops at
+# the end of the archive, before the text.
 
 echo -n "Assembling and signing installer... "
 
-cat "$sharch_template" "$work_dir/payload.tar" > "$work_dir/body"
+cat "$install_script" "$work_dir/payload.tar" > "$work_dir/body"
 printf '\n' >> "$work_dir/body"
-rootfs_offset=$(( $(wc -c < "$sharch_template") + 512 ))
-rootfs_size=$(wc -c < "$work_dir/installer/arete-rootfs.tar.gz" | tr -d ' ')
+rootfs_offset=$(( $(wc -c < "$install_script") + 512 ))
+rootfs_size=$(wc -c < "$rootfs_tarball" | tr -d ' ')
 line="arete-image format=1 product=arete arch=x86_64 build=$build_id"
 line="$line rootfs=$rootfs_offset:$rootfs_size sha256=$(sha256sum "$work_dir/body" | cut -d' ' -f1)"
 printf '%s' "$line" > "$work_dir/line"

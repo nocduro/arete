@@ -82,7 +82,7 @@ ROOTFS_SRC := rootfs/build-rootfs.sh rootfs/setup.sh \
 	rootfs/alpine-make-rootfs ALPINE_VERSION \
 	$(shell find rootfs/overlay -type f)
 
-ONIE_SRC := onie/build-installer.sh onie/install.sh onie/grub.cfg onie/sharch_body.sh
+ONIE_SRC := onie/build-installer.sh onie/install.sh onie/grub.cfg
 
 .PHONY: all kernel firmware packages rootfs installer clean \
 	alpine-make-rootfs-sync
