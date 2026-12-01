@@ -217,6 +217,10 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
 /// Erase `target`, write the image into it, and label it last.
 fn write_slot(image: &VerifiedImage, target: Slot, device: &Path) -> Result<(), StageError> {
     let dir = Path::new(SLOT_MOUNT);
+    // Label off first: a power cut inside mkfs can leave the old superblock.
+    if holds_image(device, target) {
+        set_label(device, "")?;
+    }
     mkfs(device)?;
     // Setuid bits and device nodes stay inert while the slot is written.
     mount(device, dir, &["nosuid", "nodev"])?;

@@ -57,9 +57,9 @@
 //!
 //! # Rules
 //!
-//! - **A label means a whole image.** Staging formats the target
-//!   without a label and labels it only after the files are synced and
-//!   unmounted. The installer formats slot B without one. GRUB and the
+//! - **A label means a whole image.** Staging removes the target's
+//!   label, formats it without one, and labels it only after the files
+//!   are synced and unmounted. The installer formats slot B without one. GRUB and the
 //!   kernel find a slot by its label, so a half-written slot is never
 //!   booted.
 //! - **grubenv last.** Every grubenv change is a whole-block atomic
