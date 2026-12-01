@@ -23,7 +23,8 @@ pub struct GrubEnv {
 }
 
 impl GrubEnv {
-    /// Parse a block as grub-editenv writes it.
+    /// Parse a block as grub-editenv writes it. A line with no `=` is
+    /// skipped, as GRUB skips it.
     pub fn parse(block: &[u8]) -> Result<Self, GrubEnvError> {
         let text = std::str::from_utf8(block).ok().context(NotTextSnafu)?;
         ensure!(text.starts_with(HEADER), NoHeaderSnafu);
@@ -32,8 +33,9 @@ impl GrubEnv {
             if line.starts_with('#') || line.is_empty() {
                 continue;
             }
-            let (key, value) = line.split_once('=').context(BadLineSnafu { line })?;
-            env.set(key, value)?;
+            if let Some((key, value)) = line.split_once('=') {
+                env.set(key, value)?;
+            }
         }
         Ok(env)
     }
@@ -99,8 +101,6 @@ pub enum GrubEnvError {
     NotText,
     #[snafu(display("grubenv has no \"# GRUB Environment Block\" header"))]
     NoHeader,
-    #[snafu(display("grubenv line {line:?} is not key=value"))]
-    BadLine { line: String },
     #[snafu(display("grubenv variable {key:?} or its value has a character it cannot hold"))]
     BadVariable { key: String },
     #[snafu(display("grubenv variables do not fit in {BLOCK_SIZE} bytes"))]
@@ -149,6 +149,12 @@ mod tests {
         assert!(env.set("bad=key", "a").is_err());
         env.set("big", &"x".repeat(BLOCK_SIZE)).unwrap();
         assert!(matches!(env.to_block(), Err(GrubEnvError::TooLarge)));
+    }
+
+    #[test]
+    fn skips_a_line_without_equals() {
+        let block = b"# GRUB Environment Block\nstray\nslot_active=b\n####";
+        assert_eq!(GrubEnv::parse(block).unwrap().get("slot_active"), Some("b"));
     }
 
     #[test]
