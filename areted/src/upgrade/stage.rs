@@ -188,14 +188,14 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
     if let Some(dir) = mount_point(&device)? {
         return SlotMountedSnafu { slot: target, dir }.fail();
     }
+    let mut env = read_grubenv()?;
+    require_active(booted, &env, "upgrading")?;
     // A trial of the target that is already set goes first: the slot is
     // about to be rewritten.
-    with_grubenv(|env| {
-        require_active(booted, env, "upgrading")?;
-        let set = env.get("slot_try").is_some();
+    if env.get("slot_try").is_some() {
         env.unset("slot_try");
-        Ok(set)
-    })?;
+        write_grubenv(&env)?;
+    }
     // Logged first, so a run killed while writing still leaves a line.
     let _ = log(&format!(
         "arete-upgrade: writing build {} into {target}",
@@ -205,7 +205,7 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
         slot: target,
         source: Box::new(source),
     })?;
-    arm(target).map_err(|source| StageError::NotArmed {
+    arm(booted, target).map_err(|source| StageError::NotArmed {
         slot: target,
         source: Box::new(source),
     })?;
@@ -246,7 +246,7 @@ pub fn rollback() -> Result<Slot, StageError> {
         holds_image(&other_slot_device(booted.slot)?, target),
         NoImageSnafu { slot: target }
     );
-    arm(target)?;
+    arm(booted, target)?;
     Ok(target)
 }
 
@@ -254,14 +254,13 @@ pub fn rollback() -> Result<Slot, StageError> {
 pub fn cancel() -> Result<bool, StageError> {
     let booted = read_booted()?;
     let _lock = lock()?;
-    let mut armed = false;
-    with_grubenv(|env| {
-        armed = matches!(require_active(booted, env, "cancelling")?, State::Armed { .. });
-        let set = env.get("slot_try").is_some();
+    let mut env = read_grubenv()?;
+    let state = require_active(booted, &env, "cancelling")?;
+    if env.get("slot_try").is_some() {
         env.unset("slot_try");
-        Ok(set)
-    })?;
-    Ok(armed)
+        write_grubenv(&env)?;
+    }
+    Ok(matches!(state, State::Armed { .. }))
 }
 
 /// Keep the slot this boot is running: make it the active one, remove
@@ -269,16 +268,15 @@ pub fn cancel() -> Result<bool, StageError> {
 pub fn confirm() -> Result<Slot, StageError> {
     let booted = read_booted()?;
     let _lock = lock()?;
-    with_grubenv(|env| {
-        let state = slot::derive(booted, env);
-        ensure!(
-            matches!(state, State::Unconfirmed { .. }),
-            NothingToConfirmSnafu { state }
-        );
-        env.set("slot_active", booted.slot.name()).context(GrubEnvSnafu)?;
-        env.unset("slot_try");
-        Ok(true)
-    })?;
+    let mut env = read_grubenv()?;
+    let state = slot::derive(booted, &env);
+    ensure!(
+        matches!(state, State::Unconfirmed { .. }),
+        NothingToConfirmSnafu { state }
+    );
+    env.set("slot_active", booted.slot.name()).context(GrubEnvSnafu)?;
+    env.unset("slot_try");
+    write_grubenv(&env)?;
     // The slot is active now, so a trial timer that still fires reboots into it.
     if let Err(e) = std::fs::write(CONFIRMED, b"") {
         eprintln!("warning: could not write {CONFIRMED}: {e}");
@@ -288,13 +286,11 @@ pub fn confirm() -> Result<Slot, StageError> {
 
 /// Set `slot_try` to `target`, re-checking that the running slot is
 /// the active one.
-fn arm(target: Slot) -> Result<(), StageError> {
-    let booted = read_booted()?;
-    with_grubenv(|env| {
-        require_active(booted, env, "arming")?;
-        env.set("slot_try", target.name()).context(GrubEnvSnafu)?;
-        Ok(true)
-    })
+fn arm(booted: Booted, target: Slot) -> Result<(), StageError> {
+    let mut env = read_grubenv()?;
+    require_active(booted, &env, "arming")?;
+    env.set("slot_try", target.name()).context(GrubEnvSnafu)?;
+    write_grubenv(&env)
 }
 
 /// Return the state, or refuse `action` unless the running slot is the
@@ -306,18 +302,11 @@ fn require_active(booted: Booted, env: &grubenv::GrubEnv, action: &'static str) 
     }
 }
 
-/// Run `change` on grubenv. When it returns true, remount ARETE-BOOT
-/// read-write, write the result back, and remount it read-only. A
-/// failed remount to read-only is a warning.
-fn with_grubenv(
-    change: impl FnOnce(&mut grubenv::GrubEnv) -> Result<bool, StageError>,
-) -> Result<(), StageError> {
-    let mut env = read_grubenv()?;
-    if !change(&mut env)? {
-        return Ok(());
-    }
+/// Write `env` to grubenv: remount ARETE-BOOT read-write, write, and
+/// remount it read-only. A failed remount to read-only is a warning.
+fn write_grubenv(env: &grubenv::GrubEnv) -> Result<(), StageError> {
     remount(Path::new(BOOT_MOUNT), "rw")?;
-    let written = grubenv::write(Path::new(GRUBENV), &env).context(GrubEnvSnafu);
+    let written = grubenv::write(Path::new(GRUBENV), env).context(GrubEnvSnafu);
     if let Err(e) = remount(Path::new(BOOT_MOUNT), "ro") {
         eprintln!("warning: ARETE-BOOT is still read-write: {e}");
     }
