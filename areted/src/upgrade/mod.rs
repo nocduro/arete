@@ -89,10 +89,13 @@
 //! the other slot (GRUB's `fallback`). A trial returns to the active
 //! slot once something reboots it: `panic=30` (slot.cfg) after a panic,
 //! the watchdog (conf.d/watchdog) when userspace stops, and
-//! init.d/arete-trial when nobody confirms it within ten minutes. A
-//! slot written by any later image stays readable by the GRUB installed
-//! once in the MBR because every slot gets the same pinned ext4
-//! features.
+//! init.d/arete-trial when nobody confirms it within ten minutes.
+//! arete-trial starts in sysinit and the watchdog in boot, before the
+//! services that can hang a boot.
+//!
+//! A slot written by any later image stays readable by the GRUB
+//! installed once in the MBR because every slot gets the same pinned
+//! ext4 features.
 
 /// Return `bytes` as lowercase hex.
 pub(crate) fn hex(bytes: &[u8]) -> String {

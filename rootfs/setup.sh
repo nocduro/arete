@@ -98,7 +98,7 @@ echo "  Root password set"
 # --- Services ---
 #
 # Runlevels:
-#   sysinit — very early: /dev, /proc, module loading
+#   sysinit — very early: /dev, /proc, module loading, the trial timer
 #   boot    — filesystem, clock, networking basics
 #   default — user services: sshd, areted
 #
@@ -114,13 +114,13 @@ echo "  Root password set"
 # arete-config runs before hostname, networking and dhcpcd so a
 # config file dropped on the config partition takes effect the same
 # boot.
-for svc in devfs dmesg hwdrivers mdev; do
+for svc in arete-trial devfs dmesg hwdrivers mdev; do
     rc-update -q add "$svc" sysinit || true
 done
-for svc in arete-config arete-ports bootmisc dhcpcd hostname modules networking sysctl syslog; do
+for svc in arete-config arete-ports bootmisc dhcpcd hostname modules networking sysctl syslog watchdog; do
     rc-update -q add "$svc" boot || true
 done
-for svc in sshd arete-status areted arete-trial watchdog; do
+for svc in sshd arete-status areted; do
     rc-update -q add "$svc" default || true
 done
 echo "  Services enabled: sshd, networking, dhcpcd, arete-config, arete-ports, arete-status, areted, arete-trial, watchdog"

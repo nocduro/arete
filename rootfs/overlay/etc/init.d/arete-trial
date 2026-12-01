@@ -11,10 +11,6 @@ description="Reboot an unconfirmed upgrade trial after ten minutes"
 TIMEOUT=600
 pidfile=/run/arete-trial.pid
 
-depend() {
-    after sshd areted
-}
-
 start() {
     grep -qw 'arete.trial=1' /proc/cmdline || return 0
     msg="Trial boot: keep it with 'arete-upgrade --confirm' within $((TIMEOUT / 60)) minutes, or it reboots into the active slot."
