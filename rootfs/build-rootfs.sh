@@ -109,7 +109,7 @@ PKGS="$BASE_PKGS $BOOT_PKGS $NET_PKGS $UTIL_PKGS $ARETE_PKGS"
 # Check that the local repo exists and has an index
 if [ ! -f "$LOCAL_REPO/x86_64/APKINDEX.tar.gz" ]; then
     echo "ERROR: Local package repo not found: $LOCAL_REPO" >&2
-    echo "Build the packages first: make kernel && make packages" >&2
+    echo "Build the packages first: just kernel packages" >&2
     exit 1
 fi
 
@@ -213,5 +213,5 @@ echo ""
 echo "Build complete: ${output}"
 echo ""
 echo "Next steps:"
-echo "  1. Build the ONIE installer: make installer"
+echo "  1. Build the ONIE installer: just installer"
 echo "  2. Copy the .bin to a USB drive and install on the switch"

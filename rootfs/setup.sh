@@ -12,7 +12,7 @@
 # Arguments (passed by build-rootfs.sh):
 #   $1 — root password hash (crypt format, generated on the host)
 #   $2 — Alpine mirror base URL (e.g. http://.../alpine/v3.24)
-#   $3 — build id (date + git describe, from the Makefile)
+#   $3 — build id (date + git describe, from the justfile)
 
 set -eu
 

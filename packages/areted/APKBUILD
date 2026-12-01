@@ -6,7 +6,7 @@
 # are always built from the same checkout.
 #
 # options="net" because cargo downloads crate dependencies during
-# the build. Build via `make packages` from the repo root so
+# the build. Build via `just areted` from the repo root so
 # REPODEST is set correctly.
 
 pkgname=areted

@@ -2,7 +2,7 @@ The Arete kernel: the kernel.org LTS tarball built with `arete.x86_64.config`,
 the Mellanox Spectrum config trimmed for the SN2410 (`lsmod-sn2410.txt` is the
 module list captured from a running switch).
 
-Build it with `make kernel` from the repo root. That sets `REPODEST` and
+Build it with `just kernel` from the repo root. That sets `REPODEST` and
 `SRCDEST` so the package lands in `out/v<release>/packages` and the tarball in
 `out/distfiles`. Running `abuild -r` here directly needs the same two variables.
 

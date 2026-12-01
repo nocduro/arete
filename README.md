@@ -31,19 +31,19 @@ apk add alpine-sdk openssl
 abuild-keygen -a -i
 ```
 
-The build is driven by the top-level Makefile:
+The build is driven by the top-level justfile (`just` lists the recipes):
 
 ```sh
 # (Optional) Build the packages. They land in out/v<release>/packages.
 # Skip this to use the pre-built packages on https://apk.shadowinter.net
 # (available over IPv6 only). See packages/linux-arete/README.md
 # for kernel build details.
-make kernel      # custom kernel package (~6 minutes)
-make packages    # other arete packages
+just kernel      # custom kernel package (~6 minutes)
+just packages    # other arete packages
 
 # Build the rootfs tarball and wrap it into an ONIE installer.
 # rootfs needs root (invokes doas).
-make installer
+just installer
 # produces out/arete-rootfs.tar.gz, then
 # out/onie-installer-arete-x86_64-<build-id>.bin
 
@@ -53,4 +53,4 @@ mv out/onie-installer-arete-x86_64-<build-id>.bin onie-installer-x86_64
 # copy the installer to a USB drive and select ONIE Install in GRUB
 ```
 
-All build outputs go in `out/`. `make installer` reuses an existing `out/arete-rootfs.tar.gz` while its inputs are unchanged; delete it to force a rebuild (e.g. to pick up new upstream Alpine packages).
+All build outputs go in `out/`. `just installer` skips each stage whose inputs are unchanged (a sha256 of the input files, kept in `out/v<release>/stamps/`); delete `out/arete-rootfs.tar.gz` to force a rootfs rebuild (e.g. to pick up new upstream Alpine packages).
