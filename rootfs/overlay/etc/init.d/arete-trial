@@ -20,7 +20,9 @@ start() {
         sleep "$TIMEOUT"
         if [ ! -e /run/arete-confirmed ]; then
             logger -t arete-trial "trial not confirmed; rebooting into the active slot"
-            reboot
+            # Forced: a service that hangs on stop must not hold the trial.
+            sync
+            reboot -f
         fi
     ) > /dev/null 2>&1 &
     echo $! > "$pidfile"
