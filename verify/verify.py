@@ -870,6 +870,40 @@ def trial_timeout_scenario(session):
     session.boot_checks(slot="a")
 
 
+# A boot service that never finishes starting or stopping. It first ends
+# the trial timer's sleep, as ten minutes passing would.
+HANG_SERVICE = """#!/sbin/openrc-run
+start() {
+    sleep 1
+    pkill -f 'sleep 600'
+    ewarn "verify-hang: hanging the boot"
+    sleep 100000
+}
+stop() {
+    sleep 100000
+}
+"""
+
+
+def trial_hung_service_scenario(session):
+    """A trial whose boot hangs in a service is still rebooted into the active slot."""
+    session.boot_checks()
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.check("slot B written and armed", code == 0, out)
+    script = base64.b64encode(HANG_SERVICE.encode()).decode()
+    added = session.shell(f"mkdir -p /tmp/b && mount {dev('ARETE-B')} /tmp/b"
+                          f" && echo {script} | base64 -d > /tmp/b/etc/init.d/verify-hang"
+                          " && chmod 755 /tmp/b/etc/init.d/verify-hang"
+                          " && ln -s /etc/init.d/verify-hang /tmp/b/etc/runlevels/boot/verify-hang"
+                          " && echo added; umount /tmp/b")
+    session.check("a hanging boot service added to slot B", added == "added", added)
+    session.reboot()
+    session.vm.expect(r"verify-hang: hanging the boot", 240)
+    session.check("the trial of B hangs in its boot service", True)
+    session.boot_checks(slot="a")
+
+
 def watchdog_scenario(session):
     """A trial whose userspace stops is reset by the watchdog and returns to the active slot."""
     session.boot_checks()
@@ -1014,6 +1048,7 @@ SCENARIOS = [
     ("upgrade", upgrade_scenario),
     ("confirm", confirm_scenario),
     ("trial-timeout", trial_timeout_scenario),
+    ("trial-hung-service", trial_hung_service_scenario),
     ("watchdog", watchdog_scenario),
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
