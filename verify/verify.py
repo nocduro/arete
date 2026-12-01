@@ -694,9 +694,10 @@ def slot_try_active_scenario(session):
     session.reboot()
     session.boot_checks(slot="a", trial="0")
     left = session.grubenv()
-    session.check("GRUB cleared slot_try=a", "slot_try=" in left, " ".join(left))
+    session.check("GRUB removed slot_try=a", not any(v.startswith("slot_try=") for v in left), " ".join(left))
     status = session.shell("arete-upgrade --status")
-    session.check("--status: steady on A", "steady on ARETE-A" in status, status)
+    session.check("--status: steady on A, no unconfirmed trial",
+                  "steady on ARETE-A" in status and "not confirmed" not in status, status)
 
 
 def unlabelled_slot_scenario(session):
