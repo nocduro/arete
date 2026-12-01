@@ -177,7 +177,7 @@ echo ""
 # Arete uses four partitions, in this order after ONIE's:
 #
 #   3 ARETE-BOOT    128M  GRUB's files, grub.cfg and grubenv. Shared
-#                         by both slots; not mounted while running.
+#                         by both slots; mounted read-only.
 #   4 ARETE-A       3G    OS slot A: kernel, initramfs, Alpine
 #   5 ARETE-B       3G    OS slot B, written by upgrades. Empty
 #                         after an install.
@@ -241,14 +241,8 @@ echo ""
 #              existing filesystem (always the case on reinstall)
 #   -L LABEL — set the filesystem label
 #   -q       — quiet output (less noise during install)
-#   -O none,<list> — exactly these ext4 features, not mkfs's defaults.
-#              This runs ONIE's mkfs; later slots are formatted by the
-#              running image's. GRUB is installed once and never
-#              upgraded, so every slot must stay readable by it,
-#              whichever e2fsprogs made it. The list is what ONIE's
-#              e2fsprogs 1.42 makes by default (it predates
-#              metadata_csum), so ONIE's e2fsck can also check every
-#              Arete partition. verify checks this list.
+#   -O none,<list> — exactly these ext4 features, not mkfs's defaults:
+#              ONIE's e2fsprogs 1.42 defaults, the set every slot gets.
 
 ext4_features="none,has_journal,ext_attr,resize_inode,dir_index,filetype,extent,64bit"
 ext4_features="$ext4_features,flex_bg,sparse_super,large_file,huge_file,uninit_bg,dir_nlink"

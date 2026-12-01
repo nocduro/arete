@@ -153,12 +153,9 @@ echo "OK"
 #   arete-image format=1 product=arete arch=x86_64 build=<id> rootfs=<offset>:<size> sha256=<hex>
 #   <key-id> <base64 Ed25519 signature of that line>
 #
-# The sha256 covers every byte before the line, so the signature covers
-# the script ONIE runs and everything it extracts. arete-upgrade reads
-# the .bin as data: it checks the signature and the hash before writing
-# anything, and takes the rootfs at the offset the line gives. The key
-# id is the first 16 hex digits of the public key's sha256. ONIE's tar
-# stops at the end of the archive, before the text.
+# The sha256 covers every byte before the line. The key id is the first
+# 16 hex digits of the public key's sha256. ONIE's tar stops at the end
+# of the archive, before the text.
 
 echo -n "Assembling and signing installer... "
 

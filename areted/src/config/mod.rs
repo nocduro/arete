@@ -847,16 +847,16 @@ pub enum RevertError {
 
 #[cfg(test)]
 mod tests {
-    /// Fails on the first CONFIG_VERSION bump: build the trial rule in
-    /// the module doc's Compatibility section, then change this test.
+    use super::*;
+    use crate::config::dataplane::PortConfig;
+    use crate::config::system::{Addressing, Inband, OobIface, UserEntry};
+
+    /// Fails on the first CONFIG_VERSION bump, which needs the rule in
+    /// the module doc's Compatibility section.
     #[test]
     fn config_version_is_still_1() {
         assert_eq!(CONFIG_VERSION, 1);
     }
-
-    use super::*;
-    use crate::config::dataplane::PortConfig;
-    use crate::config::system::{Addressing, Inband, OobIface, UserEntry};
 
     fn oob(name: &str) -> Option<OobIface> {
         Some(OobIface {

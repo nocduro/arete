@@ -16,10 +16,7 @@ use super::grubenv::{self, GrubEnvError};
 use super::image::{self, ImageError, Trust, VerifiedImage};
 use super::slot::{self, Booted, Slot, State};
 
-/// The ext4 features every slot gets, whichever mkfs makes it: what
-/// ONIE's e2fsprogs 1.42 makes by default (onie/install.sh, section 6).
-/// GRUB is installed once and never upgraded, so a slot must never use
-/// a feature it cannot read.
+/// The ext4 features every slot gets.
 pub const EXT4_FEATURES: &str = "none,has_journal,ext_attr,resize_inode,dir_index,filetype,\
                                  extent,64bit,flex_bg,sparse_super,large_file,huge_file,\
                                  uninit_bg,dir_nlink,extra_isize";
