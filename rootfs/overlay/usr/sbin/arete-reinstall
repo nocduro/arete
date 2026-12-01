@@ -76,6 +76,14 @@ fi
 
 echo ""
 
+# --- Take the upgrade lock, held until the reboot ---
+
+exec 9> /run/arete-upgrade.lock
+if ! flock -n 9; then
+    echo "Not reinstalling: an arete-upgrade is running."
+    exit 1
+fi
+
 # --- Rename to a name ONIE discovery recognizes ---
 # ONIE's local discovery searches for well-known filenames
 # (onie-installer.bin and platform variants). Our builds are
@@ -104,18 +112,9 @@ fi
 umount "$ONIE_MOUNT" 2>/dev/null || true
 
 # --- Boot ONIE once ---
-# grub-reboot sets next_entry in grubenv so GRUB boots ONIE
-# on the next reboot only, then reverts to Arete. Our grub.cfg
-# has load_env/save_env support for this. grubenv lives on
-# ARETE-BOOT, mounted read-only; it is read-write only for this write,
-# under arete-upgrade's lock. Last, so a failure before it leaves the
-# next boot in Arete.
+# grub-reboot sets next_entry in grubenv so GRUB boots ONIE on the next
+# reboot only. ARETE-BOOT is read-write for this write alone.
 
-exec 9> /run/arete-upgrade.lock
-if ! flock -n 9; then
-    echo "Not reinstalling: an arete-upgrade is running."
-    exit 1
-fi
 mount -o remount,rw /mnt/arete-boot
 grub-reboot --boot-directory=/mnt/arete-boot "ONIE" || {
     mount -o remount,ro /mnt/arete-boot

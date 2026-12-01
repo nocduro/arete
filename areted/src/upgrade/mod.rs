@@ -62,15 +62,17 @@
 //!   are synced and unmounted. The installer formats slot B without one. GRUB and the
 //!   kernel find a slot by its label, so a half-written slot is never
 //!   booted.
-//! - **grubenv last.** Every grubenv change is a whole-block atomic
-//!   replace ([`grubenv::write`]), done after everything it points at.
+//! - **grubenv last.** A grubenv change is made after everything it
+//!   points at. arete-upgrade replaces the whole block atomically
+//!   ([`grubenv::write`]); grub-editenv (the installer, arete-reinstall)
+//!   rewrites it in place.
 //! - **The trial clears before it boots.** GRUB clears `slot_try`
 //!   before booting the trial, so the boot after a failed trial is the
 //!   active slot.
 //! - **ARETE-BOOT is read-only** from boot on (fstab); a grubenv write
 //!   remounts it read-write for the write alone.
-//! - **One at a time.** arete-upgrade's commands and arete-reinstall's
-//!   grubenv write hold an flock on `/run/arete-upgrade.lock`.
+//! - **One at a time.** arete-upgrade's commands and arete-reinstall
+//!   hold an flock on `/run/arete-upgrade.lock`.
 //! - **Never write the slot the next reboot goes to.** FILE is refused
 //!   unless the running slot is the active one, and removes `slot_try`
 //!   before it touches the other slot.
