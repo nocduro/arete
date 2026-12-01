@@ -976,6 +976,14 @@ def upgrade_refused_scenario(session):
                       not any(v.startswith("next_entry=") and v != "next_entry=" for v in session.grubenv()),
                       " ".join(session.grubenv()))
         session.shell(f"rm /mnt/config/onie-installer-{name}")
+    session.copy_from_usb("onie-installer", UPGRADE_BIN)
+    session.shell(f"mount {dev('ARETE-B')} /tmp/b")
+    code, out = session.upgrade(UPGRADE_BIN)
+    session.shell("umount /tmp/b")
+    session.check("a good image is refused while slot B is mounted (rc 2)",
+                  code == 2 and "ARETE-B is mounted at /tmp/b" in out, f"rc={code} {out}")
+    kept = session.on_slot_b("cat /tmp/b/verify-marker")
+    session.check("mounted slot B untouched", kept == "kept", kept)
     code, out = session.upgrade("--dangerous-skip-signature /mnt/config/upgrade/other-key.bin")
     session.check("--dangerous-skip-signature stages the other key's image with a warning",
                   code == 0 and "WARNING: not checking the signature" in out and "signature not checked" in out,
