@@ -100,9 +100,7 @@ fn umount(dir: &Path) -> Result<(), StageError> {
 /// Return the device of the slot that is not running: the partition
 /// next to the one mounted at /media/root-ro (4 is slot A, 5 slot B).
 fn other_slot_device(running: Slot) -> Result<PathBuf, StageError> {
-    let mounts = Path::new("/proc/self/mounts");
-    let table = std::fs::read_to_string(mounts).context(ReadSnafu { path: mounts })?;
-    let root = table
+    let root = mount_table()?
         .lines()
         .find_map(|line| {
             let mut fields = line.split(' ');
@@ -121,14 +119,28 @@ fn other_slot_device(running: Slot) -> Result<PathBuf, StageError> {
     Ok(PathBuf::from(format!("{stem}{other}")))
 }
 
+/// Return /proc/self/mounts.
+fn mount_table() -> Result<String, StageError> {
+    let mounts = Path::new("/proc/self/mounts");
+    std::fs::read_to_string(mounts).context(ReadSnafu { path: mounts })
+}
+
 /// Return whether a filesystem is mounted at `dir`.
 fn is_mounted(dir: &Path) -> Result<bool, StageError> {
-    let mounts = Path::new("/proc/self/mounts");
-    let table = std::fs::read_to_string(mounts).context(ReadSnafu { path: mounts })?;
     let dir = dir.to_string_lossy();
-    Ok(table
+    Ok(mount_table()?
         .lines()
         .any(|line| line.split(' ').nth(1) == Some(dir.as_ref())))
+}
+
+/// Return where `device` is mounted, if anywhere.
+fn mount_point(device: &Path) -> Result<Option<String>, StageError> {
+    let device = device.to_string_lossy();
+    Ok(mount_table()?.lines().find_map(|line| {
+        let mut fields = line.split(' ');
+        let (dev, dir) = (fields.next()?, fields.next()?);
+        (dev == device).then(|| dir.to_string())
+    }))
 }
 
 /// Extract the gzipped tarball read from `tarball` into `dir`,
@@ -174,6 +186,11 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
     let _lock = lock()?;
     let image = image::verify(image_path, trust).context(ImageSnafu)?;
     let target = booted.slot.other();
+    let device = other_slot_device(booted.slot)?;
+    unmount_stale(Path::new(SLOT_MOUNT))?;
+    if let Some(dir) = mount_point(&device)? {
+        return SlotMountedSnafu { slot: target, dir }.fail();
+    }
     // A trial of the target that is already set goes first: the slot is
     // about to be rewritten.
     with_grubenv(|env| {
@@ -182,7 +199,6 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
         env.unset("slot_try");
         Ok(set)
     })?;
-    let device = other_slot_device(booted.slot)?;
     write_slot(&image, target, &device).map_err(|source| StageError::Erased {
         slot: target,
         source: Box::new(source),
@@ -201,7 +217,6 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
 /// Erase `target`, write the image into it, and label it last.
 fn write_slot(image: &VerifiedImage, target: Slot, device: &Path) -> Result<(), StageError> {
     let dir = Path::new(SLOT_MOUNT);
-    unmount_stale(dir)?;
     mkfs(device)?;
     // Setuid bits and device nodes stay inert while the slot is written.
     mount(device, dir, &["nosuid", "nodev"])?;
@@ -447,6 +462,9 @@ pub enum StageError {
 
     #[snafu(display("ARETE-BOOT is not mounted at /mnt/arete-boot"))]
     BootNotMounted,
+
+    #[snafu(display("{slot} is mounted at {dir}; unmount it first"))]
+    SlotMounted { slot: Slot, dir: String },
 
     #[snafu(display("another arete-upgrade is staging or activating"))]
     Busy,
