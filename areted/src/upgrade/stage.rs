@@ -199,6 +199,11 @@ pub fn upgrade(image_path: &Path, trust: Trust) -> Result<Upgraded, StageError> 
         env.unset("slot_try");
         Ok(set)
     })?;
+    // Logged first, so a run killed while writing still leaves a line.
+    let _ = log(&format!(
+        "arete-upgrade: writing build {} into {target}",
+        image.build_id
+    ));
     write_slot(&image, target, &device).map_err(|source| StageError::Erased {
         slot: target,
         source: Box::new(source),
