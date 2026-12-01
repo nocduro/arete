@@ -22,7 +22,7 @@
 #   3. Runs installer/install.sh
 #
 # The trick: this file is both a shell script AND a binary archive.
-# The shell only sees the text up to "exit 0". The tar data after
+# The shell only sees the text up to the final exit. The tar data after
 # exit_marker is invisible to the shell interpreter — it never tries
 # to parse it. The script reads its own bytes (via $0) to extract
 # that tar data using tail.
@@ -90,13 +90,11 @@ echo "OK"
 # rootfs tarball. install.sh does all the real work: partitioning,
 # formatting, extracting the OS, installing GRUB.
 
-exec installer/install.sh
-
-# exec replaces this process with install.sh, so we never reach here.
-# But just in case:
-exit 0
+rc=0
+installer/install.sh || rc=$?
+exit "$rc"
 
 # Everything below this line is the binary tar payload.
-# The shell never reaches here because of "exit 0" above.
+# The shell never reaches here because of the exit above.
 # build-installer.sh appends the tar data after this marker.
 exit_marker
