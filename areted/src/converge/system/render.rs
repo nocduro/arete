@@ -45,7 +45,7 @@ pub fn render_hosts(system: &SystemConfig) -> String {
 /// The baseline option block matches the shipped fail-safe config;
 /// bench-verified on the SN2410 (dhcpcd 10): a static address replaces
 /// a DHCP or earlier static one on reload, superseded addresses are
-/// removed, transitions settle in 6-7s (5s of ARP probing).
+/// removed.
 pub fn render_dhcpcd_conf(system: &SystemConfig) -> Option<String> {
     if system.management.is_empty() {
         return None;
@@ -67,6 +67,7 @@ pub fn render_dhcpcd_conf(system: &SystemConfig) -> Option<String> {
          hostname\n\
          slaac hwaddr\n\
          noipv4ll\n\
+         noarp\n\
          duid\n\
          persistent\n\
          option rapid_commit\n\
@@ -177,6 +178,7 @@ allowinterfaces eth0 bridge.40
 hostname
 slaac hwaddr
 noipv4ll
+noarp
 duid
 persistent
 option rapid_commit
