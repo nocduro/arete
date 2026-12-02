@@ -68,6 +68,7 @@ pub fn render_dhcpcd_conf(system: &SystemConfig) -> Option<String> {
          slaac hwaddr\n\
          noipv4ll\n\
          noarp\n\
+         nodelay\n\
          duid\n\
          persistent\n\
          option rapid_commit\n\
@@ -179,6 +180,7 @@ hostname
 slaac hwaddr
 noipv4ll
 noarp
+nodelay
 duid
 persistent
 option rapid_commit
