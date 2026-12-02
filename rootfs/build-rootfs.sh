@@ -78,6 +78,7 @@ ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 #   linux-arete  — custom kernel (vmlinuz + modules)
 #   arete-firmware — the mlxsw firmware the kernel's driver loads
 #   mkinitfs     — creates the initramfs
+#   zstd         — mkinitfs compresses the initramfs with it
 #   (CPU microcode: setup.sh builds /boot/microcode.img for the CPUs
 #    in microcode.list)
 #   (grub, grub-bios are installed by setup.sh with --no-scripts —
@@ -101,7 +102,7 @@ ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 #   areted       — web management daemon
 #
 BASE_PKGS="alpine-base"
-BOOT_PKGS="linux-arete arete-firmware mkinitfs"
+BOOT_PKGS="linux-arete arete-firmware mkinitfs zstd"
 NET_PKGS="ifupdown-ng dhcpcd openssh iproute2 iproute2-rdma mtr ethtool"
 UTIL_PKGS="nano libgcc e2fsprogs e2fsprogs-extra"
 ARETE_PKGS="areted"
