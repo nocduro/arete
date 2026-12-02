@@ -2,21 +2,31 @@
 
 # Loads the switch ASIC driver (mlxsw_spectrum) in the background, so the
 # rest of boot, sshd included, does not wait for the ASIC. Coldplug skips
-# the driver (/etc/modprobe.d/arete-asic.conf). Runs after hwdrivers, so
-# the management NICs take eth0 and up before the switch ports appear. When
-# modprobe returns, the switch ports exist and /run/arete-asic says ok
-# or failed; arete-ports waits for it. On ok it also records the
-# asic-ready event for arete-boot-time.
+# the driver (/etc/modprobe.d/arete-asic.conf). Runs before mdev and
+# hwdrivers, so the ASIC starts as early as possible; first it loads the
+# drivers of the other network devices, so the management NICs take eth0
+# and up before the switch ports appear. When modprobe returns, the
+# switch ports exist and /run/arete-asic says ok or failed; arete-ports
+# waits for it. On ok it also records the asic-ready event for
+# arete-boot-time.
 
 description="Load the switch ASIC driver in the background"
 
 depend() {
-    need hwdrivers
+    need sysfs
+    before mdev hwdrivers
     keyword -stop
 }
 
 start() {
     ebegin "Loading the switch ASIC driver in the background"
+    # PCI class 0x02 is a network controller. modprobe -b skips the
+    # blacklisted ASIC driver.
+    for dev in /sys/bus/pci/devices/*; do
+        case $(cat "$dev/class") in
+        0x02*) cat "$dev/modalias" ;;
+        esac
+    done | xargs -r modprobe -b -a 2> /dev/null
     rm -f /run/arete-asic
     (
         if modprobe mlxsw_spectrum; then
