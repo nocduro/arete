@@ -6,19 +6,31 @@ Based on [Alpine](https://alpinelinux.org) for the operating system, and a rust 
 
 ## Installation
 
+- Supported hardware: Mellanox SN2410 (Spectrum 1)
+- Install from ONIE: installer on a USB drive named `onie-installer-x86_64`, or ONIE discovery
+- Optional `arete-config.txt` on the USB drive: hostname, root password, ssh keys, management interface and addresses
+- Disk layout: ARETE-BOOT, slots A and B, ARETE-CONFIG (2 GiB); ONIE kept
+- Reinstall from a running switch: `arete-reinstall`
+
 ## Usage
 
-After installation the switch runs the `areted` web UI on the management
-interface (HTTPS on 443, HTTP redirects). Default logins:
-
-* Web UI: `admin` / `arete` — change with `cd /mnt/config/areted && areted-gen-users admin <new-password>`
-* SSH/serial: `root` / `arete` — change with `passwd`
+- Web UI: `areted` on the management interface, HTTPS on 443, HTTP redirects
+- Default logins: web `admin` / `arete`, ssh/serial `root` / `arete`
+- Changing credentials: in config.json (the root filesystem is read-only; `passwd` and `authorized_keys` do not survive a reboot)
+- What lives on `/mnt/config`, and what is lost on reboot
+- Upgrade: `arete-upgrade <file.bin>`, reboot, `arete-upgrade --confirm`
+- Unconfirmed upgrade: back to the old slot after 10 minutes, or on a watchdog reset
+- `arete-upgrade --status | --rollback | --cancel`
 
 ## Project structure
 
-* `areted` daemon for managing configuration, and running the webserver written in rust
-* onie - building the base operating system
-* packages - alpine packaging for `areted`, other packages, and custom kernel with mellanox drivers added
+- `areted/` daemon for configuration and the web UI, written in Rust
+- `netlink/` netlink crate used by areted
+- `packages/` APKBUILDs: areted, firmware, custom kernel with Mellanox drivers
+- `rootfs/` rootfs build script, setup script and overlay
+- `onie/` ONIE installer (`install.sh`, `grub.cfg`)
+- `verify/` QEMU test harness, run under real Mellanox ONIE
+- `tools/` build stage runner, platform table generator
 
 ## Building
 
@@ -30,6 +42,9 @@ apk add alpine-sdk openssl
 # Generate package signing keys (only needed once):
 abuild-keygen -a -i
 ```
+
+- Other packages needed: `just`, QEMU for `just verify`
+- Release signing key: `just release-key`
 
 The build is driven by the top-level justfile (`just` lists the recipes):
 
@@ -54,3 +69,12 @@ mv out/onie-installer-arete-x86_64-<build-id>.bin onie-installer-x86_64
 ```
 
 All build outputs go in `out/`. `just installer` skips each stage whose inputs are unchanged (a sha256 of the input files, kept in `out/v<release>/stamps/`); delete `out/arete-rootfs.tar.gz` to force a rootfs rebuild (e.g. to pick up new upstream Alpine packages).
+
+## Testing
+
+- `just check`: abuild verify, shell syntax, Python syntax, `cargo test`
+- `just verify`: install and boot in QEMU under Mellanox ONIE, upgrade and rollback scenarios (~4 min)
+
+## Releasing
+
+- See [RELEASING.md](RELEASING.md)
