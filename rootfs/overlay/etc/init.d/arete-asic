@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+
+# Loads the switch ASIC driver (mlxsw_spectrum) in the background, so the
+# rest of boot, sshd included, does not wait for the ASIC. Coldplug skips
+# the driver (/etc/modprobe.d/arete-asic.conf). Runs after hwdrivers, so
+# the management NICs take eth0 and up before the switch ports appear. When
+# modprobe returns, the switch ports exist and /run/arete-asic says ok
+# or failed; arete-ports waits for it.
+
+description="Load the switch ASIC driver in the background"
+
+depend() {
+    need hwdrivers
+    keyword -stop
+}
+
+start() {
+    ebegin "Loading the switch ASIC driver in the background"
+    rm -f /run/arete-asic
+    (
+        if modprobe mlxsw_spectrum; then result=ok; else result=failed; fi
+        echo "$result" > /run/arete-asic.tmp
+        mv /run/arete-asic.tmp /run/arete-asic
+    ) < /dev/null > /dev/null 2>&1 &
+    eend 0
+}

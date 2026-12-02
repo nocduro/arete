@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+
+description="Name the management NICs eth0, eth1, ... in PCI order"
+
+depend() {
+    need hwdrivers
+    before networking dhcpcd
+    keyword -stop
+}
+
+start() {
+    ebegin "Naming the management NICs"
+
+    # Sort by PCI bus address so the mapping is deterministic: the
+    # lowest PCI address gets eth0. This matches the physical port
+    # labeling on Mellanox switches (port 0 = onboard NIC at
+    # 0000:00:19.0, port 1 = PCIe NIC at 0000:06:00.0). Switch ports
+    # have a phys_port_name and are left to arete-ports.
+    mgmt_idx=0
+    for iface in $(
+        for i in /sys/class/net/eth*; do
+            [ -d "$i" ] || continue
+            [ -z "$(cat "$i/phys_port_name" 2>/dev/null)" ] || continue
+            pci=$(readlink "$i/device" 2>/dev/null | grep -o '[^/]*$')
+            echo "$pci $(basename "$i")"
+        done | sort | awk '{print $2}'
+    ); do
+        new_name="eth${mgmt_idx}"
+
+        if [ "$iface" != "$new_name" ]; then
+            ip link set "$iface" down 2>/dev/null
+            ip link set "$iface" name "$new_name" 2>/dev/null && \
+                einfo "  $iface -> $new_name"
+        fi
+        mgmt_idx=$((mgmt_idx + 1))
+    done
+
+    eend 0
+}

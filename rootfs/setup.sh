@@ -98,9 +98,10 @@ echo "  Root password set"
 # --- Services ---
 #
 # Runlevels:
-#   sysinit — very early: /dev, /proc, module loading, the trial timer
+#   sysinit — very early: /dev, /proc, module loading, the trial timer,
+#             the ASIC driver load in the background
 #   boot    — filesystem, clock, networking basics
-#   default — user services: sshd, areted
+#   default — user services: sshd, the switch ports, areted
 #
 # dhcpcd runs as a boot service and owns management addressing —
 # static and dynamic, both families — plus resolv.conf via its hook.
@@ -114,16 +115,16 @@ echo "  Root password set"
 # arete-config runs before hostname, networking and dhcpcd so a
 # config file dropped on the config partition takes effect the same
 # boot.
-for svc in arete-trial devfs dmesg hwdrivers mdev; do
+for svc in arete-asic arete-trial devfs dmesg hwdrivers mdev; do
     rc-update -q add "$svc" sysinit || true
 done
-for svc in arete-config arete-ports bootmisc dhcpcd hostname modules networking sysctl syslog watchdog; do
+for svc in arete-config arete-mgmt bootmisc dhcpcd hostname modules networking sysctl syslog watchdog; do
     rc-update -q add "$svc" boot || true
 done
-for svc in sshd arete-status areted; do
+for svc in sshd arete-ports arete-status areted; do
     rc-update -q add "$svc" default || true
 done
-echo "  Services enabled: sshd, networking, dhcpcd, arete-config, arete-ports, arete-status, areted, arete-trial, watchdog"
+echo "  Services enabled: sshd, networking, dhcpcd, arete-config, arete-asic, arete-mgmt, arete-ports, arete-status, areted, arete-trial, watchdog"
 
 # --- SSH ---
 # Delete host keys so each switch generates unique keys on first

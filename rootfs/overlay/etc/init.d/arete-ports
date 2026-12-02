@@ -1,60 +1,43 @@
 #!/sbin/openrc-run
 
-description="Rename network interfaces (swpN for switch ports, ethN for management)"
+# Waits for arete-asic to finish loading the ASIC driver, then names the
+# switch ports swpN. Runs after sshd, so ssh is up while the ASIC starts.
+# The wait has no time limit: a probe that flashes the ASIC firmware
+# takes minutes.
+
+description="Wait for the switch ASIC and name the switch ports swpN"
 
 depend() {
-    need hwdrivers
-    before networking
+    need arete-asic
+    after sshd
     keyword -stop
 }
 
 start() {
-    ebegin "Renaming network interfaces"
+    ebegin "Waiting for the switch ASIC driver"
+    while [ ! -e /run/arete-asic ]; do
+        sleep 0.1
+    done
+    result=$(cat /run/arete-asic)
+    [ "$result" = ok ]
+    eend $? "modprobe mlxsw_spectrum $result"
 
-    # Phase 1: Rename switch ports to swpN.
-    # The mlxsw driver exposes phys_port_name (e.g. "p1", "p33")
-    # for Spectrum ASIC ports. Management NICs don't have it.
-    # We use the physical port number directly so swpN matches
-    # the front panel label.
+    ebegin "Naming the switch ports"
+    # The mlxsw driver exposes phys_port_name (e.g. "p1", "p33") for
+    # Spectrum ASIC ports. Management NICs don't have it. We use the
+    # physical port number directly so swpN matches the front panel
+    # label.
     for iface in /sys/class/net/eth*; do
         [ -d "$iface" ] || continue
-        name=$(basename "$iface")
-        ppn_file="$iface/phys_port_name"
-        [ -f "$ppn_file" ] || continue
+        ppn=$(cat "$iface/phys_port_name" 2>/dev/null) || continue
+        [ -n "$ppn" ] || continue
 
-        port_num=$(cat "$ppn_file" | sed 's/^p//')
-        new_name="swp${port_num}"
+        name=$(basename "$iface")
+        new_name="swp${ppn#p}"
 
         ip link set "$name" down 2>/dev/null
         ip link set "$name" name "$new_name" 2>/dev/null && \
             einfo "  $name -> $new_name"
-    done
-
-    # Phase 2: Rename remaining ethN interfaces (management ports)
-    # to eth0, eth1, etc. After phase 1, only management ports
-    # still have ethN names — but they may have high numbers
-    # (e.g. eth56, eth57) from kernel probe order.
-    #
-    # Sort by PCI bus address so the mapping is deterministic:
-    # the lowest PCI address gets eth0. This matches the physical
-    # port labeling on Mellanox switches (port 0 = onboard NIC
-    # at 0000:00:19.0, port 1 = PCIe NIC at 0000:06:00.0).
-    mgmt_idx=0
-    for iface in $(
-        for i in /sys/class/net/eth*; do
-            [ -d "$i" ] || continue
-            pci=$(readlink "$i/device" 2>/dev/null | grep -o '[^/]*$')
-            echo "$pci $(basename "$i")"
-        done | sort | awk '{print $2}'
-    ); do
-        new_name="eth${mgmt_idx}"
-
-        if [ "$iface" != "$new_name" ]; then
-            ip link set "$iface" down 2>/dev/null
-            ip link set "$iface" name "$new_name" 2>/dev/null && \
-                einfo "  $iface -> $new_name"
-        fi
-        mgmt_idx=$((mgmt_idx + 1))
     done
 
     eend 0
