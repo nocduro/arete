@@ -463,7 +463,8 @@ class Session:
             f.write(boot_time + "\n\n")
         self.check("arete-boot-time reports every stage",
                    all(f" {stage}\n" in boot_time + "\n"
-                       for stage in ("kernel", "initramfs", "root-mounted", "arete-config", "areted", "boot-done")),
+                       for stage in ("kernel", "initramfs", "root-mounted", "arete-config", "areted", "boot-done",
+                                     "ssh-ready")),
                    boot_time)
 
         answered, detail = False, ""

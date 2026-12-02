@@ -11,6 +11,10 @@
 #     a time, so a service takes until the next one starts
 #   - the end of boot, when the login prompt appears: inittab runs
 #     `arete-boot-time --mark` after the default runlevel
+#   - events that happen alongside the services, such as the management
+#     port's link and addresses (a dhcpcd hook); only the first of each
+#     counts, and they do not end a service
+#   - ssh-ready: sshd has started and the management port has an address
 #
 # Everything comes from this boot's memory; nothing is kept.
 
@@ -59,13 +63,30 @@ before_kernel() {
     [ -z "$t" ] || echo "$t - root-mounted"
     [ ! -r "$log" ] || cat "$log"
 } | sort -n -k 1,1 | awk '
-    # Each line: uptime, runlevel (- for none), stage name. A stage lasts
-    # until the next line.
-    { at[NR] = $1; level[NR] = $2; name[NR] = $3 }
+    # Each line: uptime, runlevel (- for none, event for an event), name.
+    # Adds ssh-ready: the later of sshd finishing its start (the next
+    # stage starting) and the first management address.
+    { print; at[NR] = $1; level[NR] = $2; name[NR] = $3 }
+    $2 == "event" && $3 ~ /^mgmt-(ipv4|ipv6|static)$/ && addr == "" { addr = $1 }
+    END {
+        for (i = 1; i <= NR; i++)
+            if (name[i] == "sshd" && level[i] != "event") s = i
+        if (!s || addr == "") exit
+        for (j = s + 1; j <= NR && level[j] == "event"; j++) ;
+        if (j > NR) exit
+        printf "%s event ssh-ready\n", (addr + 0 > at[j] + 0) ? addr : at[j]
+    }' | sort -n -k 1,1 | awk '
+    # A stage lasts until the next stage starts; events take no time.
+    $2 == "event" && seen[$3]++ { next }
+    { n++; at[n] = $1; level[n] = $2; name[n] = $3 }
     END {
         printf "%8s %7s  %-8s %s\n", "at", "takes", "level", "stage"
-        for (i = 1; i <= NR; i++) {
-            takes = (i < NR) ? sprintf("%7.2f", at[i + 1] - at[i]) : sprintf("%7s", "")
-            printf "%8.2f %s  %-8s %s\n", at[i], takes, level[i], name[i]
+        for (i = 1; i <= n; i++) {
+            takes = ""
+            if (level[i] != "event") {
+                for (j = i + 1; j <= n && level[j] == "event"; j++) ;
+                if (j <= n) takes = sprintf("%.2f", at[j] - at[i])
+            }
+            printf "%8.2f %7s  %-8s %s\n", at[i], takes, level[i], name[i]
         }
     }'

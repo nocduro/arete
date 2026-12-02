@@ -1,0 +1,14 @@
+# Records when the management port first gets its link and each kind of
+# address, for arete-boot-time. dhcpcd sources this file for every event.
+case "$reason" in
+CARRIER) _arete_event=mgmt-link ;;
+BOUND|REBOOT) _arete_event=mgmt-ipv4 ;;
+BOUND6|REBOOT6|ROUTERADVERT) _arete_event=mgmt-ipv6 ;;
+STATIC) _arete_event=mgmt-static ;;
+*) _arete_event= ;;
+esac
+if [ -n "$_arete_event" ] && ! grep -qs " $_arete_event\$" /run/arete-boot-time \
+	&& read -r _arete_up _ < /proc/uptime; then
+	echo "$_arete_up event $_arete_event" >> /run/arete-boot-time
+fi
+unset _arete_event _arete_up
