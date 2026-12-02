@@ -458,14 +458,19 @@ class Session:
         self.check("only the expected services failed", failed <= expected, " ".join(sorted(failed)))
         status = self.shell("rc-service arete-config status 2>&1")
         self.check("arete-config ran this boot", "started" in status, status)
-        boot_time = self.shell("arete-boot-time")
+        # Retried: ssh-ready waits for eth0's first address.
+        stages = ("kernel", "initramfs", "root-mounted", "arete-config", "areted", "boot-done",
+                  "ssh-ready", "dataplane-applied")
+        deadline = time.monotonic() + 60
+        while True:
+            boot_time = self.shell("arete-boot-time")
+            complete = all(f" {stage}\n" in boot_time + "\n" for stage in stages)
+            if complete or time.monotonic() > deadline:
+                break
+            time.sleep(2)
         with open(os.path.join(self.run_dir, "boot-time.txt"), "a") as f:
             f.write(boot_time + "\n\n")
-        self.check("arete-boot-time reports every stage",
-                   all(f" {stage}\n" in boot_time + "\n"
-                       for stage in ("kernel", "initramfs", "root-mounted", "arete-config", "areted", "boot-done",
-                                     "ssh-ready", "dataplane-applied")),
-                   boot_time)
+        self.check("arete-boot-time reports every stage", complete, boot_time)
 
         answered, detail = False, ""
         deadline = time.monotonic() + (60 if areted else 0)
