@@ -78,6 +78,8 @@ ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 #   linux-arete  — custom kernel (vmlinuz + modules)
 #   arete-firmware — the mlxsw firmware the kernel's driver loads
 #   mkinitfs     — creates the initramfs
+#   (CPU microcode: setup.sh builds /boot/microcode.img for the CPUs
+#    in microcode.list)
 #   (grub, grub-bios are installed by setup.sh with --no-scripts —
 #    grub's trigger runs grub-probe, which needs a real block device)
 #
@@ -99,7 +101,7 @@ ALPINE_MIRROR="http://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}"
 #   areted       — web management daemon
 #
 BASE_PKGS="alpine-base"
-BOOT_PKGS="linux-arete arete-firmware mkinitfs intel-ucode"
+BOOT_PKGS="linux-arete arete-firmware mkinitfs"
 NET_PKGS="ifupdown-ng dhcpcd openssh iproute2 iproute2-rdma mtr ethtool"
 UTIL_PKGS="nano libgcc e2fsprogs e2fsprogs-extra"
 ARETE_PKGS="areted"
@@ -197,11 +199,12 @@ for d in dev sys; do
 done
 cp /etc/resolv.conf "$work_dir/etc/resolv.conf"
 cp "$script_dir/setup.sh" "$work_dir/tmp/setup.sh"
+cp "$script_dir/microcode.list" "$work_dir/tmp/microcode.list"
 chroot "$work_dir" /bin/sh /tmp/setup.sh "$root_hash" "$ALPINE_MIRROR" "$build_id"
 unmount_all
 
 # --- Clean up and pack ---
-rm -f "${root_dir:?}/tmp/setup.sh" "${root_dir:?}/etc/resolv.conf"
+rm -f "${root_dir:?}/tmp/setup.sh" "${root_dir:?}/tmp/microcode.list" "${root_dir:?}/etc/resolv.conf"
 rm -rf "${root_dir:?}"/dev/* "${root_dir:?}"/var/cache/apk/*
 for dir in /home /media/cdrom /media/floppy /media/usb /srv \
         /usr/local/bin /usr/local/lib /usr/local/share; do

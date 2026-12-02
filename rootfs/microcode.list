@@ -1,0 +1,41 @@
+# CPUs whose microcode goes into the image (/boot/microcode.img).
+#
+# setup.sh keeps only these entries from Alpine's intel-ucode and
+# linux-firmware-amd-ucode packages; together they hold every CPU and
+# weigh over 15 MB. A CPU missing here still boots: it keeps the
+# microcode its BIOS loaded. The build fails if a line matches nothing.
+#
+# The CPU sits on a COM Express module, and some switches ship with
+# more than one kind. The CPU types are hw-mgmt's
+# (github.com/Mellanox/hw-mgmt, usr/usr/bin/hw-management-helpers.sh,
+# cpu_type = family + model).
+#
+# intel <family>-<model>  in hex, as in Intel's microcode file names
+# amd   <family>          in hex; AMD ships one file per family
+
+# Ivy Bridge (hw-mgmt IVB_CPU), mostly Spectrum-1 switches.
+# SN2410: Celeron 1047UE, family 6 model 58 stepping 9 (checked on the switch).
+intel 06-3a
+
+# Atom Rangeley (hw-mgmt RNG_CPU), mostly Spectrum-1 switches.
+intel 06-4d
+
+# Broadwell-DE (hw-mgmt BDW_CPU), mostly Spectrum-2 and -3 switches
+# (hw-mgmt names MSN3700 and MSN3700C).
+intel 06-56
+
+# Coffee Lake (hw-mgmt CFL_CPU). Replaces Broadwell-DE on some switches,
+# e.g. the SN3700.
+intel 06-9e
+
+# Denverton (hw-mgmt DNV_CPU).
+intel 06-5f
+
+# AMD EPYC Embedded 3000, "Snowy Owl" (hw-mgmt AMD_SNW_CPU, family 0x17).
+amd 17
+
+# AMD V3000 (hw-mgmt AMD_V3000_CPU, family 0x19).
+amd 19
+
+# AMD "FireRange" (hw-mgmt AMD_FRNG_CPU, family 0x1a).
+amd 1a

@@ -16,7 +16,7 @@ export TIMINGS := out / "timings"
 
 kernel_inputs := "packages/linux-arete/APKBUILD packages/linux-arete/arete.x86_64.config packages/linux-arete/check-config.sh"
 areted_inputs := "packages/areted areted/Cargo.toml areted/Cargo.lock areted/build.rs areted/src areted/static keys netlink/Cargo.toml netlink/src"
-rootfs_inputs := "rootfs/build-rootfs.sh rootfs/setup.sh rootfs/overlay ALPINE_VERSION"
+rootfs_inputs := "rootfs/build-rootfs.sh rootfs/setup.sh rootfs/microcode.list rootfs/overlay ALPINE_VERSION"
 onie_inputs := "onie/build-installer.sh onie/install.sh onie/grub.cfg"
 
 default:

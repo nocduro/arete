@@ -59,6 +59,65 @@ for f in /boot/vmlinuz-arete /boot/initramfs-arete; do
 done
 echo "  Initramfs: initramfs-arete ($kernel_ver)"
 
+# --- CPU microcode ---
+# /boot/microcode.img is the cpio the kernel loads CPU microcode from
+# at boot: the entries for the CPUs in /tmp/microcode.list (copied by
+# build-rootfs.sh) and nothing else. The packages it is cut from hold
+# every CPU, so they are removed again.
+apk add --no-cache --no-scripts --virtual .microcode \
+    intel-ucode linux-firmware-amd-ucode iucode-tool > /dev/null
+ucode_dir=/tmp/microcode/kernel/x86/microcode
+mkdir -p "$ucode_dir"
+intel_sigs=$(iucode_tool -tr -l /boot/intel-ucode.img 2>/dev/null \
+    | sed -n 's/.* sig \(0x[0-9a-f]*\),.*/\1/p' | sort -u)
+selected=""   # iucode_tool arguments: -s <signature> for each entry kept
+while read -r vendor cpu _; do
+    case "$vendor" in
+    "" | "#"*)
+        continue
+        ;;
+    intel)
+        # A signature packs family and model: family in bits 8-11 (plus
+        # bits 20-27 when it is 0xf), model in bits 4-7 and 16-19.
+        found=""
+        for sig in $intel_sigs; do
+            family=$(( (sig >> 8) & 0xf ))
+            [ "$family" -ne 15 ] || family=$(( family + ((sig >> 20) & 0xff) ))
+            model=$(( ((sig >> 4) & 0xf) | (((sig >> 16) & 0xf) << 4) ))
+            if [ "$(printf '%02x-%02x' "$family" "$model")" = "$cpu" ]; then
+                found="$found -s $sig"
+            fi
+        done
+        if [ -z "$found" ]; then
+            echo "ERROR: microcode.list: no Intel microcode for $cpu" >&2
+            exit 1
+        fi
+        selected="$selected$found"
+        ;;
+    amd)
+        f="/lib/firmware/amd-ucode/microcode_amd_fam${cpu}h.bin"
+        if [ ! -f "$f" ]; then
+            echo "ERROR: microcode.list: no AMD microcode for family $cpu" >&2
+            exit 1
+        fi
+        cat "$f" >> "$ucode_dir/AuthenticAMD.bin"
+        ;;
+    *)
+        echo "ERROR: microcode.list: unknown vendor '$vendor'" >&2
+        exit 1
+        ;;
+    esac
+done < /tmp/microcode.list
+if [ -n "$selected" ]; then
+    # shellcheck disable=SC2086
+    iucode_tool -tr -q $selected --write-to="$ucode_dir/GenuineIntel.bin" /boot/intel-ucode.img
+fi
+# The kernel looks for kernel/x86/microcode/<vendor>.bin: no ./ prefix.
+( cd /tmp/microcode && find kernel | cpio -o -H newc 2> /dev/null ) > /boot/microcode.img
+apk del --no-scripts .microcode > /dev/null
+rm -rf /tmp/microcode
+echo "  Microcode: $(wc -c < /boot/microcode.img) bytes for the CPUs in microcode.list"
+
 # --- Firmware completeness check ---
 # arete-firmware ships only the blobs the mlxsw driver declares,
 # and the two packages are versioned independently. This is the

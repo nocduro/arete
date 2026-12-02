@@ -584,7 +584,7 @@ echo "GRUB $(chroot "$rootfs_mnt" grub-install --version | awk '{print $NF}') in
 
 echo "Writing GRUB configuration..."
 
-for f in boot/slot.cfg boot/vmlinuz-arete boot/initramfs-arete boot/intel-ucode.img; do
+for f in boot/slot.cfg boot/vmlinuz-arete boot/initramfs-arete boot/microcode.img; do
     if [ ! -f "$rootfs_mnt/$f" ]; then
         echo "ERROR: /$f not found in the rootfs" >&2
         exit 1

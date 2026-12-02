@@ -772,14 +772,9 @@ def apk_scenario(session):
     """apk writes to /boot leave grub.cfg alone, and apk changes vanish on reboot."""
     session.boot_checks()
     grub_cfg = session.on_boot_partition("md5sum /mnt/arete-boot/grub/grub.cfg")
-    # Upgrade when the mirror has a newer intel-ucode; otherwise reinstall
-    # the current one. An image's own version eventually leaves the
-    # mirror, so "fix" alone stops writing /boot as the image ages.
-    fixed = session.shell("out=$(apk --no-progress upgrade intel-ucode 2>&1); echo \"$out\";"
-                          " case \"$out\" in *Upgrading*) ;;"
-                          " *) apk --no-progress fix intel-ucode 2>&1 ;; esac; echo rc=$?",
-                          timeout=300)
-    session.check("apk rewrites intel-ucode in /boot", fixed.endswith("rc=0"),
+    # The image does not ship intel-ucode, which writes into /boot.
+    fixed = session.shell("apk --no-progress add intel-ucode 2>&1; echo rc=$?", timeout=300)
+    session.check("apk writes intel-ucode into /boot", fixed.endswith("rc=0"),
                   fixed.splitlines()[-1] if fixed else "")
     session.check("grub's trigger ran and left grub.cfg on ARETE-BOOT alone",
                   re.search(r"Executing grub-\S+\.trigger", fixed) is not None
