@@ -26,19 +26,13 @@ start() {
     # The mlxsw driver exposes phys_port_name (e.g. "p1", "p33") for
     # Spectrum ASIC ports. Management NICs don't have it. We use the
     # physical port number directly so swpN matches the front panel
-    # label.
+    # label. One ip process renames every port.
     for iface in /sys/class/net/eth*; do
-        [ -d "$iface" ] || continue
-        ppn=$(cat "$iface/phys_port_name" 2>/dev/null) || continue
+        { read -r ppn < "$iface/phys_port_name"; } 2> /dev/null || continue
         [ -n "$ppn" ] || continue
-
-        name=$(basename "$iface")
-        new_name="swp${ppn#p}"
-
-        ip link set "$name" down 2>/dev/null
-        ip link set "$name" name "$new_name" 2>/dev/null && \
-            einfo "  $name -> $new_name"
-    done
-
-    eend 0
+        name=${iface##*/}
+        echo "link set dev $name down"
+        echo "link set dev $name name swp${ppn#p}"
+    done | ip -force -batch -
+    eend $?
 }
