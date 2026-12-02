@@ -1,0 +1,71 @@
+#!/bin/sh
+
+# Prints how long this boot took, stage by stage, as seconds since the
+# kernel started:
+#   - before the kernel (firmware and GRUB), from the CPU's time stamp
+#     counter, which starts at zero on reset
+#   - the kernel until it runs the initramfs, and the root mount, from
+#     dmesg
+#   - each OpenRC service, from /run/arete-boot-time (written by
+#     /etc/rc.conf.d/arete-boot-time.conf); boot starts services one at
+#     a time, so a service takes until the next one starts
+#   - the end of boot, when the login prompt appears: inittab runs
+#     `arete-boot-time --mark` after the default runlevel
+#
+# Everything comes from this boot's memory; nothing is kept.
+
+set -eu
+
+log=/run/arete-boot-time
+
+if [ "${1:-}" = --mark ]; then
+    read -r up _ < /proc/uptime
+    echo "$up - boot-done" >> "$log"
+    exit 0
+fi
+
+kmsg=$(dmesg)
+
+# Print the dmesg time of the first line matching $1.
+kernel_time() {
+    printf '%s\n' "$kmsg" | awk -v re="$1" '
+        $0 ~ re { sub(/^\[ */, ""); sub(/\].*/, ""); print; exit }'
+}
+
+# Print the seconds between reset and the kernel's start, from the time
+# stamp counter and its frequency in dmesg; nothing if either is missing.
+before_kernel() {
+    mhz=$(printf '%s\n' "$kmsg" | sed -n \
+        -e 's/.*tsc: Refined TSC clocksource calibration: \([0-9.]*\) MHz.*/\1/p' \
+        -e 's/.*tsc: Detected \([0-9.]*\) MHz processor.*/\1/p' | tail -n 1)
+    [ -n "$mhz" ] || return 0
+    modprobe -q msr 2>/dev/null || true
+    [ -r /dev/cpu/0/msr ] || return 0
+    # MSR 0x10 is the time stamp counter: 8 bytes at offset 16.
+    tsc=$(dd if=/dev/cpu/0/msr bs=8 skip=2 count=1 2>/dev/null | od -An -tu8 | tr -d ' ')
+    read -r up _ < /proc/uptime
+    [ -n "$tsc" ] || return 0
+    awk -v tsc="$tsc" -v mhz="$mhz" -v up="$up" \
+        'BEGIN { printf "%.2f\n", tsc / (mhz * 1e6) - up }'
+}
+
+{
+    pre=$(before_kernel)
+    [ -z "$pre" ] || echo "-$pre - firmware+grub"
+    echo "0.00 - kernel"
+    t=$(kernel_time 'Run /init as init process')
+    [ -z "$t" ] || echo "$t - initramfs"
+    t=$(kernel_time 'EXT4-fs .*: mounted filesystem.* ro ')
+    [ -z "$t" ] || echo "$t - root-mounted"
+    [ ! -r "$log" ] || cat "$log"
+} | sort -n -k 1,1 | awk '
+    # Each line: uptime, runlevel (- for none), stage name. A stage lasts
+    # until the next line.
+    { at[NR] = $1; level[NR] = $2; name[NR] = $3 }
+    END {
+        printf "%8s %7s  %-8s %s\n", "at", "takes", "level", "stage"
+        for (i = 1; i <= NR; i++) {
+            takes = (i < NR) ? sprintf("%7.2f", at[i + 1] - at[i]) : sprintf("%7s", "")
+            printf "%8.2f %s  %-8s %s\n", at[i], takes, level[i], name[i]
+        }
+    }'

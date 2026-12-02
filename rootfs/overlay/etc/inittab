@@ -5,6 +5,7 @@
 ::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default
+::wait:/usr/sbin/arete-boot-time --mark
 
 ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100
 
