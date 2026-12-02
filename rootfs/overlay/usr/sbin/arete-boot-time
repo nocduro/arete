@@ -14,7 +14,8 @@
 #   - events that happen alongside the services, such as the management
 #     port's link and addresses (a dhcpcd hook); only the first of each
 #     counts, and they do not end a service
-#   - ssh-ready: sshd has started and the management port has an address
+#   - ssh-ready-ipv4 and ssh-ready-ipv6: sshd has started and the
+#     management port has an address of that IP version
 #
 # Everything comes from this boot's memory; nothing is kept.
 
@@ -64,17 +65,22 @@ before_kernel() {
     [ ! -r "$log" ] || cat "$log"
 } | sort -n -k 1,1 | awk '
     # Each line: uptime, runlevel (- for none, event for an event), name.
-    # Adds ssh-ready: the later of sshd finishing its start (the next
-    # stage starting) and the first management address.
+    # Adds ssh-ready-ipvN: the later of sshd finishing its start (the
+    # next stage starting) and the first management address of that
+    # version.
     { print; at[NR] = $1; level[NR] = $2; name[NR] = $3 }
-    $2 == "event" && $3 ~ /^mgmt-(ipv4|ipv6|static)$/ && addr == "" { addr = $1 }
+    $2 == "event" && $3 ~ /^mgmt-ipv[46]$/ && !($3 in addr) { addr[$3] = $1 }
     END {
         for (i = 1; i <= NR; i++)
             if (name[i] == "sshd" && level[i] != "event") s = i
-        if (!s || addr == "") exit
+        if (!s) exit
         for (j = s + 1; j <= NR && level[j] == "event"; j++) ;
         if (j > NR) exit
-        printf "%s event ssh-ready\n", (addr + 0 > at[j] + 0) ? addr : at[j]
+        for (v = 4; v <= 6; v += 2) {
+            if (!(("mgmt-ipv" v) in addr)) continue
+            a = addr["mgmt-ipv" v]
+            printf "%s event ssh-ready-ipv%d\n", (a + 0 > at[j] + 0) ? a : at[j], v
+        }
     }' | sort -n -k 1,1 | awk '
     # A stage lasts until the next stage starts; events take no time.
     $2 == "event" && seen[$3]++ { next }

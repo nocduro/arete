@@ -458,9 +458,9 @@ class Session:
         self.check("only the expected services failed", failed <= expected, " ".join(sorted(failed)))
         status = self.shell("rc-service arete-config status 2>&1")
         self.check("arete-config ran this boot", "started" in status, status)
-        # Retried: ssh-ready waits for eth0's first address.
+        # Retried: ssh-ready-ipv4 and -ipv6 wait for eth0's addresses.
         stages = ("kernel", "initramfs", "root-mounted", "arete-config", "areted", "boot-done",
-                  "ssh-ready", "asic-ready") + (("dataplane-applied",) if areted else ())
+                  "ssh-ready-ipv4", "ssh-ready-ipv6", "asic-ready") + (("dataplane-applied",) if areted else ())
         deadline = time.monotonic() + 60
         while True:
             boot_time = self.shell("arete-boot-time")

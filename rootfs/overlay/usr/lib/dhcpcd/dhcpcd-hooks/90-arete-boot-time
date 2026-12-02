@@ -1,10 +1,10 @@
 # Records when the management port first gets its link and each kind of
 # address, for arete-boot-time. dhcpcd sources this file for every event.
+# STATIC is a static IPv4 address; a static IPv6 address has no event.
 case "$reason" in
 CARRIER) _arete_event=mgmt-link ;;
-BOUND|REBOOT) _arete_event=mgmt-ipv4 ;;
+BOUND|REBOOT|STATIC) _arete_event=mgmt-ipv4 ;;
 BOUND6|REBOOT6|ROUTERADVERT) _arete_event=mgmt-ipv6 ;;
-STATIC) _arete_event=mgmt-static ;;
 *) _arete_event= ;;
 esac
 if [ -n "$_arete_event" ] && ! grep -qs " $_arete_event\$" /run/arete-boot-time \
