@@ -5,7 +5,8 @@
 # the driver (/etc/modprobe.d/arete-asic.conf). Runs after hwdrivers, so
 # the management NICs take eth0 and up before the switch ports appear. When
 # modprobe returns, the switch ports exist and /run/arete-asic says ok
-# or failed; arete-ports waits for it.
+# or failed; arete-ports waits for it. On ok it also records the
+# asic-ready event for arete-boot-time.
 
 description="Load the switch ASIC driver in the background"
 
@@ -18,7 +19,13 @@ start() {
     ebegin "Loading the switch ASIC driver in the background"
     rm -f /run/arete-asic
     (
-        if modprobe mlxsw_spectrum; then result=ok; else result=failed; fi
+        if modprobe mlxsw_spectrum; then
+            result=ok
+            read -r up _ < /proc/uptime
+            echo "$up event asic-ready" >> /run/arete-boot-time
+        else
+            result=failed
+        fi
         echo "$result" > /run/arete-asic.tmp
         mv /run/arete-asic.tmp /run/arete-asic
     ) < /dev/null > /dev/null 2>&1 &

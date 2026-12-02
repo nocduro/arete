@@ -460,7 +460,7 @@ class Session:
         self.check("arete-config ran this boot", "started" in status, status)
         # Retried: ssh-ready waits for eth0's first address.
         stages = ("kernel", "initramfs", "root-mounted", "arete-config", "areted", "boot-done",
-                  "ssh-ready", "dataplane-applied")
+                  "ssh-ready", "dataplane-applied", "asic-ready")
         deadline = time.monotonic() + 60
         while True:
             boot_time = self.shell("arete-boot-time")
