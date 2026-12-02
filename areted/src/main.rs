@@ -9,7 +9,7 @@ use salvo_compression::{Compression, CompressionLevel};
 use areted::auth::{self, AuthGuard};
 use areted::config::{self, Config, ConfigStore};
 use areted::state::{self, ConfigReader, InjectState, SharedSwitch, Switch};
-use areted::{hwmon, mdns, pages, tcp, telemetry, tls};
+use areted::{boot_time, hwmon, mdns, pages, tcp, telemetry, tls};
 
 /// The daemon runs with /mnt/config/areted, on the config partition, as
 /// its working directory; the whole config lives in this one file.
@@ -130,10 +130,14 @@ async fn main() {
     let mut kernel = state::KernelApply::new(netlink_arena::Netlink::new().expect("netlink init"));
     // Converge the box to the running config. A config that manages
     // nothing converges trivially, so this is safe to run unconditionally.
-    if let Err(e) = store.reapply(&mut kernel) {
-        tracing::error!("startup apply failed: {e}");
+    match store.reapply(&mut kernel) {
+        Ok(_) if manage_dataplane => boot_time::mark("dataplane-applied"),
+        Ok(_) => {}
+        Err(e) => tracing::error!("startup apply failed: {e}"),
     }
-    if !manage_dataplane {
+    if manage_dataplane {
+        boot_time::mark_first_port_up();
+    } else {
         tracing::info!("manage_dataplane disabled; kernel network state will not be touched");
     }
 

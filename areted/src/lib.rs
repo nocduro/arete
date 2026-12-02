@@ -6,6 +6,7 @@
 //! handling with different guarantees.
 
 pub mod auth;
+pub mod boot_time;
 pub mod config;
 pub mod converge;
 pub mod hwmon;
