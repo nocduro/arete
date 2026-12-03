@@ -74,7 +74,10 @@ mod tests {
     #[test]
     fn local_paths_are_kept() {
         assert_eq!(safe_redirect(Some("/interfaces")), "/interfaces");
-        assert_eq!(safe_redirect(Some("/settings?tab=system")), "/settings?tab=system");
+        assert_eq!(
+            safe_redirect(Some("/settings?tab=system")),
+            "/settings?tab=system"
+        );
         assert_eq!(safe_redirect(None), "/");
     }
 

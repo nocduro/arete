@@ -97,7 +97,10 @@ fn main() -> ExitCode {
             Err(source) => Err(StageError::Image { source }),
         },
         Mode::Upgrade(file) => {
-            println!("Checking {} and writing it into the other slot...", file.display());
+            println!(
+                "Checking {} and writing it into the other slot...",
+                file.display()
+            );
             stage::upgrade(&file, trust(&keys, &file, skip)).map(|up| {
                 format!(
                     "wrote build {} ({}) into {}; the next boot tries it once",
@@ -107,10 +110,12 @@ fn main() -> ExitCode {
                 )
             })
         }
-        Mode::Confirm => stage::confirm()
-            .map(|slot| format!("kept {slot}: it is the active slot now")),
-        Mode::Rollback => stage::rollback()
-            .map(|slot| format!("the next boot tries the image in {slot} once")),
+        Mode::Confirm => {
+            stage::confirm().map(|slot| format!("kept {slot}: it is the active slot now"))
+        }
+        Mode::Rollback => {
+            stage::rollback().map(|slot| format!("the next boot tries the image in {slot} once"))
+        }
         Mode::Cancel => stage::cancel().map(|armed| {
             if armed {
                 "the next boot no longer tries the other slot".into()

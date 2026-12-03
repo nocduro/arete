@@ -274,7 +274,8 @@ pub fn confirm() -> Result<Slot, StageError> {
         matches!(state, State::Unconfirmed { .. }),
         NothingToConfirmSnafu { state }
     );
-    env.set("slot_active", booted.slot.name()).context(GrubEnvSnafu)?;
+    env.set("slot_active", booted.slot.name())
+        .context(GrubEnvSnafu)?;
     env.unset("slot_try");
     write_grubenv(&env)?;
     // The slot is active now, so a trial timer that still fires reboots into it.
@@ -295,7 +296,11 @@ fn arm(booted: Booted, target: Slot) -> Result<(), StageError> {
 
 /// Return the state, or refuse `action` unless the running slot is the
 /// active one.
-fn require_active(booted: Booted, env: &grubenv::GrubEnv, action: &'static str) -> Result<State, StageError> {
+fn require_active(
+    booted: Booted,
+    env: &grubenv::GrubEnv,
+    action: &'static str,
+) -> Result<State, StageError> {
     match slot::derive(booted, env) {
         state @ (State::Steady { .. } | State::Armed { .. }) => Ok(state),
         state => WrongStateSnafu { action, state }.fail(),

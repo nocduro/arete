@@ -116,7 +116,10 @@ impl fmt::Display for State {
         match self {
             State::Steady { active } => write!(f, "steady on {active}"),
             State::Armed { active, target } => {
-                write!(f, "armed: running {active}, the next boot tries {target} once")
+                write!(
+                    f,
+                    "armed: running {active}, the next boot tries {target} once"
+                )
             }
             State::Unconfirmed { active, booted } => write!(
                 f,
@@ -184,11 +187,21 @@ mod tests {
                         let mut vars = Vec::new();
                         vars.extend(active.map(|v| ("slot_active", v)));
                         vars.extend(try_.map(|v| ("slot_try", v)));
-                        let active = if active == Some("b") { Slot::B } else { Slot::A };
+                        let active = if active == Some("b") {
+                            Slot::B
+                        } else {
+                            Slot::A
+                        };
                         let expected = if slot != active {
-                            State::Unconfirmed { active, booted: slot }
+                            State::Unconfirmed {
+                                active,
+                                booted: slot,
+                            }
                         } else if try_.and_then(Slot::from_name) == Some(active.other()) {
-                            State::Armed { active, target: active.other() }
+                            State::Armed {
+                                active,
+                                target: active.other(),
+                            }
                         } else {
                             State::Steady { active }
                         };

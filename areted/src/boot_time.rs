@@ -50,7 +50,10 @@ fn any_port_up() -> bool {
         return false;
     };
     dir.flatten().any(|entry| {
-        entry.file_name().to_str().is_some_and(|n| n.starts_with("swp"))
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with("swp"))
             && std::fs::read_to_string(entry.path().join("operstate"))
                 .is_ok_and(|s| s.trim() == "up")
     })
