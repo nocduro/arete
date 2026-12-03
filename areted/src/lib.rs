@@ -9,6 +9,7 @@ pub mod auth;
 pub mod boot_time;
 pub mod config;
 pub mod converge;
+pub mod facts;
 pub mod hwmon;
 pub mod interface;
 pub mod mdns;

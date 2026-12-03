@@ -15,7 +15,9 @@
 use std::fmt::Display;
 
 use super::BRIDGE_NAME;
+use crate::converge::bridge::DesiredBridge;
 use crate::converge::{bridge, ports};
+use crate::facts::Facts;
 use crate::vlan::VlanList;
 use itertools::Itertools;
 
@@ -84,12 +86,13 @@ impl DataplaneConfig {
         Ok(())
     }
 
-    /// Drive the kernel to this desired state.
-    pub fn apply(&self, netlink: &mut Netlink) -> Result<(), DataplaneError> {
+    /// Drive the kernel to this desired state, on the box `facts` describe.
+    pub fn apply(&self, netlink: &mut Netlink, facts: &Facts) -> Result<(), DataplaneError> {
         let start = Instant::now();
 
+        let desired = DesiredBridge::new(&self.bridge, facts);
         let current_bridges = bridge::read_kernel(netlink)?;
-        bridge::reconcile(netlink, &self.bridge, &current_bridges)?;
+        bridge::reconcile(netlink, &desired, &current_bridges)?;
 
         let current_ports = ports::read_kernel(netlink)?;
         ports::reconcile_all(netlink, BRIDGE_NAME, &self.ports, &current_ports)

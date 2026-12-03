@@ -5,7 +5,7 @@
 // logic areted builds on top: what gets planned against a live kernel
 // and what the execute layer leaves behind.
 //
-// Same pattern as netlink/tests/netns_write.rs: each test re-execs this
+// Same pattern as netlink_arena/tests/netns_write.rs: each test re-execs this
 // binary under `unshare -rn` (user-mapped root + a fresh netns), so the
 // writes are permitted and can't touch the real host network. Dummy
 // links stand in for switch ports. If unshare or unprivileged user
@@ -18,12 +18,14 @@ use areted::config::dataplane::{
     BridgeConfig, Controller, ControllerId, DataplaneConfig, KernelPortState, PortConfig,
 };
 use areted::config::system::{Addressing, Inband, Management, SystemConfig};
+use areted::converge::bridge::DesiredBridge;
 use areted::converge::system::SystemFiles;
 use areted::converge::{bridge, ports};
+use areted::facts::Facts;
 use areted::interface;
 use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
 use netlink_arena::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink};
-use netlink_arena::types::{BridgeVlanEntry, LinkData};
+use netlink_arena::types::{BridgeVlanEntry, LinkData, Mac};
 use netlink_arena::{Bump, Netlink};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
@@ -118,6 +120,17 @@ fn index_of(netlink: &mut Netlink, name: &str) -> u32 {
         .index
 }
 
+/// A link's MAC by name; panics if it doesn't exist or has none.
+fn mac_of(netlink: &mut Netlink, name: &str) -> Mac {
+    let arena = Bump::new();
+    netlink
+        .get(&arena, &GetLink::by_name(name))
+        .unwrap()
+        .unwrap_or_else(|| panic!("{name} should exist"))
+        .mac
+        .unwrap_or_else(|| panic!("{name} should have a MAC"))
+}
+
 /// One port's kernel state, through the same read the reconcile uses.
 fn state_of(netlink: &mut Netlink, name: &str) -> KernelPortState {
     ports::read_kernel(netlink)
@@ -142,7 +155,10 @@ netns_test! {
         let actual = bridge::read_kernel(&mut netlink).unwrap();
         assert!(actual.is_empty(), "fresh netns has no bridges");
 
-        let desired = BridgeConfig { vlan_filtering: true };
+        let desired = DesiredBridge {
+            vlan_filtering: true,
+            mac: None,
+        };
         bridge::reconcile(&mut netlink, &desired, &actual).unwrap();
 
         let bridges = bridge::read_kernel(&mut netlink).unwrap();
@@ -169,7 +185,10 @@ netns_test! {
             .apply(&SetLink::new(port_index).controller(bridge_index))
             .unwrap();
 
-        let desired = BridgeConfig { vlan_filtering: true };
+        let desired = DesiredBridge {
+            vlan_filtering: true,
+            mac: None,
+        };
         let actual = bridge::read_kernel(&mut netlink).unwrap();
         bridge::reconcile(&mut netlink, &desired, &actual).unwrap();
 
@@ -199,7 +218,10 @@ netns_test! {
         netlink.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
         let bridge_index = index_of(&mut netlink, BRIDGE_NAME);
 
-        let desired = BridgeConfig { vlan_filtering: true };
+        let desired = DesiredBridge {
+            vlan_filtering: true,
+            mac: None,
+        };
         let actual = bridge::read_kernel(&mut netlink).unwrap();
         bridge::reconcile(&mut netlink, &desired, &actual).unwrap();
 
@@ -220,13 +242,94 @@ netns_test! {
         let bridge_index = index_of(&mut netlink, BRIDGE_NAME);
         netlink.apply(&SetLink::new(bridge_index).down()).unwrap();
 
-        let desired = BridgeConfig { vlan_filtering: true };
+        let desired = DesiredBridge {
+            vlan_filtering: true,
+            mac: None,
+        };
         let actual = bridge::read_kernel(&mut netlink).unwrap();
         assert!(!actual[0].admin_up, "observed down before the reconcile");
         bridge::reconcile(&mut netlink, &desired, &actual).unwrap();
 
         let bridges = bridge::read_kernel(&mut netlink).unwrap();
         assert!(bridges[0].admin_up);
+    }
+}
+
+/// The ASIC base MAC the bridge tests use; ports get base + index,
+/// as mlxsw gives them.
+const BASE: Mac = Mac([0x02, 0x3f, 0x72, 0x30, 0xa5, 0x00]);
+
+/// Create dummy ports `swp1`..`swp{n}` with MACs base + 1..n.
+fn create_ports(netlink: &mut Netlink, n: u8) -> Vec<String> {
+    (1..=n)
+        .map(|i| {
+            let name = format!("swp{i}");
+            let mut mac = BASE;
+            mac.0[5] = i;
+            netlink
+                .apply(&NewLink::new(&name).mac(mac).dummy())
+                .unwrap();
+            name
+        })
+        .collect()
+}
+
+netns_test! {
+    /// The bridge's MAC is fixed from creation on: ports joining and
+    /// leaving, including the one with the lowest MAC, never change it.
+    fn bridge_mac_survives_port_churn(netlink) {
+        let ports = create_ports(&mut netlink, 3);
+
+        let desired = DesiredBridge {
+            vlan_filtering: true,
+            mac: Some(BASE),
+        };
+        bridge::reconcile(&mut netlink, &desired, &[]).unwrap();
+        let bridge_index = index_of(&mut netlink, BRIDGE_NAME);
+        assert_eq!(mac_of(&mut netlink, BRIDGE_NAME), BASE, "at create");
+
+        for name in &ports {
+            let index = index_of(&mut netlink, name);
+            netlink.apply(&SetLink::new(index).controller(bridge_index)).unwrap();
+        }
+        assert_eq!(mac_of(&mut netlink, BRIDGE_NAME), BASE, "after ports joined");
+
+        // Remove swp1, the lowest MAC: the kernel's default pick.
+        let index = index_of(&mut netlink, "swp1");
+        netlink.apply(&SetLink::new(index).nomaster()).unwrap();
+        assert_eq!(mac_of(&mut netlink, BRIDGE_NAME), BASE, "after swp1 left");
+
+        for name in &ports {
+            let index = index_of(&mut netlink, name);
+            netlink.apply(&SetLink::new(index).nomaster()).unwrap();
+        }
+        assert_eq!(mac_of(&mut netlink, BRIDGE_NAME), BASE, "after all ports left");
+    }
+}
+
+netns_test! {
+    /// A bridge with the kernel's MAC gets the base MAC in place, and a
+    /// second reconcile changes nothing.
+    fn bridge_reconcile_fixes_a_drifted_mac_in_place(netlink) {
+        let ports = create_ports(&mut netlink, 2);
+        netlink.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
+        let bridge_index = index_of(&mut netlink, BRIDGE_NAME);
+        for name in &ports {
+            let index = index_of(&mut netlink, name);
+            netlink.apply(&SetLink::new(index).controller(bridge_index)).unwrap();
+        }
+        assert_ne!(mac_of(&mut netlink, BRIDGE_NAME), BASE, "kernel picked a port's MAC");
+
+        let desired = DesiredBridge {
+            vlan_filtering: true,
+            mac: Some(BASE),
+        };
+        for _ in 0..2 {
+            let actual = bridge::read_kernel(&mut netlink).unwrap();
+            bridge::reconcile(&mut netlink, &desired, &actual).unwrap();
+            assert_eq!(mac_of(&mut netlink, BRIDGE_NAME), BASE);
+            assert_eq!(index_of(&mut netlink, BRIDGE_NAME), bridge_index, "fixed in place");
+        }
     }
 }
 
@@ -440,7 +543,7 @@ fn converge(
     dataplane: &DataplaneConfig,
     system: &SystemConfig,
 ) {
-    dataplane.apply(netlink).unwrap();
+    dataplane.apply(netlink, &Facts::default()).unwrap();
     system.apply(files, Some(netlink)).unwrap();
 }
 
@@ -574,7 +677,9 @@ netns_test! {
         // right after joining the bridge to the new vid.
         let mut swp1 = bridged_port("swp1");
         swp1.allowed_vlans = vec![30].into();
-        dataplane(vec![swp1]).apply(&mut netlink).unwrap();
+        dataplane(vec![swp1])
+            .apply(&mut netlink, &Facts::default())
+            .unwrap();
         let bridge_index = index_of(&mut netlink, BRIDGE_NAME);
         netlink
             .apply(&AddBridgeVlans { index: bridge_index, vlans: &[BridgeVlanEntry::trunk_tagged(200)], on_self: true })

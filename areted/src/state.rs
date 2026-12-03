@@ -23,6 +23,7 @@ use crate::config::device_map::SwitchModel;
 use crate::config::system::SystemConfig;
 use crate::config::{CommitId, Config, ConfigStore, SwitchApply};
 use crate::converge::system::SystemApplyError;
+use crate::facts::Facts;
 
 /// Read half of the config snapshot. Freely cloneable; can only load.
 #[derive(Clone)]
@@ -101,20 +102,24 @@ pub type SessionKey = Arc<HmacKey>;
 pub struct KernelApply {
     pub netlink: netlink_arena::Netlink,
     files: crate::converge::system::SystemFiles,
+    facts: Facts,
 }
 
 impl KernelApply {
+    /// Wrap `netlink` and read the box's facts.
     pub fn new(netlink: netlink_arena::Netlink) -> Self {
+        let facts = Facts::read();
         Self {
             netlink,
             files: crate::converge::system::SystemFiles::live(),
+            facts,
         }
     }
 }
 
 impl SwitchApply for KernelApply {
     fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError> {
-        dataplane.apply(&mut self.netlink)
+        dataplane.apply(&mut self.netlink, &self.facts)
     }
 
     fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError> {
