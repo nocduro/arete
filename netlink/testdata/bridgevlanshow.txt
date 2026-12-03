@@ -1,9 +1,0 @@
-port              vlan-id  
-swp1              2
-                  3
-swp2              1 PVID Egress Untagged
-swp3              2 PVID Egress Untagged
-swp4              1 PVID Egress Untagged
-                  2
-                  3
-bridge            1 PVID Egress Untagged
