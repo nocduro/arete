@@ -5,7 +5,9 @@ use netlink_arena::error::Error;
 use netlink_arena::ethtool::link_mode::{DumpLinkModes, EthtoolLinkModeDump, GetLinkModes};
 use netlink_arena::rtnetlink::bridge_vlan::{BridgeVlanDump, DumpBridgeVlans};
 use netlink_arena::rtnetlink::link::{DumpLinks, GetLink, IFF_UP, LinkDump};
-use netlink_arena::types::{BridgeVlanEntry, Duplex, LinkData, Mac, OperState, Target};
+use netlink_arena::types::{
+    AddrGenMode, BridgeVlanEntry, Duplex, LinkData, Mac, OperState, Target,
+};
 use netlink_arena::{BVec, Bump, Netlink};
 
 /// One interface: its link, ethtool link modes and bridge VLANs.
@@ -18,6 +20,7 @@ pub struct FullInterface<'a> {
     pub mtu: u32,
     /// Hardware address. `None` for interfaces without one (e.g. WireGuard, tun).
     pub mac: Option<Mac>,
+    pub addr_gen_mode: Option<AddrGenMode>,
     pub oper_state: OperState,
     pub carrier: Option<u8>,
     pub master_index: Option<u32>,
@@ -78,6 +81,7 @@ fn merge<'a>(
             flags: link.flags,
             mtu: link.mtu,
             mac: link.mac,
+            addr_gen_mode: link.addr_gen_mode,
             oper_state: link.oper_state,
             carrier: link.carrier,
             master_index: link.master_index,
@@ -154,6 +158,7 @@ pub fn get_full_interface_by_name<'a>(
         flags: link.flags,
         mtu: link.mtu,
         mac: link.mac,
+        addr_gen_mode: link.addr_gen_mode,
         oper_state: link.oper_state,
         carrier: link.carrier,
         master_index: link.master_index,

@@ -11,6 +11,7 @@
 // links stand in for switch ports. If unshare or unprivileged user
 // namespaces are unavailable, tests print why and pass.
 
+use std::net::{IpAddr, Ipv6Addr};
 use std::process::Command;
 
 use areted::config::BRIDGE_NAME;
@@ -23,9 +24,10 @@ use areted::converge::system::SystemFiles;
 use areted::converge::{bridge, ports};
 use areted::facts::Facts;
 use areted::interface;
+use netlink_arena::rtnetlink::address::GetAddrs;
 use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
 use netlink_arena::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink};
-use netlink_arena::types::{BridgeVlanEntry, LinkData, Mac};
+use netlink_arena::types::{AddrGenMode, BridgeVlanEntry, LinkData, Mac};
 use netlink_arena::{Bump, Netlink};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
@@ -129,6 +131,22 @@ fn mac_of(netlink: &mut Netlink, name: &str) -> Mac {
         .unwrap_or_else(|| panic!("{name} should exist"))
         .mac
         .unwrap_or_else(|| panic!("{name} should have a MAC"))
+}
+
+/// The IPv6 link-local addresses on a link.
+fn link_locals(netlink: &mut Netlink, name: &str) -> Vec<Ipv6Addr> {
+    let index = index_of(netlink, name);
+    let arena = Bump::new();
+    netlink
+        .get(&arena, &GetAddrs { index })
+        .unwrap()
+        .iter()
+        .filter(|a| a.index == index)
+        .filter_map(|a| match a.address {
+            Some(IpAddr::V6(v6)) if v6.is_unicast_link_local() => Some(v6),
+            _ => None,
+        })
+        .collect()
 }
 
 /// One port's kernel state, through the same read the reconcile uses.
@@ -378,6 +396,35 @@ netns_test! {
         let before = ports::read_kernel(&mut netlink).unwrap();
         ports::reconcile_all(&mut netlink, BRIDGE_NAME, &desired, &before).unwrap();
         assert_eq!(before, ports::read_kernel(&mut netlink).unwrap());
+    }
+}
+
+netns_test! {
+    /// A port that comes up in the bridge gets no IPv6 link-local of its
+    /// own. A port that already had one gets mode None and keeps the
+    /// address until it goes down and up. The bridge still gets one,
+    /// which shows IPv6 is on in this netns.
+    fn bridged_ports_have_no_ipv6_link_local(netlink) {
+        netlink.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
+        netlink.apply(&NewLink::new("swp1").dummy()).unwrap();
+        netlink.apply(&NewLink::new("swp2").dummy()).unwrap();
+        // swp2 is up, with its link-local, before areted bridges it.
+        let swp2 = index_of(&mut netlink, "swp2");
+        netlink.apply(&SetLink::new(swp2).up()).unwrap();
+        assert_eq!(link_locals(&mut netlink, "swp2").len(), 1, "swp2 starts with one");
+
+        let desired = vec![bridged_port("swp1"), bridged_port("swp2")];
+        let actual = ports::read_kernel(&mut netlink).unwrap();
+        ports::reconcile_all(&mut netlink, BRIDGE_NAME, &desired, &actual).unwrap();
+
+        assert_eq!(link_locals(&mut netlink, BRIDGE_NAME).len(), 1, "bridge has one");
+        assert!(link_locals(&mut netlink, "swp1").is_empty(), "came up bridged");
+        assert_eq!(state_of(&mut netlink, "swp2").addr_gen_mode, Some(AddrGenMode::None));
+        assert_eq!(link_locals(&mut netlink, "swp2").len(), 1, "keeps its old one");
+
+        netlink.apply(&SetLink::new(swp2).down()).unwrap();
+        netlink.apply(&SetLink::new(swp2).up()).unwrap();
+        assert!(link_locals(&mut netlink, "swp2").is_empty(), "gone after down and up");
     }
 }
 

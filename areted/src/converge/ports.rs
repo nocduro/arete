@@ -6,7 +6,7 @@
 //!   0. Controller  — set master (bridge/bond/none)
 //!   1. VlanDelete  — remove stale VLAN memberships
 //!   2. VlanAdd     — program new VLAN memberships
-//!   3. LinkAttrs   — MTU, speed
+//!   3. LinkAttrs   — MTU, speed, IPv6
 //!   4. AdminState  — bring link up/down (always last)
 //!
 //! Apply is forward-only. Failure recovery happens one layer up by
@@ -22,6 +22,20 @@
 //! only); if a default_pvid knob ever appears, the baseline must
 //! become the observed value. The netns test
 //! `enslaving_reconcile_converges_in_one_pass` pins the kernel half.
+//!
+//! IPv6 on ports: a port under a controller has addr_gen_mode None, so
+//! it gets no link-local of its own. Its frames go to the bridge, so the
+//! address would be unreachable, and it would still send neighbour
+//! discovery and multicast listener traffic out that port. Any other
+//! port has EUI-64. The kernel only uses the mode when the port comes
+//! up: setting it keeps an address the port already has, and changing
+//! it back adds none until the port goes down and up again.
+//!
+//! The alternative is the sysctl net.ipv6.conf.<port>.disable_ipv6, a
+//! write to /proc/sys/net/ipv6/conf/<port>/disable_ipv6 (netlink can't
+//! set it). Writing 1 removes the port's addresses at once and writing
+//! 0 brings the link-local back, so it also covers ports that change
+//! role while up. Revisit it if routed ports need that.
 
 use std::collections::HashMap;
 
@@ -30,7 +44,7 @@ use netlink_arena::error::Error as NetlinkError;
 use netlink_arena::ethtool::link_mode::{LinkModesConfig, SetLinkModes};
 use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
 use netlink_arena::rtnetlink::link::SetLink;
-use netlink_arena::types::BridgeVlanEntry;
+use netlink_arena::types::{AddrGenMode, BridgeVlanEntry};
 use netlink_arena::{Bump, Netlink};
 use snafu::prelude::*;
 
@@ -104,6 +118,10 @@ pub enum PortOp {
         index: u32,
         entries: Vec<BridgeVlanEntry>,
     },
+    SetAddrGenMode {
+        index: u32,
+        mode: AddrGenMode,
+    },
 }
 
 impl PortOp {
@@ -114,6 +132,7 @@ impl PortOp {
             PortOp::AddVlans { .. } => Phase::VlanAdd,
             PortOp::SetMtu { .. } => Phase::LinkAttrs,
             PortOp::SetSpeed { .. } => Phase::LinkAttrs,
+            PortOp::SetAddrGenMode { .. } => Phase::LinkAttrs,
             PortOp::SetAdminUp { .. } => Phase::AdminState,
         }
     }
@@ -127,6 +146,7 @@ impl PortOp {
             PortOp::SetAdminUp { .. } => "set_admin",
             PortOp::DeleteVlans { .. } => "del_vlans",
             PortOp::AddVlans { .. } => "add_vlans",
+            PortOp::SetAddrGenMode { .. } => "set_addr_gen_mode",
         }
     }
 }
@@ -142,6 +162,7 @@ impl std::fmt::Display for PortOp {
             PortOp::SetSpeed { speed, .. } => write!(f, "speed={speed}"),
             PortOp::SetAdminUp { up, .. } => write!(f, "admin={}", if *up { "up" } else { "down" }),
             PortOp::DeleteVlans { vids, .. } => write!(f, "del_vlans={vids}"),
+            PortOp::SetAddrGenMode { mode, .. } => write!(f, "addr_gen_mode={mode:?}"),
             PortOp::AddVlans { entries, .. } => {
                 let vids: VlanList = entries.iter().map(|e| e.vid).collect();
                 write!(f, "add_vlans={vids}")
@@ -240,6 +261,15 @@ pub fn plan_port(
         }
     }
 
+    let mode = if controller.is_some() {
+        AddrGenMode::None
+    } else {
+        AddrGenMode::Eui64
+    };
+    if actual.addr_gen_mode.is_some_and(|m| m != mode) {
+        ops.push(PortOp::SetAddrGenMode { index, mode });
+    }
+
     if desired.admin_up != actual.admin_up {
         ops.push(PortOp::SetAdminUp {
             index,
@@ -309,6 +339,9 @@ fn execute_op(netlink: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
             netlink.apply(&link)
         }
         PortOp::SetMtu { index, mtu } => netlink.apply(&SetLink::new(*index).mtu(*mtu)),
+        PortOp::SetAddrGenMode { index, mode } => {
+            netlink.apply(&SetLink::new(*index).addr_gen_mode(*mode))
+        }
         PortOp::SetSpeed {
             index,
             speed,
@@ -387,6 +420,7 @@ pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelPortState>, PortsE
                 allowed_vlans,
                 native_vlan,
                 controller,
+                addr_gen_mode: iface.addr_gen_mode,
             }
         })
         .collect();
@@ -630,6 +664,7 @@ mod tests {
             allowed_vlans: vec![1].into(),
             native_vlan: Some(1),
             controller: Some(ControllerId::Bridge(100)),
+            addr_gen_mode: Some(AddrGenMode::None),
         }
     }
 
@@ -639,6 +674,7 @@ mod tests {
         let mut bridge = kernel_port(name);
         bridge.index = 100;
         bridge.controller = None;
+        bridge.addr_gen_mode = Some(AddrGenMode::Eui64);
         bridge
     }
 
@@ -689,6 +725,44 @@ mod tests {
 
         let plan = plan_port(&desired, &actual, Some(ControllerId::Bridge(100)));
         assert_eq!(op_labels(&plan), vec!["set_mtu"]);
+    }
+
+    #[test]
+    fn bridged_port_gets_no_link_local_before_it_comes_up() {
+        let mut actual = kernel_port("swp1");
+        actual.admin_up = false;
+        actual.addr_gen_mode = Some(AddrGenMode::Eui64);
+
+        let plan = plan_port(
+            &port_config("swp1"),
+            &actual,
+            Some(ControllerId::Bridge(100)),
+        );
+        assert!(plan.ops.contains(&PortOp::SetAddrGenMode {
+            index: 7,
+            mode: AddrGenMode::None
+        }));
+        assert_before(&plan, "set_addr_gen_mode", "set_admin");
+    }
+
+    #[test]
+    fn port_leaving_the_bridge_gets_eui64() {
+        let actual = kernel_port("swp1");
+
+        let plan = plan_port(&port_config("swp1"), &actual, None);
+        assert!(plan.ops.contains(&PortOp::SetAddrGenMode {
+            index: 7,
+            mode: AddrGenMode::Eui64
+        }));
+    }
+
+    #[test]
+    fn no_addr_gen_mode_op_without_ipv6_state() {
+        let mut actual = kernel_port("swp1");
+        actual.addr_gen_mode = None;
+
+        let plan = plan_port(&port_config("swp1"), &actual, None);
+        assert_eq!(op_labels(&plan), vec!["set_controller"]);
     }
 
     #[test]
