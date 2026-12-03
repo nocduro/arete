@@ -1,4 +1,6 @@
 //! The kernel bridge: one per box, named [`BRIDGE_NAME`].
+//! The bridge carries the base MAC of the ASIC so it doesn't
+//! change when ports are added or removed, such as ports splitting.
 
 use crate::config::BRIDGE_NAME;
 use crate::config::dataplane::BridgeConfig;
@@ -6,7 +8,7 @@ use crate::facts::Facts;
 use netlink_arena::{
     Bump, Netlink,
     error::Error as NetlinkError,
-    rtnetlink::link::{DeleteLink, DumpLinks, GetLink, LinkInfo, NewLink, SetBridge, SetLink},
+    rtnetlink::link::{DeleteLink, DumpLinks, LinkInfo, NewLink, SetBridge, SetLink},
     types::{LinkData, Mac},
 };
 use snafu::prelude::*;
@@ -25,9 +27,6 @@ pub enum BridgeError {
 
     #[snafu(display("Failed to modify bridge `{name}`"))]
     Modify { source: NetlinkError, name: String },
-
-    #[snafu(display("Interface `{name}` not found"))]
-    InterfaceNotFound { name: String },
 }
 
 /// The bridge areted wants: its config section plus the facts it needs.
@@ -52,6 +51,7 @@ impl DesiredBridge {
 /// is ever ours) plus the attributes the reconcile manages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KernelBridge {
+    pub index: u32,
     pub name: String,
     pub vlan_filtering: bool,
     /// Administrative state. A down bridge forwards nothing between its
@@ -86,23 +86,23 @@ pub fn reconcile(
     let mut found = false;
     for bridge in actual {
         if bridge.name != BRIDGE_NAME {
-            delete(netlink, &bridge.name)?;
+            delete(netlink, bridge)?;
             continue;
         }
         // Kernel link names are unique: at most one match.
         found = true;
         if bridge.vlan_filtering != desired.vlan_filtering {
-            set_vlan_filtering(netlink, BRIDGE_NAME, desired.vlan_filtering)?;
+            set_vlan_filtering(netlink, bridge, desired.vlan_filtering)?;
         }
         if let Some(mac) = desired.mac
             && bridge.mac != Some(mac)
         {
-            set_mac(netlink, BRIDGE_NAME, mac)?;
+            set_mac(netlink, bridge, mac)?;
         }
         // Creation already ups it; this is for a bridge somebody
         // downed by hand.
         if !bridge.admin_up {
-            set_up(netlink, BRIDGE_NAME)?;
+            set_up(netlink, bridge)?;
         }
     }
     if !found {
@@ -117,6 +117,7 @@ impl<'a> TryFrom<&'a LinkInfo<'a>> for KernelBridge {
     fn try_from(li: &LinkInfo<'a>) -> Result<Self, Self::Error> {
         match li.link_data {
             Some(LinkData::Bridge(br)) => Ok(KernelBridge {
+                index: li.index,
                 name: li.name.to_string(),
                 vlan_filtering: br.vlan_filtering,
                 admin_up: li.is_admin_up(),
@@ -138,72 +139,40 @@ fn create(netlink: &mut Netlink, desired: &DesiredBridge) -> Result<(), BridgeEr
         .context(CreateSnafu { name: BRIDGE_NAME })
 }
 
-fn set_mac(netlink: &mut Netlink, name: &str, mac: Mac) -> Result<(), BridgeError> {
-    info!("Setting MAC {mac} on bridge {name}");
-    let arena = Bump::new();
-    let bridge = netlink
-        .get(&arena, &GetLink::by_name(name))
-        .context(ReadSnafu)?
-        .ok_or_else(|| BridgeError::InterfaceNotFound {
-            name: name.to_string(),
-        })?;
+fn set_mac(netlink: &mut Netlink, bridge: &KernelBridge, mac: Mac) -> Result<(), BridgeError> {
+    info!("Setting MAC {mac} on bridge {}", bridge.name);
 
     netlink
         .apply(&SetLink::new(bridge.index).mac(mac))
-        .context(ModifySnafu {
-            name: name.to_string(),
-        })
+        .context(ModifySnafu { name: &bridge.name })
 }
 
-fn set_up(netlink: &mut Netlink, name: &str) -> Result<(), BridgeError> {
-    info!("Bringing bridge {name} up");
-    let arena = Bump::new();
-    let bridge = netlink
-        .get(&arena, &GetLink::by_name(name))
-        .context(ReadSnafu)?
-        .ok_or_else(|| BridgeError::InterfaceNotFound {
-            name: name.to_string(),
-        })?;
+fn set_up(netlink: &mut Netlink, bridge: &KernelBridge) -> Result<(), BridgeError> {
+    info!("Bringing bridge {} up", bridge.name);
 
     netlink
         .apply(&SetLink::new(bridge.index).up())
-        .context(ModifySnafu {
-            name: name.to_string(),
-        })
+        .context(ModifySnafu { name: &bridge.name })
 }
 
-fn set_vlan_filtering(netlink: &mut Netlink, name: &str, enabled: bool) -> Result<(), BridgeError> {
-    info!("Setting vlan_filtering={enabled} on bridge {name}");
-    let arena = Bump::new();
-    let bridge = netlink
-        .get(&arena, &GetLink::by_name(name))
-        .context(ReadSnafu)?
-        .ok_or_else(|| BridgeError::InterfaceNotFound {
-            name: name.to_string(),
-        })?;
+fn set_vlan_filtering(
+    netlink: &mut Netlink,
+    bridge: &KernelBridge,
+    enabled: bool,
+) -> Result<(), BridgeError> {
+    info!("Setting vlan_filtering={enabled} on bridge {}", bridge.name);
 
     netlink
         .apply(&SetBridge::new(bridge.index).vlan_filtering(enabled))
-        .context(ModifySnafu {
-            name: name.to_string(),
-        })
+        .context(ModifySnafu { name: &bridge.name })
 }
 
-fn delete(netlink: &mut Netlink, name: &str) -> Result<(), BridgeError> {
-    info!("Deleting bridge {}", name);
-    let arena = Bump::new();
-    let bridge = netlink
-        .get(&arena, &GetLink::by_name(name))
-        .context(ReadSnafu)?
-        .ok_or_else(|| BridgeError::InterfaceNotFound {
-            name: name.to_string(),
-        })?;
+fn delete(netlink: &mut Netlink, bridge: &KernelBridge) -> Result<(), BridgeError> {
+    info!("Deleting bridge {}", bridge.name);
 
     netlink
         .apply(&DeleteLink {
             index: bridge.index,
         })
-        .context(DeleteSnafu {
-            name: name.to_string(),
-        })
+        .context(DeleteSnafu { name: &bridge.name })
 }
