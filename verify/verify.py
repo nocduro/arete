@@ -89,18 +89,26 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def fetch(url, path, digest):
+    """Download url to path. Raises ValueError, and writes no path, if its sha256 is not digest."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    partial = path + ".partial"
+    print(f"fetching {url}", flush=True)
+    urllib.request.urlretrieve(url, partial)
+    actual = sha256(partial)
+    if actual != digest:
+        os.unlink(partial)
+        raise ValueError(f"{url} sha256 is {actual}, expected {digest}")
+    os.rename(partial, path)
+
+
 def fetch_onie_iso():
     if os.path.exists(ONIE_ISO) and sha256(ONIE_ISO) == ONIE_ISO_SHA256:
         return
-    os.makedirs(os.path.dirname(ONIE_ISO), exist_ok=True)
-    partial = ONIE_ISO + ".partial"
-    print(f"fetching {ONIE_ISO_URL}", flush=True)
-    urllib.request.urlretrieve(ONIE_ISO_URL, partial)
-    actual = sha256(partial)
-    if actual != ONIE_ISO_SHA256:
-        os.unlink(partial)
-        sys.exit(f"ONIE ISO sha256 is {actual}, expected {ONIE_ISO_SHA256}")
-    os.rename(partial, ONIE_ISO)
+    try:
+        fetch(ONIE_ISO_URL, ONIE_ISO, ONIE_ISO_SHA256)
+    except ValueError as error:
+        sys.exit(str(error))
 
 
 def make_onie_disk():
@@ -1246,13 +1254,21 @@ def parallel_vms():
 def baseline_run(run, installer, results):
     """Return a Run of the installer verify/baseline names, upgrading to installer.
 
-    Returns None after a failed check if the baseline is missing or changed.
+    verify/baseline holds its name, sha256 and URL. Downloads it if
+    out/baseline/ does not have it. Returns None after a failed check if
+    the baseline cannot be downloaded or has changed.
     """
     try:
-        name, digest = open(BASELINE_FILE).read().split()
+        name, digest, url = open(BASELINE_FILE).read().split()
         path = os.path.join(BASELINE_DIR, name)
+        fetch_error = None
         if not os.path.exists(path):
-            problem = f"{path} missing; see RELEASING.md"
+            try:
+                fetch(url, path, digest)
+            except Exception as error:
+                fetch_error = error
+        if fetch_error:
+            problem = f"{path} missing, and the download failed: {fetch_error}"
         elif sha256(path) != digest:
             problem = f"{path} sha256 is not {digest} from verify/baseline"
         else:
