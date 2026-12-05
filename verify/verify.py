@@ -336,6 +336,15 @@ def rootfs_files(installer):
     return files
 
 
+def grub_version(installer):
+    """Return the version of the grub package in the installer's rootfs, e.g. 2.14."""
+    rootfs = dict(payload_members(installer))["arete-rootfs.tar.gz"]
+    with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as tar:
+        packages = tar.extractfile("./etc/arete-packages").read().decode()
+    found = re.search(r"^grub-([0-9.]+)-r[0-9]+$", packages, re.M)
+    return found.group(1) if found else None
+
+
 def overlay(path, backing):
     """Create a qcow2 disk at path that reads through to backing."""
     backing_format = "qcow2" if backing.endswith(".qcow2") else "raw"
@@ -362,6 +371,8 @@ class Run:
         self.key, public_key = make_ssh_key(self.dir)
         self.usb = make_usb(self.dir, installer, public_key)
         self.corrupt_usb = make_corrupt_usb(self.dir, installer)
+        # The GRUB the installer puts in the MBR, which every later boot runs.
+        self.grub = grub_version(installer)
         # Filled in by the install scenario.
         self.installed_disk = None
         self.host_key = None
@@ -418,13 +429,15 @@ class Session:
         vm.expect(r"Arete NOS installation complete", 600)
         self.check("installer completes", True)
 
-    def boot_checks(self, slot="a", trial="0", areted=True):
+    def boot_checks(self, slot="a", trial="0", areted=True, image=None):
         """Check a boot from the GRUB menu to a working system on slot, and log in.
 
-        With areted=False the daemon is expected down: its service may
-        fail and HTTPS is not checked.
+        image is the installer whose image should be running; it defaults
+        to the run's installer. With areted=False the daemon is expected
+        down: its service may fail and HTTPS is not checked.
         """
         vm = self.vm
+        image = image or self.installer
         menu = vm.expect(r"(?s)GNU GRUB(.*?)executed automatically", 180).group(1)
         self.check("GRUB menu lists Arete NOS and ONIE", "Arete NOS" in menu and "ONIE" in menu)
         hostname = vm.expect(r"(\S+) login: ", 240).group(1)
@@ -434,11 +447,13 @@ class Session:
         serial_login(vm)
         banner = re.search(r"version (\S+)", menu)
         grub_pkg = self.shell("sed -n 's/^grub-\\([0-9.]*\\)-r[0-9]*$/\\1/p' /etc/arete-packages")
-        self.check("GRUB on serial is the image's GRUB", banner is not None and banner.group(1) == grub_pkg,
-                   f"banner {banner.group(1) if banner else None}, image grub {grub_pkg}")
+        self.check("GRUB on serial is the installing image's GRUB",
+                   banner is not None and banner.group(1) == self.run.grub,
+                   f"banner {banner.group(1) if banner else None}, installed grub {self.run.grub},"
+                   f" running image's grub {grub_pkg}")
         release = self.shell("cat /etc/arete-release")
-        self.check("booted image has the installer's build id",
-                   f"ARETE_BUILD_ID={build_id_of(self.installer)}" in release, release)
+        self.check("booted image has the expected build id",
+                   f"ARETE_BUILD_ID={build_id_of(image)}" in release, release)
         install = self.shell("cat /mnt/config/arete-install")
         self.check("install recorded the platform on the config partition",
                    f"ARETE_PLATFORM={SN2410_PLATFORM}" in install, install)
