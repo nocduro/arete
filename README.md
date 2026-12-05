@@ -1,8 +1,8 @@
 # Arete - network switch operating system
 
-Arete is a basic [ONIE](https://opencomputeproject.github.io/onie/) operating system for Mellanox/Nvidia switches, configured with a web UI.
+Arete is a basic operating system for Mellanox/Nvidia Spectrum switches, installed with [ONIE](https://opencomputeproject.github.io/onie/), and configured with a web UI.
 
-Based on [Alpine](https://alpinelinux.org) for the operating system, and a rust based daemon for web management and config management.
+Based on [Alpine Linux](https://alpinelinux.org) for the operating system, with a Rust daemon to configure the switch.
 
 Project goal: a small OS that can run on used hardware for home lab or small deployments.
 
@@ -33,7 +33,7 @@ The ONIE installed on the switch will stay in place.
 
 Spectrum 1,2,3 should boot, I have tested on a SN2410 (Spectrum 1).
 
-Download the installer from the [releases]() page and place it in the root folder of a FAT32 USB drive, or use another [ONIE installation method](https://opencomputeproject.github.io/onie/user-guide/index.html). 
+Download the installer from the [releases](https://github.com/nocduro/arete/releases) page and place it in the root folder of a FAT32 USB drive, or use another [ONIE installation method](https://opencomputeproject.github.io/onie/user-guide/index.html). 
 The installer should use an ONIE discoverable name like `onie-installer-x86_64`.
 
 Optionally include an `arete-config.txt` file to load SSH keys, override the default password, management port configuration, etc.
@@ -41,7 +41,7 @@ Optionally include an `arete-config.txt` file to load SSH keys, override the def
 ```
 # arete-config.txt - copied to /mnt/config and read on the next boot, then renamed 
 # to arete-config.txt.applied with secrets redacted and saved to /mnt/config
-# One KEY=value per line; '#' starts a comment. *Every key is optional.*
+# One KEY=value per line; '#' starts a comment. Every key is optional.
 
 # Hostname (an FQDN is split into HOSTNAME and DOMAIN).
 # Default: arete-<last 6 hex digits of the eth0 MAC>
@@ -70,7 +70,6 @@ MGMT_GATEWAY=192.0.2.1
 # IPv6: slaac or a static address/prefix
 # Default: slaac
 MGMT_IP6=2001:db8::10/64
-MGMT_GATEWAY6=2001:db8::1
 
 # Repeat for each DNS server, IPv4 or IPv6.
 # Default: empty, can be dynamic from DHCP
@@ -92,7 +91,7 @@ picocom -b 115200 /dev/ttyUSB0
 # Exit picocom with: Ctrl-a Ctrl-x
 ```
 
-Windows, use tera term.
+On Windows, you can use Tera Term.
 
 The switch will boot to a GRUB menu where you can let it boot the previously installed OS, or enter ONIE install mode.
 Enter ONIE Install mode using the console with the USB drive plugged in, and it will automatically start the installation process.
@@ -103,37 +102,40 @@ Installation will take ~90s, when Arete is installed you will see the Arete logi
 
 ## Usage
 
-Discover the switch with mDNS, or use its configured IP address and login with a web browser. 
+Discover the switch with mDNS, or use its configured IP address and log in with a web browser. 
 For example, a switch with eth0 MAC address ending in `88:e7:34` can be reached at https://arete-88e734.local
 
 - Default web username: `admin`
 - Default web password: `arete`
 - Default root SSH/serial password: `arete`
 
-The Arete root filesystem is read-only, all config is stored in `/mnt/config` in the `config.json` file.
+The Arete root filesystem is read-only, all config is stored in `/mnt/config/areted` in the `config.json` file.
 
-## Upgrading to new version
+## Upgrading to a new version
 
 An upgrade will store the new version in the inactive slot.
-It must be confirmed before being promoted to stable.
+It must be confirmed within 10 minutes before being promoted to stable, otherwise it will automatically rollback to the other slot.
 Upgrading does not upgrade GRUB.
 
 Procedure:
 
-- SCP the binary to `/mnt/config/upgrade/<installer_name>`, then run `arete-upgrade /mnt/config/upgrade/<installer_name>`
-- Reboot
-- Confirm the upgrade with `arete-upgrade --confirm`
+- On the switch: `mkdir -p /mnt/config/upgrade`
+- From your computer: `scp <installer_name> root@<switch>:/mnt/config/upgrade/`
+- On the switch: `arete-upgrade /mnt/config/upgrade/<installer_name>`, then `reboot`
+- When it is back up, confirm the upgrade on the switch: `arete-upgrade --confirm`
 
 The same file can be used to install from ONIE, and to upgrade an older version of Arete.
-The installer is signed, but can be overridden `arete-upgrade --dangerous-skip-signature` if you built your own version of Arete.
+The installer is signed. If you built your own copy of Arete, skip the signature check with `arete-upgrade --dangerous-skip-signature`.
 
 ## Full reinstall
 
-This will reinstall Arete from ONIE, by placing the ONIE installer in `/mnt/config`, ONIE will search that partition for the installer and run it.
+Copy the installer to `/mnt/config/` (any `onie*.bin` name), then run `arete-reinstall`.
+
+ONIE searches that partition for the installer and runs it, so no USB drive is required.
 
 The `arete-reinstall` command sets GRUB to boot into ONIE on the next boot.
 
-The config directory will survive this reinstall.
+The config and ONIE partitions will survive this reinstall.
 This method can be used to install a newer version of GRUB, or to test a new ONIE installer works on the switch.
 
 ## Project structure
@@ -151,21 +153,22 @@ Build on an Alpine machine. One-time setup:
 
 ```sh
 # Build the installer (just installer)
-apk add alpine-sdk just rust cargo rust-clippy openssl doas curl
+apk add alpine-sdk just rust cargo openssl doas curl
 
 # Run the QEMU tests (just verify)
 apk add python3 qemu-system-x86_64 qemu-img openssh-client-default openssh-keygen
 
-# Generate package signing keys (only needed once):
+# Generate package signing keys
 abuild-keygen -a -i
+
+# Generate installer signing key
+just release-key
 ```
 
 The build is driven by the top-level justfile (`just` lists the recipes):
 
 ```sh
-# Build the rootfs tarball and wrap it into an ONIE installer.
-# rootfs needs root and doas will prompt for your password. 
-# Produces arete-rootfs.tar.gz which is then wrapped into a compatible ONIE installer:
+# Build the rootfs tarball and wrap it into an ONIE installer:
 # out/onie-installer-arete-x86_64-<build-id>.bin
 just installer
 
@@ -187,19 +190,21 @@ All build outputs go in `out/`. `just installer` skips each stage whose inputs a
 - `just check`: abuild verify, shell syntax, Python syntax, `cargo test`
 - `just verify`: install and boot in QEMU under Mellanox ONIE, upgrade and rollback scenarios (~4 min)
 
-## Releasing
+`just verify` needs KVM (`/dev/kvm`), and downloads Mellanox's ONIE recovery ISO on the first run.
 
-- See [RELEASING.md](RELEASING.md)
+## Why Mellanox/Nvidia Spectrum switches
 
-## Why Mellanox/Nvidia switches
+The Spectrum ASIC has an upstream Linux driver, `mlxsw`, built on the kernel's `switchdev` framework.
+The switch is configured with standard netlink, so tools like `ip` and `bridge` just work, and the driver programs the ASIC to match.
 
-These switches use `switchdev` so standard Linux netlink can be used to configure the ASIC.
-
-Tools like `ip`, `bridge` etc., just work, and no SDK is required.
-This means we aren't reliant on closed source vendor SDKs, and can update the software as long as the `mlxsw` driver is maintained in the kernel.
+No vendor SDK is needed, only the ASIC firmware blob, so the OS can keep updating for as long as `mlxsw` is in the kernel.
 
 [SONiC](https://github.com/sonic-net/SONiC) is worth checking out for a more feature complete OS that can run on these switches, though it is a heavier OS with more abstractions to work on many different switch chips.
 
 ## AI usage
 
-Claude is used heavily in this project and the [`netlink_arena`](https://github.com/nocduro/netlink_arena). The READMEs are written by me, other documentation or code may be written by AI with my direction.
+AI is used in this project and [`netlink_arena`](https://github.com/nocduro/netlink_arena). The READMEs are written by me, other documentation or code may be written by AI with my direction.
+
+## Licence
+
+MIT or Apache-2.0 at your option, except for two onie/ scripts, which are GPL-2.0.
