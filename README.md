@@ -1,6 +1,6 @@
 # Arete - network switch operating system
 
-Arete is a basic operating system for Mellanox/Nvidia Spectrum switches, installed with [ONIE](https://opencomputeproject.github.io/onie/), and configured with a web UI.
+Arete is a basic operating system for Mellanox/Nvidia Spectrum ethernet switches, installed with [ONIE](https://opencomputeproject.github.io/onie/), and configured with a web UI.
 
 Based on [Alpine Linux](https://alpinelinux.org) for the operating system, with a Rust daemon to configure the switch.
 
@@ -24,7 +24,6 @@ Not done:
 - Upgrades through the web interface
 - MLAG
 - gNMI
-
 
 ## Installation
 
@@ -131,12 +130,42 @@ The installer is signed. If you built your own copy of Arete, skip the signature
 
 Copy the installer to `/mnt/config/` (any `onie*.bin` name), then run `arete-reinstall`.
 
-ONIE searches that partition for the installer and runs it, so no USB drive is required.
-
 The `arete-reinstall` command sets GRUB to boot into ONIE on the next boot.
+
+ONIE searches that partition for the installer and runs it, so no USB drive is required.
 
 The config and ONIE partitions will survive this reinstall.
 This method can be used to install a newer version of GRUB, or to test a new ONIE installer works on the switch.
+
+
+<details>
+<summary>Reinstall commands</summary>
+
+```sh
+~/code/arete $ scp out/onie-installer-arete-x86_64-v0.2.0.bin root@arete:/mnt/config/
+root@192.168.0.236's password:
+onie-installer-arete-x86_64-v0.2.0.bin                                  100%   53MB  68.6MB/s   00:00
+~/code/arete $ ssh root@arete
+
+Arete Network OS
+https://github.com/shadowinternet/arete
+
+arete-mellanox:~# arete-reinstall
+/mnt/config/onie-installer-arete-x86_64-v0.2.0.bin: build v0.2.0, signed by key 878e350b4f3b2ae7
+Installer: /mnt/config/onie-installer-arete-x86_64-v0.2.0.bin (53MB)
+
+This will ERASE and reinstall Arete NOS.
+Both OS slots are erased; the config partition (/mnt/config) is kept.
+Type 'reinstall' to confirm: reinstall
+
+Renamed installer to onie-installer.bin (ONIE discovery name)
+
+ONIE boot mode set to: install
+GRUB set to boot ONIE (one-time)
+
+Rebooting into ONIE...
+```
+</details>
 
 ## Project structure
 
@@ -200,6 +229,20 @@ The switch is configured with standard netlink, so tools like `ip` and `bridge` 
 No vendor SDK is needed, only the ASIC firmware blob, so the OS can keep updating for as long as `mlxsw` is in the kernel.
 
 [SONiC](https://github.com/sonic-net/SONiC) is worth checking out for a more feature complete OS that can run on these switches, though it is a heavier OS with more abstractions to work on many different switch chips.
+
+## Screenshots
+
+![Dashboard](screenshots/dashboard.png)
+
+![Interfaces](screenshots/interfaces.png)
+
+![Editing an interface](screenshots/interfaces-edit.png)
+
+![Throughput](screenshots/throughput.png)
+
+![Settings](screenshots/settings.png)
+
+![Login](screenshots/login.png)
 
 ## AI usage
 
