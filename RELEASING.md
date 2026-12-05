@@ -27,6 +27,13 @@ just installer
 just verify             # must end with "0 failed"
 ```
 
+The cross-upgrade scenario upgrades a baseline install to the new build. The
+baseline is the installer `verify/baseline` names, kept in `out/baseline/`,
+whose GRUB is on switches in the field (A/B upgrades never change GRUB). `out/`
+is not in git: keep a copy of the baseline elsewhere, and copy it back into
+`out/baseline/` if it is gone. Change the pin only when no switch in the field
+still runs the old baseline's GRUB, e.g. after every switch is reinstalled.
+
 ## 4. Trial on the lab switch
 
 Upgrade the lab switch to the new build. If it fails, the switch goes back to

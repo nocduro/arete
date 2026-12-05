@@ -20,6 +20,11 @@ What QEMU can't provide, and what stands in for it:
   /etc/machine.conf and restart discovery. Everything after that is ONIE's
   own discovery and install path.
 - There is no Mellanox status LED, so arete-status fails to start.
+
+A second install runs from the baseline installer named in
+verify/baseline, a release whose GRUB is on switches in the field.
+The cross-upgrade scenario upgrades that install to the installer under
+test, so the new image boots under the old GRUB and grub.cfg.
 """
 
 import base64
@@ -50,6 +55,8 @@ ONIE_ISO_URL = "http://switchdev.mellanox.com/onie/onie-recovery-x86_64-mlnx_x86
 ONIE_ISO_SHA256 = "b0dfeecaed628bdbae611f04b99cb282eea3fb4339b0cddffd76f175d612855d"
 ONIE_ISO = os.path.join(OUT, "onie", "mellanox", "onie-recovery-x86_64-mlnx_x86-r0.iso")
 ONIE_DISK = os.path.join(VERIFY_OUT, "onie-golden.raw")
+BASELINE_FILE = os.path.join(REPO, "verify", "baseline")
+BASELINE_DIR = os.path.join(OUT, "baseline")
 DISK_SIZE = 16 << 30
 
 SN2410_PLATFORM = "x86_64-mlnx_msn2410-r0"
@@ -147,14 +154,15 @@ def free_port():
                     continue
 
 
-def make_usb(run_dir, installer, public_key):
+def make_usb(run_dir, installer, public_key, bad_installers=True):
     usb = os.path.join(run_dir, "usb")
     os.makedirs(usb)
     os.link(installer, os.path.join(usb, "onie-installer"))
     with open(os.path.join(usb, "arete-config.txt"), "w") as f:
         f.write(f"HOSTNAME={CONFIG_HOSTNAME}\n")
         f.write(f"SSH_AUTHORIZED_KEY={public_key}\n")
-    make_bad_installers(run_dir, usb, installer)
+    if bad_installers:
+        make_bad_installers(run_dir, usb, installer)
     return usb
 
 
@@ -353,24 +361,36 @@ def overlay(path, backing):
 
 
 class Run:
-    """What every scenario in one verify run shares."""
+    """What the scenarios on one installed disk share.
 
-    def __init__(self, installer, results):
+    A baseline Run (upgrade_to set) gets no bad or corrupt installers,
+    and its USB drive also carries upgrade_to as cross.bin.
+    """
+
+    def __init__(self, installer, results, run_dir=None, upgrade_to=None):
         self.installer = installer
         self.results = results
-        name = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
-        self.dir, n = name, 1
-        while True:
-            try:
-                os.makedirs(self.dir)
-                break
-            except FileExistsError:
-                n += 1
-                self.dir = f"{name}-{n}"
+        if run_dir:
+            self.dir = run_dir
+            os.makedirs(self.dir)
+        else:
+            name = os.path.join(VERIFY_OUT, "runs", time.strftime("%Y%m%d-%H%M%S"))
+            self.dir, n = name, 1
+            while True:
+                try:
+                    os.makedirs(self.dir)
+                    break
+                except FileExistsError:
+                    n += 1
+                    self.dir = f"{name}-{n}"
 
         self.key, public_key = make_ssh_key(self.dir)
-        self.usb = make_usb(self.dir, installer, public_key)
-        self.corrupt_usb = make_corrupt_usb(self.dir, installer)
+        self.usb = make_usb(self.dir, installer, public_key, bad_installers=not upgrade_to)
+        self.corrupt_usb = None
+        if upgrade_to:
+            os.link(upgrade_to, os.path.join(self.usb, "cross.bin"))
+        else:
+            self.corrupt_usb = make_corrupt_usb(self.dir, installer)
         # The GRUB the installer puts in the MBR, which every later boot runs.
         self.grub = grub_version(installer)
         # Filled in by the install scenario.
@@ -446,9 +466,10 @@ class Session:
 
         serial_login(vm)
         banner = re.search(r"version (\S+)", menu)
-        grub_pkg = self.shell("sed -n 's/^grub-\\([0-9.]*\\)-r[0-9]*$/\\1/p' /etc/arete-packages")
-        self.check("GRUB on serial is the installing image's GRUB",
-                   banner is not None and banner.group(1) == self.run.grub,
+        grub_ok = banner is not None and banner.group(1) == self.run.grub
+        grub_pkg = "" if grub_ok else self.shell(
+            "sed -n 's/^grub-\\([0-9.]*\\)-r[0-9]*$/\\1/p' /etc/arete-packages")
+        self.check("GRUB on serial is the installing image's GRUB", grub_ok,
                    f"banner {banner.group(1) if banner else None}, installed grub {self.run.grub},"
                    f" running image's grub {grub_pkg}")
         release = self.shell("cat /etc/arete-release")
@@ -563,14 +584,17 @@ class Session:
                               capture_output=True, text=True, timeout=timeout)
         return done.stdout
 
-    def installed_rootfs_matches_image(self, root="/media/root-ro", what="installed root"):
-        """Check the slot mounted at root holds exactly the image's files, unmodified."""
+    def installed_rootfs_matches_image(self, root="/media/root-ro", what="installed root", image=None):
+        """Check the slot mounted at root holds exactly the files of image, unmodified.
+
+        image is an installer; it defaults to the run's installer.
+        """
         listing = self.ssh(f"cd {root} && find . -xdev -type f -exec md5sum {{}} +")
         installed = {}
         for line in listing.splitlines():
             digest, name = line.split(None, 1)
             installed[name] = digest
-        image = rootfs_files(self.installer)
+        image = rootfs_files(image or self.installer)
         changed = sorted(n for n in image.keys() & installed.keys() if image[n] != installed[n])
         added = sorted(installed.keys() - image.keys())
         missing = sorted(image.keys() - installed.keys())
@@ -596,6 +620,35 @@ class Session:
     def check_identity_kept(self, host_key, cert):
         self.check("ssh host key unchanged", self.ssh_host_key() == host_key)
         self.check("areted TLS certificate unchanged", self.tls_cert() == cert)
+
+    def check_ext4_features(self, label):
+        """Check the partition named label has exactly the pinned ext4 features."""
+        features = set(self.shell(f"dumpe2fs -h {dev(label)} 2>/dev/null"
+                                  " | sed -n 's/^Filesystem features: *//p'").split())
+        # needs_recovery only means mounted with an active journal.
+        features.discard("needs_recovery")
+        self.check(f"{label} has the pinned ext4 features", features == EXT4_FEATURES,
+                   f"extra {sorted(features - EXT4_FEATURES)} missing {sorted(EXT4_FEATURES - features)}")
+
+    def grub_files(self):
+        """Return one digest of every file under ARETE-BOOT's grub/ but grubenv."""
+        return self.on_boot_partition("cd /mnt/arete-boot/grub && find . -type f ! -name grubenv"
+                                      " -exec md5sum {} + | sort | md5sum")
+
+    def baseline_boot(self):
+        """Wait for the baseline image to boot to ssh and HTTPS, and log in on serial.
+
+        Checks only what the baseline is pinned to: it booted, with its
+        own build id.
+        """
+        self.vm.expect(r"(\S+) login: ", 420)
+        serial_login(self.vm)
+        release = self.shell("cat /etc/arete-release")
+        self.check("baseline booted with its build id",
+                   f"ARETE_BUILD_ID={build_id_of(self.installer)}" in release, release)
+        deadline = time.monotonic() + 120
+        while not (self.ssh_host_key() and self.tls_cert()) and time.monotonic() < deadline:
+            time.sleep(2)
 
     def shell(self, command, timeout=30):
         return serial_run(self.vm, command, timeout)
@@ -665,12 +718,7 @@ def install_scenario(session):
     session.check("the image ships its own mount points",
                   mountpoints.split() == ["mnt/config", "mnt/arete-boot", "mnt/slot"], mountpoints)
     for label in LAYOUT:
-        features = set(session.shell(f"dumpe2fs -h {dev(label)} 2>/dev/null"
-                                     " | sed -n 's/^Filesystem features: *//p'").split())
-        # needs_recovery only means mounted with an active journal.
-        features.discard("needs_recovery")
-        session.check(f"{label} has the pinned ext4 features", features == EXT4_FEATURES,
-                      f"extra {sorted(features - EXT4_FEATURES)} missing {sorted(EXT4_FEATURES - features)}")
+        session.check_ext4_features(label)
     onie_env = session.shell("mkdir -p /tmp/onie-boot"
                              " && mount -o ro,noload $(findfs LABEL=ONIE-BOOT) /tmp/onie-boot"
                              " && grub-editenv /tmp/onie-boot/grub/grubenv list; umount /tmp/onie-boot")
@@ -841,9 +889,7 @@ def upgrade_scenario(session):
     session.installed_rootfs_matches_image("/tmp/b", "slot B")
     session.shell("umount /tmp/b")
     session.installed_rootfs_matches_image()
-    features = set(session.shell(f"dumpe2fs -h {dev('ARETE-B')} 2>/dev/null"
-                                 " | sed -n 's/^Filesystem features: *//p'").split()) - {"needs_recovery"}
-    session.check("slot B has the pinned ext4 features", features == EXT4_FEATURES, " ".join(sorted(features)))
+    session.check_ext4_features("ARETE-B")
 
     session.reboot()
     session.boot_checks(slot="b", trial="1")
@@ -1084,6 +1130,81 @@ SCENARIOS = [
 ]
 
 
+CROSS_BIN = "/mnt/config/upgrade/cross.bin"
+
+
+def baseline_install_scenario(session):
+    """Install the baseline from ONIE, record its identity, and power off."""
+    run = session.run
+    session.onie_install()
+    session.baseline_boot()
+    run.host_key, run.cert = session.ssh_host_key(), session.tls_cert()
+    session.check("ssh host key readable", run.host_key != "")
+    session.check("areted TLS certificate readable", run.cert != "")
+    session.poweroff()
+    run.installed_disk = session.disk
+
+
+def cross_upgrade_scenario(new):
+    """Upgrade the baseline install to new, as a switch in the field would be upgraded.
+
+    The baseline's arete-upgrade writes new into B. An unconfirmed trial
+    falls back to the baseline; a second trial is confirmed. The new
+    image's arete-upgrade then writes A, and its grub-reboot reaches
+    ONIE, all under the baseline's GRUB and grub.cfg.
+    """
+    def scenario(session):
+        run = session.run
+        session.baseline_boot()
+        session.copy_from_usb("cross.bin", CROSS_BIN)
+        grub_files = session.grub_files()
+        code, out = session.upgrade(CROSS_BIN)
+        session.check("the baseline's arete-upgrade writes the new image into B",
+                      code == 0 and f"wrote build {build_id_of(new)}" in out and "into ARETE-B" in out, out)
+
+        session.reboot()
+        session.boot_checks(slot="b", trial="1", image=new)
+        session.installed_rootfs_matches_image(image=new)
+        session.check_identity_kept(run.host_key, run.cert)
+
+        # Reboot without a confirm: back to the baseline on A.
+        session.reboot()
+        session.baseline_boot()
+        cmdline = session.shell("cat /proc/cmdline").split()
+        session.check("an unconfirmed trial falls back to the baseline on A",
+                      {"arete.slot=a", "arete.trial=0"} <= set(cmdline), " ".join(cmdline))
+        session.check_identity_kept(run.host_key, run.cert)
+        code, out = session.upgrade("--rollback")
+        session.check("the baseline's --rollback arms B again", code == 0 and "ARETE-B" in out, f"rc={code} {out}")
+
+        session.reboot()
+        session.boot_checks(slot="b", trial="1", image=new)
+        code, out = session.upgrade("--confirm")
+        session.check("--confirm keeps B", code == 0 and "kept ARETE-B" in out, f"rc={code} {out}")
+
+        code, out = session.upgrade(CROSS_BIN)
+        session.check("the new image's arete-upgrade writes A",
+                      code == 0 and "into ARETE-A" in out, f"rc={code} {out}")
+        session.check_ext4_features("ARETE-A")
+        session.reboot()
+        session.boot_checks(slot="a", trial="1", image=new)
+        code, out = session.upgrade("--confirm")
+        session.check("--confirm keeps A", code == 0 and "kept ARETE-A" in out, f"rc={code} {out}")
+
+        session.set_grubenv("grub-reboot --boot-directory=/mnt/arete-boot ONIE")
+        session.reboot()
+        session.vm.expect(r"Please press Enter to activate this console", 240)
+        session.check("the new image's grub-reboot reaches ONIE", True)
+        time.sleep(1)
+        session.vm.send("\r")
+        time.sleep(1)
+        session.vm.send("onie-discovery-stop; reboot\r")
+        session.boot_checks(slot="a", image=new)
+        session.check("GRUB's files on ARETE-BOOT unchanged but grubenv", session.grub_files() == grub_files)
+        session.check_identity_kept(run.host_key, run.cert)
+    return scenario
+
+
 def corrupt_installer_scenario(session):
     """ONIE runs an installer whose install.sh is corrupt: it stops at its own sha256 check."""
     vm = session.vm
@@ -1122,13 +1243,48 @@ def parallel_vms():
     return 1
 
 
+def baseline_run(run, installer, results):
+    """Return a Run of the installer verify/baseline names, upgrading to installer.
+
+    Returns None after a failed check if the baseline is missing or changed.
+    """
+    try:
+        name, digest = open(BASELINE_FILE).read().split()
+        path = os.path.join(BASELINE_DIR, name)
+        if not os.path.exists(path):
+            problem = f"{path} missing; see RELEASING.md"
+        elif sha256(path) != digest:
+            problem = f"{path} sha256 is not {digest} from verify/baseline"
+        else:
+            results.check("baseline: installer present and unchanged", True)
+            return Run(path, results, run_dir=os.path.join(run.dir, "base"), upgrade_to=installer)
+    except Exception as error:  # a broken baseline must not stop the main run
+        problem = repr(error)
+    results.check("baseline: installer present and unchanged", False, problem)
+    return None
+
+
 def run_scenarios(installer, results):
     run = Run(installer, results)
     print(f"run: {run.dir}", flush=True)
-    log = run_one(run, "install", ONIE_DISK, install_scenario)
+    base = baseline_run(run, installer, results)
+    with concurrent.futures.ThreadPoolExecutor(min(2, parallel_vms())) as pool:
+        install = pool.submit(run_one, run, "install", ONIE_DISK, install_scenario)
+        base_install = base and pool.submit(run_one, base, "baseline-install", ONIE_DISK,
+                                            baseline_install_scenario)
+        if base_install:
+            try:
+                base_log = base_install.result()
+            except Exception as error:  # a harness bug in the baseline must not stop the main run
+                results.check("baseline-install: harness", False, repr(error))
+                base_log = None
+        log = install.result()
     if run.installed_disk is None:
         print(f"install did not finish; see {log}", flush=True)
         return
+    if base and base.installed_disk is None:
+        print(f"baseline install did not finish; see {base_log}", flush=True)
+        base = None
     workers = min(len(SCENARIOS), parallel_vms())
     print(f"running {len(SCENARIOS)} scenarios, {workers} at a time", flush=True)
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
@@ -1136,6 +1292,9 @@ def run_scenarios(installer, results):
                    for name, scenario in SCENARIOS}
         futures[pool.submit(run_one, run, "corrupt-installer", ONIE_DISK, corrupt_installer_scenario,
                             run.corrupt_usb)] = "corrupt-installer"
+        if base:
+            futures[pool.submit(run_one, base, "cross-upgrade", base.installed_disk,
+                                cross_upgrade_scenario(installer))] = "cross-upgrade"
         for future in concurrent.futures.as_completed(futures):
             name = futures[future]
             try:
