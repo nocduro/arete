@@ -244,6 +244,12 @@ No vendor SDK is needed, only the ASIC firmware blob, so the OS can keep updatin
 
 ![Login](screenshots/login.png)
 
+Reinstalling from ONIE:
+
+https://github.com/user-attachments/assets/27a89c55-9e94-4655-a0ad-460bd6686718
+
+
+
 ## AI usage
 
 AI is used in this project and [`netlink_arena`](https://github.com/nocduro/netlink_arena). The READMEs are written by me, other documentation or code may be written by AI with my direction.
