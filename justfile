@@ -35,8 +35,12 @@ installer: rootfs
 rootfs: kernel firmware areted
     #!/bin/sh
     set -eu
-    # The build id: UTC date plus git describe, -dirty for an uncommitted tree.
-    id="$(date -u +%Y%m%d)-$(git describe --always --dirty)"
+    # The build id: the release tag (v0.1.0) for a clean tree at an
+    # annotated tag, otherwise UTC date plus git describe, -dirty for
+    # an uncommitted tree.
+    if ! id=$(git describe --exact-match --dirty 2>/dev/null) || [ "${id%-dirty}" != "$id" ]; then
+        id="$(date -u +%Y%m%d)-$(git describe --always --dirty)"
+    fi
     tools/stage.sh run rootfs {{out}}/arete-rootfs.tar.gz \
         {{rootfs_inputs}} $STAMPS/kernel $STAMPS/firmware $STAMPS/areted \
         -- {{doas}} rootfs/build-rootfs.sh {{repodest}}/packages {{out}}/arete-rootfs.tar.gz "$id"

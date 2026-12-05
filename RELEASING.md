@@ -1,8 +1,19 @@
 # Releasing
 
-A release is one signed installer, `onie-installer-arete-x86_64-<build-id>.bin`,
+A release is one signed installer, `onie-installer-arete-x86_64-vX.Y.Z.bin`,
 published as a GitHub release. The same file installs from ONIE and upgrades a
 running switch.
+
+Versions are `vX.Y.Z` annotated git tags, and the tag is the only place a
+version is stored. While the version is 0.x:
+
+- minor (`v0.2.0`): new features, an Alpine release bump, a kernel series
+  change, or a change to config.json's format or the upgrade path
+- patch (`v0.1.1`): fixes, kernel point releases, Alpine package updates
+
+A build at an annotated tag with a clean tree gets the tag as its build id.
+Any other build gets the UTC date and `git describe`, e.g.
+`20261206-v0.1.0-3-gabc1234`.
 
 ## 1. Kernel (optional)
 
@@ -12,14 +23,20 @@ just kernel-bump        # newest 6.18.y; prints the new config options
 
 Commit the bump.
 
-## 2. Build
+## 2. Tag and build
 
-Commit everything first: a build from an uncommitted tree gets a `-dirty` build
-id.
+Commit everything first, then tag. The tag stays local until step 5, so a
+failed verify or trial only needs `git tag -d vX.Y.Z`.
 
 ```sh
-just installer
+git tag -a vX.Y.Z -m "Arete vX.Y.Z"
+rm -f out/arete-rootfs.tar.gz   # the tag alone does not rebuild the rootfs
+just installer                  # out/onie-installer-arete-x86_64-vX.Y.Z.bin
 ```
+
+Removing the rootfs tarball also picks up the current Alpine packages. If the
+installer name still has a date, the tree was dirty or the tag is not on
+`HEAD`.
 
 ## 3. Verify in QEMU
 
@@ -40,7 +57,7 @@ Upgrade the lab switch to the new build. If it fails, the switch goes back to
 the old slot by itself (ten minutes without a confirm, or the watchdog).
 
 ```sh
-bin=out/onie-installer-arete-x86_64-<build-id>.bin
+bin=out/onie-installer-arete-x86_64-vX.Y.Z.bin
 ssh root@arete mkdir -p /mnt/config/upgrade
 scp "$bin" root@arete:/mnt/config/upgrade/
 ssh root@arete arete-upgrade /mnt/config/upgrade/$(basename "$bin")
@@ -63,8 +80,10 @@ the old slot.
 
 ## 5. Publish
 
-Tag the commit the build id names (the part after the date):
+Push the tag, then release from it. Without the pushed tag, `gh release
+create` would make a lightweight tag on GitHub, which `git describe` ignores.
 
 ```sh
-gh release create <build-id> "$bin" --target <commit> --title "Arete <build-id>" --notes "..."
+git push origin vX.Y.Z
+gh release create vX.Y.Z "$bin" --verify-tag --title "Arete vX.Y.Z" --notes "..."
 ```
