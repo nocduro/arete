@@ -13,6 +13,7 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use areted::config::BRIDGE_NAME;
 use areted::config::dataplane::{
@@ -556,14 +557,22 @@ netns_test! {
         assert_eq!(link.flags & IFF_UP, 0, "down while its parent is");
 
         // The deferred half of the contract: the parent coming up
-        // brings the vlan with it.
+        // brings the vlan with it. Wait for it: kernel 7.3 does this
+        // from deferred work.
         netlink.apply(&SetLink::new(bridge_index).up()).unwrap();
-        let arena = Bump::new();
-        let link = netlink
-            .get(&arena, &GetLink::by_name("bridge.200"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(link.flags & IFF_UP, IFF_UP, "kernel upped it with the parent");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let arena = Bump::new();
+            let link = netlink
+                .get(&arena, &GetLink::by_name("bridge.200"))
+                .unwrap()
+                .unwrap();
+            if link.flags & IFF_UP == IFF_UP {
+                break;
+            }
+            assert!(Instant::now() < deadline, "kernel upped it with the parent");
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -578,8 +587,7 @@ netns_test! {
 // section may reference dataplane objects about to revert away; these
 // tests pin the claim that let it be deleted: a forward converge
 // restores the kernel from every state a failed or completed
-// new-config apply can leave behind
-// (kb/config-system-review-2026-08.md, items 3–4).
+// new-config apply can leave behind.
 
 /// One forward converge, the same section order as the store's apply:
 /// the bridge and ports exist before the system pass plans in-band

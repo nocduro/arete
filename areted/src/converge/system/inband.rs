@@ -253,7 +253,7 @@ pub(super) fn resolve_vlan_link(
 
 /// Bring a vlan link admin-up, tolerating a down parent: ENETDOWN
 /// means the bridge isn't up yet, and the kernel ups every vlan on it
-/// the moment it comes up (pinned by the netns tests) — so "deferred
+/// when it comes up (pinned by the netns tests) — so "deferred
 /// to the parent" is a success, not a failure to unwind over.
 pub(super) fn vlan_link_up(
     netlink: &mut Netlink,
