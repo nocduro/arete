@@ -1,6 +1,6 @@
 #!/bin/sh
 
-#  Copyright (C) 2026 Shadow Internet Ltd.
+#  Copyright (C) 2026 Mackenzie Hauck.
 #
 #  SPDX-License-Identifier: GPL-2.0
 #
