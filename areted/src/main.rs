@@ -100,6 +100,32 @@ async fn no_cache(res: &mut Response) {
     );
 }
 
+/// The Content-Security-Policy of every HTTPS response: everything
+/// comes from the daemon itself. Inline scripts and styles stay allowed
+/// because the pages use them; `data:` images are Pico's icons.
+const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+    style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; \
+    base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// Set the browser hardening headers.
+#[handler]
+async fn security_headers(res: &mut Response) {
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+}
+
 #[tokio::main]
 async fn main() {
     let timer = tracing_subscriber::fmt::time::LocalTime::new(time::macros::format_description!(
@@ -233,6 +259,7 @@ async fn main() {
 
     let router = Router::new()
         .hoop(compression)
+        .hoop(security_headers)
         .hoop(inject)
         .push(public)
         .push(protected);
