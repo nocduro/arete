@@ -137,12 +137,13 @@ impl Scribe for Page {
 }
 
 /// Set the HX-Trigger response header from a JSON value, escaping
-/// non-ASCII as \uXXXX. Browsers decode header bytes as Latin-1, so
-/// raw UTF-8 in the value (an em dash in a toast) arrives as mojibake.
+/// everything but printable ASCII as \uXXXX. Browsers decode header
+/// bytes as Latin-1, so raw UTF-8 in the value (an em dash in a toast)
+/// arrives as mojibake, and a header value cannot hold DEL at all.
 pub fn hx_trigger(res: &mut Response, json: &serde_json::Value) {
     let mut out = String::new();
     for c in json.to_string().chars() {
-        if c.is_ascii() {
+        if c.is_ascii_graphic() || c == ' ' {
             out.push(c);
         } else {
             // Escapes are only valid inside JSON string literals, and
@@ -153,7 +154,9 @@ pub fn hx_trigger(res: &mut Response, json: &serde_json::Value) {
             }
         }
     }
-    res.headers_mut().insert("HX-Trigger", out.parse().unwrap());
+    if let Ok(value) = out.parse() {
+        res.headers_mut().insert("HX-Trigger", value);
+    }
 }
 
 /// A bare HTML fragment (no `<html>`/`<head>`/`<body>` wrapper) for htmx partial responses.
@@ -173,17 +176,24 @@ impl Scribe for Fragment {
 mod tests {
     use super::*;
 
-    /// Pins the header escaping: pure ASCII on the wire, and the text —
-    /// em dash, astral plane and all — round-trips through JSON.
+    /// Pins the header escaping: printable ASCII on the wire, and the
+    /// text — em dash, astral plane, DEL and all — round-trips through
+    /// JSON.
     #[test]
     fn hx_trigger_header_is_ascii_and_round_trips() {
         let mut res = Response::new();
-        let json = serde_json::json!({ "showToast": { "message": "applied — ok 🚀" } });
+        let message = "applied — ok 🚀 \u{7f}";
+        let json = serde_json::json!({ "showToast": { "message": message } });
         hx_trigger(&mut res, &json);
 
         let value = res.headers().get("HX-Trigger").unwrap();
-        assert!(value.as_bytes().is_ascii());
+        assert!(
+            value
+                .as_bytes()
+                .iter()
+                .all(|b| b.is_ascii_graphic() || *b == b' ')
+        );
         let parsed: serde_json::Value = serde_json::from_str(value.to_str().unwrap()).unwrap();
-        assert_eq!(parsed["showToast"]["message"], "applied — ok 🚀");
+        assert_eq!(parsed["showToast"]["message"], message);
     }
 }
