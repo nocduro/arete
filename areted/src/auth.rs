@@ -4,8 +4,14 @@
 //! is keyed with the per-process [`HmacKey`] and also covers the user's
 //! password hash, so a cookie stops verifying when the daemon restarts,
 //! when that user's password changes, or when the user is removed.
+//!
+//! Login attempts from all clients share one [`LoginLimiter`]. Its
+//! state has a fixed size, so a flood of attempts cannot grow memory.
+//! The cost is that a flood also keeps honest logins out while it
+//! lasts; sessions that are already open keep working.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
@@ -33,6 +39,61 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+// --- Login rate limit ---
+
+/// Login attempts allowed in a burst.
+const LOGIN_BURST: u32 = 5;
+/// One more attempt is allowed per interval, up to the burst.
+const LOGIN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// A token bucket for login attempts.
+pub struct LoginLimiter(Mutex<Bucket>);
+
+struct Bucket {
+    tokens: u32,
+    refilled: Instant,
+}
+
+impl LoginLimiter {
+    pub fn new() -> Self {
+        Self(Mutex::new(Bucket {
+            tokens: LOGIN_BURST,
+            refilled: Instant::now(),
+        }))
+    }
+
+    /// Take one attempt. Returns false if none is left.
+    pub fn allow(&self) -> bool {
+        self.allow_at(Instant::now())
+    }
+
+    fn allow_at(&self, now: Instant) -> bool {
+        let mut bucket = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let whole = now.duration_since(bucket.refilled).as_millis() / LOGIN_INTERVAL.as_millis();
+        if whole >= LOGIN_BURST as u128 {
+            bucket.tokens = LOGIN_BURST;
+            bucket.refilled = now;
+        } else if whole > 0 {
+            // Advance by whole intervals only, so the rest of the
+            // current interval still counts.
+            let refill = whole as u32;
+            bucket.tokens = (bucket.tokens + refill).min(LOGIN_BURST);
+            bucket.refilled += LOGIN_INTERVAL * refill;
+        }
+        if bucket.tokens == 0 {
+            return false;
+        }
+        bucket.tokens -= 1;
+        true
+    }
+}
+
+impl Default for LoginLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // --- HMAC key ---
@@ -180,6 +241,27 @@ mod tests {
             }],
             ..SystemConfig::default()
         }
+    }
+
+    #[test]
+    fn login_limiter_allows_a_burst_then_one_per_interval() {
+        let limiter = LoginLimiter::new();
+        let start = Instant::now();
+        for _ in 0..LOGIN_BURST {
+            assert!(limiter.allow_at(start));
+        }
+        assert!(!limiter.allow_at(start));
+        assert!(!limiter.allow_at(start + LOGIN_INTERVAL / 2));
+
+        assert!(limiter.allow_at(start + LOGIN_INTERVAL));
+        assert!(!limiter.allow_at(start + LOGIN_INTERVAL));
+
+        // A long quiet time refills to the burst, never past it.
+        let later = start + LOGIN_INTERVAL * 100;
+        for _ in 0..LOGIN_BURST {
+            assert!(limiter.allow_at(later));
+        }
+        assert!(!limiter.allow_at(later));
     }
 
     #[test]

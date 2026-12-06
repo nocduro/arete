@@ -17,7 +17,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use salvo::prelude::*;
 
-use crate::auth::HmacKey;
+use crate::auth::{HmacKey, LoginLimiter};
 use crate::config::dataplane::{DataplaneConfig, DataplaneError};
 use crate::config::device_map::SwitchModel;
 use crate::config::system::SystemConfig;
@@ -142,6 +142,7 @@ pub type SharedSwitch = Arc<tokio::sync::Mutex<Switch>>;
 pub struct InjectState {
     pub state: ConfigReader,
     pub session_key: SessionKey,
+    pub login_limiter: Arc<LoginLimiter>,
     pub switch: SharedSwitch,
     pub telemetry: crate::telemetry::Telemetry,
     pub pending: PendingReader,
@@ -158,6 +159,7 @@ impl InjectState {
     ) {
         depot.inject(self.state.clone());
         depot.inject(self.session_key.clone());
+        depot.inject(self.login_limiter.clone());
         depot.inject(self.switch.clone());
         depot.inject(self.telemetry.clone());
         depot.inject(self.pending.clone());

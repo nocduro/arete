@@ -204,6 +204,7 @@ async fn main() {
     let inject = InjectState {
         state,
         session_key,
+        login_limiter: Arc::new(auth::LoginLimiter::new()),
         switch,
         telemetry,
         pending,
