@@ -49,14 +49,26 @@ impl HttpsRedirect {
             .filter(|h| !h.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| self.state.load().system.fqdn());
-        let url = if self.https_port == 443 {
-            format!("https://{host}{path}{query}")
-        } else {
-            format!("https://{host}:{}{path}{query}", self.https_port)
-        };
-        res.render(Redirect::permanent(url));
+        // Refuse a Host that makes no valid URL.
+        match https_redirect(&host, self.https_port, path, &query) {
+            Some(redirect) => res.render(redirect),
+            None => {
+                res.status_code(StatusCode::BAD_REQUEST);
+            }
+        }
         ctrl.skip_rest();
     }
+}
+
+/// Build the redirect to the same path and query on the HTTPS port.
+/// Returns `None` if `host` does not make a valid URL.
+fn https_redirect(host: &str, https_port: u16, path: &str, query: &str) -> Option<Redirect> {
+    let url = if https_port == 443 {
+        format!("https://{host}{path}{query}")
+    } else {
+        format!("https://{host}:{https_port}{path}{query}")
+    };
+    Redirect::with_status_code(StatusCode::PERMANENT_REDIRECT, url).ok()
 }
 
 /// The host of a Host header value, port stripped: "sw1.local:8080" →
@@ -251,7 +263,16 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_port;
+    use super::{https_redirect, strip_port};
+
+    #[test]
+    fn https_redirect_refuses_a_host_that_makes_no_url() {
+        assert!(https_redirect("sw1.local", 443, "/x", "?a=1").is_some());
+        assert!(https_redirect("[fe80::1]", 8443, "/", "").is_some());
+        for host in ["a b", "a<b", "a\"b", "[::1"] {
+            assert!(https_redirect(host, 443, "/", "").is_none(), "{host:?}");
+        }
+    }
 
     /// The redirect echoes the client's own Host back at it, so a
     /// mangled strip would bounce the operator to a name that doesn't
