@@ -51,8 +51,9 @@ fn login_page_content(error: Option<&str>, next: Option<&str>) -> Page {
 #[handler]
 pub async fn login_page(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let key = depot.obtain::<SessionKey>().unwrap();
+    let config = depot.obtain::<ConfigReader>().unwrap().load();
 
-    if auth::has_valid_session(req, key) {
+    if auth::has_valid_session(req, key, &config.system) {
         let next: Option<String> = req.query("next");
         res.render(Redirect::other(safe_redirect(next.as_deref())));
         return;
@@ -75,7 +76,7 @@ pub async fn login_submit(req: &mut Request, depot: &mut Depot, res: &mut Respon
     if let Some(user) = config.system.find_user(&username)
         && auth::verify_password(&password, &user.password_hash)
     {
-        auth::set_session_cookie(res, &user.username, key);
+        auth::set_session_cookie(res, user, key);
         res.render(Redirect::other(safe_redirect(next.as_deref())));
         return;
     }
@@ -99,7 +100,7 @@ pub async fn login_debug(req: &mut Request, depot: &mut Depot, res: &mut Respons
     let next: Option<String> = req.form("next").await;
 
     if let Some(user) = config.system.users.first() {
-        auth::set_session_cookie(res, &user.username, key);
+        auth::set_session_cookie(res, user, key);
         res.render(Redirect::other(safe_redirect(next.as_deref())));
     } else {
         res.render(login_page_content(Some("No users configured"), None));
