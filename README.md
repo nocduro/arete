@@ -150,7 +150,7 @@ onie-installer-arete-x86_64-v0.2.0.bin                                  100%   5
 ~/code/arete $ ssh root@arete
 
 Arete Network OS
-https://github.com/shadowinternet/arete
+https://github.com/nocduro/arete
 
 arete-mellanox:~# arete-reinstall
 /mnt/config/onie-installer-arete-x86_64-v0.2.0.bin: build v0.2.0, signed by key 878e350b4f3b2ae7
