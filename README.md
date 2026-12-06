@@ -24,6 +24,8 @@ Not done:
 - Upgrades through the web interface
 - MLAG
 - gNMI
+- Turning off SSH password login for root
+- Forcing a change of the default passwords
 
 ## Installation
 
