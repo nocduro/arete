@@ -207,6 +207,9 @@ unmount_all
 # --- Clean up and pack ---
 rm -f "${root_dir:?}/tmp/setup.sh" "${root_dir:?}/tmp/microcode.list" "${root_dir:?}/etc/resolv.conf"
 rm -rf "${root_dir:?}"/dev/* "${root_dir:?}"/var/cache/apk/*
+# Keep only Alpine's package keys: the image installs nothing from the local repo after this.
+find "${root_dir:?}/etc/apk/keys" -type f \
+    ! -name 'alpine-devel@lists.alpinelinux.org-*' -delete
 for dir in /home /media/cdrom /media/floppy /media/usb /srv \
         /usr/local/bin /usr/local/lib /usr/local/share; do
     rmdir -p "${root_dir:?}$dir" 2>/dev/null || true
