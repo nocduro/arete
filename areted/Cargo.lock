@@ -1486,9 +1486,9 @@ dependencies = [
 
 [[package]]
 name = "netlink_arena"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a38661ac8e1b0d2f6a3ae3fe873b105187e22eff6b3a1e63b147f37e352d42a6"
+checksum = "05fd32cc6122f8e148c75f3fb68d3d23c5aba7c191fc79ded28080290a647967"
 dependencies = [
  "bumpalo",
 ]
