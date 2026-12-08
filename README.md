@@ -6,16 +6,18 @@ Based on [Alpine Linux](https://alpinelinux.org) for the operating system, with 
 
 Project goal: a small OS that can run on used hardware for home lab or small deployments.
 
-Installs in 90s, boots in ~27s on a Mellanox SN2410.
+Features:
 
-Current status:
-
-- ONIE installation works, with optional config file on the USB drive
-- OS work is mostly done, the switch boots with A/B read only partitions for atomic upgrades and a config partition
+- ONIE installation, and upgrades with the same binary
+- Signed A/B OS upgrades with automatic rollback, read-only rootfs, hardware watchdog
+- Commit-confirmed config changes
+- Single file declarative config.json, desired state reconciliation for dataplane and system
 - Rust based plan/apply stages for netlink changes
-- Web UI shows fan speed, temperature, PSU status
+- Web UI shows live fan speed, temperature, PSU status, throughput
 - Basic layer 2 functions: configures a switch wide bridge, VLANs with netlink
-- Verification tests in QEMU for OS level changes like bumping kernel versions
+- QEMU verification for ONIE installation on the Mellanox ONIE recovery ISO, and other OS tests
+- Optional arete-config.txt file to configure the switch on first boot
+- Small and fast ~53MB installer, ~90s installation time, ~30s warm boot time on a Mellanox SN2410
 
 Not done:
 
@@ -37,14 +39,14 @@ Spectrum 1,2,3 should boot, I have tested on a SN2410 (Spectrum 1).
 Download the installer from the [releases](https://github.com/nocduro/arete/releases) page and place it in the root folder of a FAT32 USB drive, or use another [ONIE installation method](https://opencomputeproject.github.io/onie/user-guide/index.html). 
 The installer should use an ONIE discoverable name like `onie-installer-x86_64`.
 
-Optionally include an `arete-config.txt` file to load SSH keys, override the default password, management port configuration, etc.
+Optionally include an `arete-config.txt` file beside the installer to load SSH keys, override the default password, management port configuration, etc.
 
 ```
 # arete-config.txt - copied to /mnt/config and read on the next boot, then renamed 
-# to arete-config.txt.applied with secrets redacted and saved to /mnt/config
+# to arete-config.txt.applied with secrets redacted
 # One KEY=value per line; '#' starts a comment. Every key is optional.
 
-# Hostname (an FQDN is split into HOSTNAME and DOMAIN).
+# Hostname
 # Default: arete-<last 6 hex digits of the eth0 MAC>
 HOSTNAME=leaf-01
 DOMAIN=example.net
@@ -52,28 +54,24 @@ DOMAIN=example.net
 # Sets the web UI password for admin and the root password.
 # Default: arete
 PASSWORD=change-me
-# Or set root from a crypt hash instead (overrides PASSWORD for root):
-#ROOT_PASSWORD_HASH=$6$...
 
 # Repeat for each key.
-# Default: empty
 SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA... you@laptop
 
 # Management: the OOB port, or "bridge" for in-band on the untagged default VLAN.
 # Default: eth0
 MGMT_IFACE=eth0
 
-# IPv4: dhcp or a static address/prefix
+# IPv4: dhcp or a static address/prefix.
 # Default: dhcp
 MGMT_IP=192.0.2.10/24
 MGMT_GATEWAY=192.0.2.1
 
-# IPv6: slaac or a static address/prefix
+# IPv6: slaac or a static address/prefix. 
 # Default: slaac
 MGMT_IP6=2001:db8::10/64
 
-# Repeat for each DNS server, IPv4 or IPv6.
-# Default: empty, can be dynamic from DHCP
+# Repeat for each DNS server, IPv4 or IPv6. Uses values from DHCP or RDNSS if not specified.
 DNS=192.0.2.53
 DNS=2001:db8::53
 ```
@@ -115,7 +113,7 @@ The Arete root filesystem is read-only, all config is stored in `/mnt/config/are
 ## Upgrading to a new version
 
 An upgrade will store the new version in the inactive slot.
-It must be confirmed within 10 minutes before being promoted to stable, otherwise it will automatically rollback to the other slot.
+It must be confirmed within 10 minutes before being promoted to stable, otherwise it will automatically roll back to the other slot.
 Upgrading does not upgrade GRUB.
 
 Procedure:
@@ -219,7 +217,7 @@ All build outputs go in `out/`. `just installer` skips each stage whose inputs a
 ## Testing
 
 - `just check`: abuild verify, shell syntax, Python syntax, `cargo test`
-- `just verify`: install and boot in QEMU under Mellanox ONIE, upgrade and rollback scenarios (~4 min)
+- `just verify`: install and boot in QEMU under Mellanox ONIE, upgrade and rollback scenarios, management IP configuration (~4 min)
 
 `just verify` needs KVM (`/dev/kvm`), and downloads Mellanox's ONIE recovery ISO on the first run.
 
