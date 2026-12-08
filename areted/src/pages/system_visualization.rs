@@ -1,13 +1,6 @@
-//! System visualization: SVG renderings of the switch port side (cages
-//! colored by link state and speed) and FRU side (fans, PSUs, mgmt ports),
-//! embedded on the dashboard and refreshed over SSE with a morph swap.
-//!
-//! All geometry is computed from the model's [`PanelLayout`] (generated
-//! per platform, hand-authored in tools/layouts.py where we know the
-//! faceplate). Unrecognized hardware gets a plain strip of whatever swp
-//! ports the kernel reports, and no FRU view.
-//!
-//! Generated with Fable 5
+//! SVG front-panel (port cages) and rear FRU (fans, PSUs, mgmt) renderings
+//! for the dashboard, refreshed over SSE. Uses [`PanelLayout`] for known
+//! platforms and falls back to a plain `swp*` strip on unrecognized hardware.
 
 use std::collections::HashMap;
 

@@ -147,12 +147,8 @@ fn hwmon_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The kernel's platform driver builds the i2c mux tree and hotplug
-/// devices, but not the board's lm75 ambients or VR monitors — on SONiC
-/// those are instantiated by hw-management scripts. Do the equivalent
-/// here: write `driver addr` to the bus's new_device once per boot.
-/// The i2c core autoloads the driver module by device id. Only runs for
-/// a DMI-detected model, so a dev machine never touches its i2c buses.
+/// Instantiate board i2c sensors (lm75 ambients, PMBus VR monitors) that the
+/// kernel's platform driver doesn't create automatically. No-op on unknown models.
 pub fn ensure_platform_sensors(model: SwitchModel) {
     let Some(def) = model.def() else { return };
     for s in def.sensors {
@@ -246,11 +242,8 @@ fn read_switch_chip(dir: Option<&PathBuf>, ports: usize) -> SwitchChip {
     out
 }
 
-/// Chassis fans live on the switch driver's chip: `mlxsw` (Spectrum
-/// driver; also ASIC and module temps) or `mlxreg_fan` (standalone fan
-/// driver on some platform/kernel combos). Match by name only — "any
-/// chip with fans" would pick up PSU-internal fans (dps460) or a dev
-/// machine's fan controller.
+/// Match the chassis switch chip (`mlxsw` or `mlxreg_fan`) by name so PSU
+/// fans (`dps460`) and dev-machine controllers are ignored.
 fn switch_chip(dirs: &[PathBuf]) -> Option<&PathBuf> {
     dirs.iter()
         .find(|d| matches!(chip_name(d).as_str(), "mlxsw" | "mlxreg_fan"))
@@ -293,9 +286,7 @@ fn read_power(
             continue;
         };
         psu.fan_rpm = read_u32(&dir.join("fan1_input"));
-        // PMBus defines exactly three temperature registers
-        // (READ_TEMPERATURE_1..3 -> temp1..temp3); which exist varies by
-        // PSU model (inlet/hotspot/outlet), so report the hottest.
+        // PMBus exposes up to 3 temp sensors (inlet/hotspot/outlet); report hottest.
         psu.temp_mc = (1..=3u32)
             .filter_map(|i| read_mc(&dir.join(format!("temp{i}_input"))))
             .max();

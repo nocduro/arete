@@ -49,12 +49,8 @@ fn load_pem_pair(cert_path: &Path, key_path: &Path) -> Option<(String, String)> 
     Some((cert, key))
 }
 
-/// Tighten a private key to 0600. Keys written by older areted versions
-/// landed at the umask default (0644), so reuse is the remediation
-/// point for boxes that already have one. Only applied to the
-/// self-signed key we own — the ACME pair is the operator's (or a
-/// renewal client's) file, and silently rewriting its mode every boot
-/// would be a surprise.
+/// Tighten our self-signed key to 0600 (fixes keys written by older builds).
+/// Not applied to ACME keys, which belong to the operator/renewal client.
 fn restrict_to_owner(path: &Path) {
     let Ok(meta) = fs::metadata(path) else { return };
     let mut perms = meta.permissions();
@@ -73,17 +69,11 @@ fn save_pem_pair(
     cert_pem: &str,
     key_pem: &str,
 ) -> Result<(), TlsError> {
-    // 0700 on create; an existing directory keeps its mode (the key
-    // itself is 0600 either way).
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .context(CreateDirSnafu)?;
-    // Both writes are atomic so a power cut can't leave a torn PEM that
-    // parses at load and fails at serve time. The cert has nothing to
-    // hide, but the 0600 that rides along is harmless: only the daemon
-    // reads these.
     atomic_write_private(cert_path, cert_pem.as_bytes()).context(WriteFileSnafu {
         path: cert_path.display().to_string(),
     })?;
@@ -109,11 +99,7 @@ fn build_config(
     }
 }
 
-/// Build the SANs list: the derived web identity plus any extras.
-///
-/// fqdn covers the DNS name, bare hostname covers short-name access,
-/// hostname.local covers mDNS, localhost covers the console. Deduped
-/// (with no domain, fqdn IS the hostname) rather than special-cased.
+/// Derived web identity SANs (fqdn, hostname, `<hostname>.local`, localhost) plus extras, deduped.
 fn build_sans(cfg: &Config) -> Vec<String> {
     let sys = &cfg.system;
     let mut sans = Vec::new();

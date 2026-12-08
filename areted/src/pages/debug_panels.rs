@@ -1,9 +1,5 @@
-//! Hidden debug page (/debug/panels, not linked from any nav): renders
-//! every generated [`PlatformDef`] faceplate with synthetic interface and
-//! sensor data, so layouts can be eyeballed without the hardware. New
-//! platforms appear automatically once they're in the generated table.
-//!
-//! Generated with Fable 5
+//! Unlinked debug page (`/debug/panels`) rendering every generated
+//! [`PlatformDef`] faceplate with synthetic port and sensor data.
 
 use maud::{Markup, html};
 use netlink_arena::types::OperState;

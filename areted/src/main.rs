@@ -19,14 +19,8 @@ const CONFIG_PATH: &str = "config.json";
 #[folder = "static"]
 struct Static;
 
-/// HTTP -> HTTPS redirect handler.
-///
-/// Prefers the request's own Host header (port stripped), so the
-/// redirect works however the box was reached — by IP, by
-/// `<hostname>.local`, or by any DNS name — instead of bouncing every
-/// client to one configured name it may not be able to resolve. The
-/// configured web identity is only the fallback for clients that sent
-/// no Host header at all.
+/// HTTP -> HTTPS redirect using the request's `Host` header (port stripped),
+/// falling back to the configured FQDN if absent.
 struct HttpsRedirect {
     state: ConfigReader,
     https_port: u16,
@@ -133,11 +127,7 @@ async fn main() {
     ));
     tracing_subscriber::fmt().with_timer(timer).init();
 
-    // Resolved against the cwd once, at startup. The operator reading a
-    // failure here is on a serial console, and "config.json not found"
-    // doesn't say where to look; it also keeps every later path
-    // operation — notably the post-rename directory fsync in save() —
-    // independent of the process working directory.
+    // Resolve against cwd once at startup so error messages show the full path.
     let config_path = std::env::current_dir()
         .map(|d| d.join(CONFIG_PATH))
         .unwrap_or_else(|_| CONFIG_PATH.into());

@@ -1,38 +1,11 @@
-//! Live hardware telemetry: one sampling thread per source, one shared
-//! handle.
+//! Live hardware telemetry: one OS thread per source (`counters`, `panel`),
+//! each with its own netlink socket publishing latest-only samples into a
+//! `tokio::sync::watch` [`Slot`].
 //!
-//! Sources:
-//! - `counters` — the rtnetlink link dump, keeping the cumulative
-//!   `IFLA_STATS64` counters of every switch (`swp*`) and management
-//!   (`eth*`) port.
-//! - `panel` — link state and ethtool speed of the same ports, plus the
-//!   hwmon platform sensors.
-//!
-//! Each source runs on its own OS thread with its own netlink sockets and
-//! publishes into a [`Slot`], a `tokio::sync::watch` channel holding the
-//! newest sample. A subscriber reads the newest sample or awaits the next
-//! one; there is no backlog, so a slow reader only ever sees the latest.
-//! Threads never take the switch mutex, so sampling never queues behind a
-//! commit and a commit never waits on a firmware read.
-//!
-//! A thread parks while its slot has no subscribers and clears the slot
-//! on the way in, so an idle box does no sampling; a permanent subscriber
-//! such as an exporter keeps its source running. `subscribe` nudges the
-//! thread awake; a subscriber arriving mid-interval reads the slot and
-//! waits for the next tick, so the cadence never shifts. A subscriber may
-//! briefly see the last sample of a source that is about to park, and
-//! `None` from a source that has woken but not yet sampled.
-//!
-//! Ticks are scheduled by deadline, not by sleeping an interval: the next
-//! deadline is the previous one plus the interval, and a read that
-//! overruns skips forward to the next boundary instead of firing late and
-//! bunching up. Overruns are logged.
-//!
-//! A tick whose reads fail publishes nothing: the slot keeps the last good
-//! sample and subscribers see a gap. Sensor reads are best-effort inside
-//! [`hwmon`] and never fail a tick.
-//!
-//! Samples carry cumulative counters; [`throughput`] derives rates.
+//! Threads park (and clear the slot) when there are no subscribers, wake on
+//! `subscribe()`, and schedule ticks by deadline (skipping overruns instead of
+//! bunching up). Failed reads keep the last good sample; [`throughput`] derives
+//! bit rates from cumulative counter samples.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};

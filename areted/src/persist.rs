@@ -1,27 +1,12 @@
-//! Atomic file writes.
-//!
-//! All the filesystem edge cases live here so callers don't carry them:
-//! temp-file modes, fsync ordering, and empty parent paths. Callers get
-//! one guarantee: after [`atomic_write`] returns Ok, the file holds
-//! exactly the new bytes with the requested mode, survives a power cut,
-//! and was never observable in a partial state.
+//! Atomic file writes (temp file, fsync, rename, dir fsync).
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-/// Write `bytes` to `path` atomically (temp file, fsync, rename) with
-/// mode `mode`, so a power cut mid-write can't corrupt the file.
-///
-/// The temp file gets `mode` before anything is written to it: a
-/// default-mode temp file would expose the contents for the width of
-/// the write and then hand that mode to the real file on rename.
-/// `mode()` only applies on create, so a leftover temp file from an
-/// interrupted earlier write is chmodded explicitly.
+/// Write `bytes` to `path` atomically with permissions `mode`.
+/// Chmods explicitly because `OpenOptions::mode` only applies on creation.
 pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    // Appended, not substituted for the existing extension: the system
-    // apply writes /etc/dhcpcd.conf, and `with_extension` would aim the
-    // temp file at /etc/dhcpcd.tmp — a different file's name.
     let tmp = tmp_path(path);
     let write = || -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
@@ -34,40 +19,28 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()>
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
-        // Syncing the file only makes its *contents* durable; the rename
-        // lives in the parent directory and can still be lost on a power
-        // cut, silently reverting the write. Without this, "write
-        // succeeded" doesn't mean "survives a reboot".
+        // Fsync parent directory so the rename itself survives a power cut.
         std::fs::File::open(parent_dir(path))?.sync_all()?;
         Ok(())
     };
     write().inspect_err(|_| {
-        // Don't leave a partial temp file lying around for someone to
-        // find (and wonder about) during an incident.
         let _ = std::fs::remove_file(&tmp);
     })
 }
 
-/// [`atomic_write`] at mode 0600, for files no other user may ever read
-/// — the config holds password hashes.
+/// [`atomic_write`] with mode `0600` (for files with password hashes).
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     atomic_write(path, bytes, 0o600)
 }
 
-/// The temp file `path` is staged through: `<path>.tmp`.
+/// Append `.tmp` rather than replacing the existing extension.
 fn tmp_path(path: &Path) -> std::path::PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".tmp");
     name.into()
 }
 
-/// The directory holding `path`, for fsyncing a rename into place.
-///
-/// A bare filename's parent is `Some("")`, not `None` — and gen_users
-/// runs on exactly that, `config.json` relative to /etc/areted (the
-/// daemon resolves its path against the cwd at startup). Opening `""`
-/// fails, so the empty parent has to become `.` rather than be
-/// skipped, or the directory sync silently never happens.
+/// Parent directory for fsync; maps a bare filename's empty parent to `.`.
 fn parent_dir(path: &Path) -> &Path {
     match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -84,8 +57,6 @@ mod tests {
         std::env::temp_dir().join(format!("areted-persist-{tag}-{}.dat", std::process::id()))
     }
 
-    /// Pins the empty-parent rule on `parent_dir`: a bare filename's
-    /// parent is the cwd, not "no directory".
     #[test]
     fn parent_dir_of_a_bare_filename_is_the_cwd() {
         assert_eq!(parent_dir(Path::new("config.json")), Path::new("."));
@@ -96,9 +67,6 @@ mod tests {
         assert_eq!(parent_dir(Path::new("./config.json")), Path::new("."));
     }
 
-    /// A leftover temp file from an interrupted write is the interesting
-    /// case: `mode()` is a no-op when the file already exists, and the
-    /// rename would hand its stale mode to the real file.
     #[test]
     fn written_file_is_not_group_or_world_readable() {
         let path = temp_path("perms");
@@ -116,10 +84,6 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// The system apply writes world-readable files (/etc/hostname,
-    /// /etc/dhcpcd.conf), so the requested mode has to be honoured rather
-    /// than clamped to the config file's 0600 — a 0600 /etc/hostname would
-    /// break every non-root reader of it.
     #[test]
     fn requested_mode_is_honoured() {
         let path = temp_path("mode");
@@ -133,8 +97,6 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Pins `tmp_path`'s append (see the caption in `atomic_write`):
-    /// `.tmp` is added, never substituted for the extension.
     #[test]
     fn temp_path_appends_rather_than_replaces() {
         assert_eq!(
@@ -147,10 +109,7 @@ mod tests {
         );
     }
 
-    /// The module's core guarantee, exercised on the failure path: a
-    /// write that can't complete leaves the previous contents intact
-    /// and no temp file behind. (Assumes the tests don't run as root,
-    /// which ignores permission bits.)
+    // Assumes tests don't run as root (which ignores directory permissions).
     #[test]
     fn failed_write_leaves_the_previous_contents_intact() {
         let dir = std::env::temp_dir().join(format!("areted-persist-ro-{}", std::process::id()));
@@ -171,8 +130,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A failure after the temp file was written (here: the rename,
-    /// because the target is a directory) must clean the temp file up.
     #[test]
     fn failed_rename_cleans_up_the_temp_file() {
         let dir = std::env::temp_dir().join(format!("areted-persist-isdir-{}", std::process::id()));

@@ -1,22 +1,7 @@
-//! Bootstrap configuration: settings consumed once at daemon startup.
-//!
-//! The sections split by *when* a field acts. `system` fields act at
-//! runtime (users are read per request, hostname is reconciled onto the
-//! OS); `dataplane` fields are reconciled at runtime; bootstrap fields
-//! are read exactly once, before the daemon can serve a request —
-//! listeners, TLS identity, the mDNS responder, and the manage gates.
-//! They are therefore immutable for the life of the process:
-//! [`commit`](super::ConfigStore::commit) refuses a config whose
-//! bootstrap section differs from the running one, and the only way to
-//! change them is to edit `config.json` and restart areted.
-//!
-//! The immutability is load-bearing, not cosmetic. Because a commit can
-//! never flip a manage gate, an apply and its rollback always run under
-//! the same gates — the whole family of "a commit enabled management,
-//! then failed mid-apply; roll back under whose flags?" edge cases is
-//! unrepresentable rather than handled. (Prior art for the split:
-//! Envoy's bootstrap config vs xDS, PostgreSQL's context=postmaster
-//! parameters, Docker's restart-bound daemon.json.)
+//! Startup-only configuration (listeners, TLS, mDNS, manage gates).
+//! Immutable at runtime — changes require editing `config.json` and
+//! restarting `areted` so an apply and its rollback always share the
+//! same manage gates.
 
 use std::net::IpAddr;
 
@@ -36,29 +21,18 @@ pub struct BootConfig {
     pub sans: Vec<String>,
     #[serde(default = "default_certs_dir")]
     pub certs_dir: String,
-    /// Allow the daemon to mutate kernel network state at all: boot
-    /// apply, config commits, and manual reconcile/bridge actions.
-    /// Off by default so accidentally running areted on a dev machine
-    /// can't clobber its network config; the switch image enables it.
+    /// Allow mutating kernel network state (off by default for dev machines).
     #[serde(default)]
     pub manage_dataplane: bool,
-    /// Allow the daemon to mutate OS state outside its own config file:
-    /// hostname, `/etc/hosts`, credentials, management addressing.
-    /// Off by default for the same reason as `manage_dataplane`.
+    /// Allow mutating OS state outside config.json (off by default for dev machines).
     #[serde(default)]
     pub manage_system: bool,
-    /// Allow instantiating the platform's extra i2c sensor chips at
-    /// startup (writes to /sys/bus/i2c/.../new_device). On by default:
-    /// unlike manage_dataplane this only runs after a positive
-    /// Mellanox/NVIDIA DMI vendor+model match, so it can't fire on a
-    /// dev machine; the flag is the operator off-switch.
+    /// Instantiate extra platform i2c sensors on DMI-matched Mellanox/NVIDIA hardware.
     #[serde(default = "default_true")]
     pub manage_sensors: bool,
-    /// Answer mDNS queries for <hostname>.local and advertise the web
-    /// UI over DNS-SD on the management interface. Off by default.
+    /// Run the built-in mDNS/DNS-SD responder on `mdns_iface`.
     #[serde(default)]
     pub mdns: bool,
-    /// Interface the mDNS responder binds to.
     #[serde(default = "default_mdns_iface")]
     pub mdns_iface: String,
 }
@@ -100,10 +74,6 @@ fn default_true() -> bool {
 }
 
 impl BootConfig {
-    /// Reject configs the daemon can't start on. Fatal at load — a bad
-    /// listen address means the daemon can't even serve the page to fix
-    /// it — and never re-checked after: the section is immutable while
-    /// the daemon runs.
     pub fn validate(&self) -> Result<(), BootError> {
         ensure!(
             self.listen.parse::<IpAddr>().is_ok(),

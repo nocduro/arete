@@ -1,17 +1,7 @@
-//! Commit-confirmed: the site-wide pending banner, the Confirm/Cancel
-//! actions, and the expiry timer.
+//! Commit-confirmed banner, Confirm/Cancel handlers, and expiry timer.
 //!
-//! The banner renders on every page from the lock-free
-//! [`PendingReader`] snapshot — a pending window is exactly the moment
-//! the operator may be reconnecting from a new address, so whatever
-//! page they land on must show it. The countdown is client-side
-//! cosmetics; the authoritative deadline lives in the store and the
-//! timer spawned next to it.
-//!
-//! Form outcomes here and in the config forms are 200 with a
-//! re-rendered fragment, success or failure: htmx swallows non-2xx
-//! bodies, so an error status would blank the UI instead of showing
-//! the message.
+//! Forms return HTTP 200 with a re-rendered fragment on both success and
+//! error because htmx discards non-2xx response bodies.
 
 use maud::{Markup, html};
 use salvo::prelude::*;
@@ -27,12 +17,10 @@ const SAVE_FAILED: &str = "failed to save the config to disk — a reboot will u
 /// How long an unconfirmed change stays live before auto-revert.
 pub const WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The commit step every config form shares: plain or confirmed per
-/// the form's checkbox, with the `CommitError` → (status, message)
-/// table stated once. `Ok(None)`: committed and saved. `Ok(Some(_))`:
-/// a confirmation window is armed — the caller passes it to
-/// [`spawn_revert_timer`] after dropping the switch lock. `Err(())`:
-/// the error response is already rendered; just return.
+/// Shared commit step for config forms. Returns `Ok(Some(_))` when a
+/// confirmation window is armed (caller spawns [`spawn_revert_timer`] after
+/// dropping the switch lock), `Ok(None)` when committed, or `Err(())` after
+/// rendering the error response.
 pub fn commit_and_respond(
     sw: &mut Switch,
     new_config: Config,
@@ -74,8 +62,7 @@ pub fn commit_and_respond(
     })
 }
 
-/// The banner slot for the current pending state — empty when idle.
-/// Lock-free: reads the published view, never the switch mutex.
+/// Pending banner markup for the page shell (reads lock-free [`PendingReader`]).
 pub fn page_banner(depot: &Depot) -> Markup {
     let pending = depot.obtain::<PendingReader>().unwrap().load();
     banner_markup(pending.as_ref().as_ref())
