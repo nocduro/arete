@@ -1,10 +1,4 @@
-//! System configuration: the daemon and the OS around it.
-//!
-//! Distinct from the dataplane section (the switching hardware) and the
-//! bootstrap section (settings consumed once at startup — see
-//! [`bootstrap`](super::bootstrap)). Every field here acts at runtime:
-//! read live from the published snapshot (`users`), or reconciled onto
-//! the OS by the system apply (`hostname`).
+//! System configuration: runtime daemon and OS settings.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -25,13 +19,8 @@ pub fn inband_link_name(vid: u16) -> String {
     format!("{BRIDGE_NAME}.{vid}")
 }
 
-/// The vid of an in-band link name areted could have created, or None
-/// for any other name. A link is areted's to replace and delete
-/// exactly when its name parses here: a valid vid in canonical form —
-/// the round trip through [`inband_link_name`] rejects `bridge.0100`
-/// and `bridge.+100`, which the `u16` parse alone would accept.
-/// `bridge.9999` or `bridge.1` can only be hand-made — no config
-/// produces them — so they are foreign and never touched.
+/// Parse a canonical `bridge.<vid>` name (vid 2–4094). Rejects non-canonical
+/// forms (`bridge.0100`, `bridge.+100`) and vid 1 so hand-made links are ignored.
 pub fn parse_inband_link_name(name: &str) -> Option<u16> {
     let vid: u16 = name
         .strip_prefix(BRIDGE_NAME)?
@@ -41,25 +30,15 @@ pub fn parse_inband_link_name(name: &str) -> Option<u16> {
     ((2..=crate::vlan::VLAN_MAX).contains(&vid) && name == inband_link_name(vid)).then_some(vid)
 }
 
-/// Management addressing (through per-instance dhcpcd services — areted
-/// renders `/etc/dhcpcd/{oob,inband}.conf` and manages `dhcpcd-oob` and
-/// `dhcpcd-inband`; dhcpcd owns the addresses). At most two interfaces
-/// exist by construction: the physical out-of-band port and the in-band
-/// path over the dataplane bridge. Both `None` means hands-off — areted
-/// neither writes `/etc/dhcpcd/` nor touches links, and whatever the
-/// seed or the shipped baseline put there governs, so upgrading a box
-/// never has areted seize a file the operator didn't ask it to own.
-/// `deny_unknown_fields` because a typo'd `oob`/`inband` key would
-/// otherwise parse silently to an *empty* Management — and empty means
-/// hands-off, which on an in-band box would read as "tear the management
-/// link down". Those two keys are the one place a typo turns into a
-/// teardown instead of a parse error, so they parse strictly.
+/// Management addressing (`oob` and/or `inband`), driven via per-instance
+/// dhcpcd configs under `/etc/dhcpcd/`.
+///
+/// Both `None` is hands-off (leaves existing dhcpcd configs and links alone).
+/// `deny_unknown_fields` prevents a typo'd key from silently parsing as empty.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Management {
-    /// The out-of-band port (`eth0` on the SN2410; the seed's
-    /// MGMT_IFACE can name another). Must be a plain physical
-    /// interface that already exists — areted only addresses it.
+    /// Physical out-of-band port (e.g. `eth0`).
     #[serde(default)]
     pub oob: Option<OobIface>,
     #[serde(default)]
@@ -84,19 +63,14 @@ pub struct OobIface {
     pub addressing: Addressing,
 }
 
-/// In-band management, over the dataplane bridge.
+/// In-band management over the dataplane bridge.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Inband {
-    /// The untagged/default vlan: dhcpcd runs on the bridge device
-    /// itself. No link is created — the kernel already delivers
-    /// untagged traffic to the bridge.
+    /// Untagged/default VLAN: dhcpcd runs directly on `bridge`.
     Native(Addressing),
-    /// A tagged vlan: areted creates `bridge.<vid>` and owns it.
+    /// Tagged VLAN (vid 2–4094; vid 1 is the bridge default_pvid): creates `bridge.<vid>`.
     Vlan {
-        /// 802.1Q vid on the bridge. 2-4094: vid 1 is the kernel's
-        /// default_pvid and is never areted's to manage — the
-        /// untagged case is `Native`.
         vid: u16,
         #[serde(flatten)]
         addressing: Addressing,
@@ -126,9 +100,7 @@ pub struct Addressing {
     pub ipv4: Ipv4Mode,
     #[serde(default)]
     pub ipv6: Ipv6Mode,
-    /// Static DNS servers, rendered as dhcpcd's
-    /// `static domain_name_servers` — they override lease- and
-    /// RA-provided DNS. Empty means lease/RA DNS wins.
+    /// Static DNS servers; overrides lease/RA DNS when non-empty.
     #[serde(default)]
     pub dns: Vec<IpAddr>,
 }
@@ -157,18 +129,12 @@ pub enum Ipv4Mode {
     None,
 }
 
-/// No Dhcpv6 variant on purpose: unwanted (operator decision) and
-/// unbenchable in the lab. It can return as a plain variant if that
-/// ever changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Ipv6Mode {
-    /// dhcpcd processes RAs: SLAAC address, default route, RDNSS.
     #[default]
     Slaac,
-    /// Static address; RAs are still processed, so the default route
-    /// (and any RDNSS) continue to come from RA — there is no static
-    /// v6 gateway, matching the seed's contract.
+    /// Static address; default route and RDNSS still come from RAs.
     Static {
         address: Ipv6Net,
     },
@@ -177,36 +143,19 @@ pub enum Ipv6Mode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemConfig {
-    /// The box's name, as a single DNS label. Source of truth for
-    /// `/etc/hostname`, `/etc/hosts`, the live `sethostname`, and the
-    /// mDNS name — all of which used to be set behind the daemon's back
-    /// by `arete-apply-config`.
+    /// Single DNS label; source of truth for `/etc/hostname`, `/etc/hosts`,
+    /// live hostname, and mDNS.
     #[serde(default = "default_hostname")]
     pub hostname: String,
-    /// DNS domain the box belongs to, or empty for none. Combined with
-    /// `hostname` by [`SystemConfig::fqdn`].
-    ///
-    /// This used to be the *web* identity (the redirect target and first
-    /// TLS SAN) rather than a DNS domain. Those are now derived from
-    /// `hostname` + this, so an old config's `"domain": "arete"` yields
-    /// the FQDN `arete.arete` in a certificate SAN until it is reseeded —
-    /// cosmetic on a self-signed cert, and the redirect no longer depends
-    /// on it at all.
+    /// Optional DNS domain; combined with `hostname` by [`SystemConfig::fqdn`].
     #[serde(default)]
     pub domain: String,
-    /// Root's password hash for `/etc/shadow`, in crypt format
-    /// (`$6$...`) or a lock marker (`!`, `*`). None leaves root's
-    /// entry entirely alone — absent is "not managed", not "locked".
+    /// Root's `/etc/shadow` password field (`$...`, `!`, or `*`). `None` leaves it alone.
     #[serde(default)]
     pub root_password_hash: Option<String>,
-    /// Public keys for root's `/root/.ssh/authorized_keys`, one per
-    /// entry. Empty leaves the file alone.
+    /// Lines for `/root/.ssh/authorized_keys`. Empty leaves the file alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_authorized_keys: Vec<String>,
-    /// Management addressing, applied by rendering
-    /// `/etc/dhcpcd/{oob,inband}.conf` and managing `dhcpcd-oob` /
-    /// `dhcpcd-inband`. See [`Management`] for the hands-off rule when
-    /// both `oob` and `inband` are `None`.
     #[serde(default)]
     pub management: Management,
     #[serde(default)]
@@ -289,12 +238,7 @@ impl SystemConfig {
         self.users.iter().find(|u| u.username == username)
     }
 
-    /// The box's fully-qualified name: `hostname.domain`, or bare
-    /// `hostname` when no domain is set.
-    ///
-    /// This is the web identity — the TLS SAN and the HTTPS redirect
-    /// fallback — so it is derived rather than separately configurable.
-    /// Two fields that must agree to work is a config you can get wrong.
+    /// `hostname.domain`, or bare `hostname` when `domain` is empty.
     pub fn fqdn(&self) -> String {
         if self.domain.is_empty() {
             self.hostname.clone()
@@ -326,14 +270,7 @@ fn validate_addressing(name: &str, addressing: &Addressing) -> Result<(), System
     Ok(())
 }
 
-/// Whether `label` is a usable single DNS label: 1–63 bytes, ASCII
-/// alphanumeric plus `-`, and not starting or ending with `-`.
-///
-/// Deliberately stricter than `/etc/hostname` allows and stricter than
-/// the old `arete-config.txt` regex in one respect: no dots. A dot would
-/// make `fqdn()` produce a name with the domain in the middle, and the
-/// mDNS responder only ever answers for the first label anyway — so an
-/// FQDN here is a config whose parts silently disagree.
+/// Single DNS label: 1–63 ASCII alphanumeric or `-`, not starting/ending with `-`.
 fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && label.len() <= 63
@@ -344,28 +281,19 @@ fn valid_label(label: &str) -> bool {
         && !label.ends_with('-')
 }
 
-/// Shared with the settings form, so the field-level error and the
-/// commit-level rejection can never disagree.
 pub(crate) fn valid_hostname(hostname: &str) -> bool {
     valid_label(hostname)
 }
 
-/// Whether `domain` is a usable DNS domain: empty (none), or dot-joined
-/// labels within the 253-byte name limit. Shared with the settings form.
 pub(crate) fn valid_domain(domain: &str) -> bool {
     domain.is_empty() || (domain.len() <= 253 && domain.split('.').all(valid_label))
 }
 
-/// Whether `hash` can be root's password field in /etc/shadow: a crypt
-/// hash (`$...`) or a lock marker (`!` or `*`).
+/// Crypt hash (`$...`) or lock marker (`!`, `*`), with no `:` or newline.
 pub(crate) fn valid_root_hash(hash: &str) -> bool {
-    // A colon or newline would corrupt the shadow line format;
-    // requiring a crypt prefix or lock marker catches the likelier
-    // mistake of pasting the plaintext password.
     (hash.starts_with('$') || hash == "!" || hash == "*") && !hash.contains([':', '\n'])
 }
 
-/// Whether `key` is one non-empty authorized_keys line.
 pub(crate) fn valid_ssh_key(key: &str) -> bool {
     !key.trim().is_empty() && !key.contains(['\n', '\r'])
 }

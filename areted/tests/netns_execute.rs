@@ -583,16 +583,12 @@ netns_test! {
 
 // --- forward-order revert ---
 //
-// The store's unwind — a failed commit's rollback and the confirm
-// window's revert — is a plain *forward* converge of the old config,
-// dataplane before system, identical to the forward apply. There used
-// to be a reverse-order `rollback()` on the theory that the system
-// section may reference dataplane objects about to revert away; these
-// tests pin the claim that let it be deleted: a forward converge
-// restores the kernel from every state a failed or completed
-// new-config apply can leave behind.
+// Rollback and confirm-window revert both re-apply the old config in
+// the normal order (dataplane before system). These tests verify that
+// re-applying the old config restores the kernel from any completed or
+// partial apply without needing a separate reverse-order rollback path.
 
-/// One forward converge, the same section order as the store's apply:
+/// Apply dataplane then system in the same order `ConfigStore` uses, so
 /// the bridge and ports exist before the system pass plans in-band
 /// links against them.
 fn converge(
@@ -625,12 +621,6 @@ fn bridge_self_vids(netlink: &mut Netlink) -> Vec<u16> {
 }
 
 netns_test! {
-    /// Revert from a *fully applied* new config: forward converge(old)
-    /// puts every port attribute, VLAN membership, in-band link, and
-    /// bridge self-vid back exactly where the old config had them —
-    /// asserted by comparing full kernel observations, not spot checks.
-    /// Nothing the system section owns (the stale `bridge.200` link)
-    /// blocks the dataplane pass that runs first.
     fn forward_order_revert_restores_the_previous_config(netlink) {
         for name in ["swp1", "swp2"] {
             netlink.apply(&NewLink::new(name).dummy()).unwrap();
@@ -785,12 +775,6 @@ netns_test! {
 }
 
 netns_test! {
-    /// The rollback scenario proper: a commit's forward apply dies
-    /// partway — new dataplane fully applied, new system section only
-    /// as far as its first op (`AddBridgeVid 200`; the vlan link never
-    /// got created). Forward converge(old) unwinds it: ports revert,
-    /// the orphaned self-vid is deleted, and the old in-band link —
-    /// still correct throughout — is left in place, not flapped.
     fn forward_order_revert_unwinds_a_partial_apply(netlink) {
         netlink.apply(&NewLink::new("swp1").dummy()).unwrap();
         let (root, files) = scratch("fwd-partial");

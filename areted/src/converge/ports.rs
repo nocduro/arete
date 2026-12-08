@@ -13,15 +13,9 @@
 //! re-applying the last-known-good config; see
 //! [`ConfigStore::commit`](crate::config::ConfigStore::commit).
 //!
-//! The enslave baseline: a port joining the bridge loses its old
-//! membership and gains exactly one kernel-installed entry — vid 1,
-//! PVID|UNTAGGED, the bridge's default_pvid. Post-enslave diffs must
-//! start from that entry, or it silently survives and passes traffic
-//! the config never allowed. default_pvid is 1 by assumption: areted
-//! never configures it (the bridge reconcile manages vlan_filtering
-//! only); if a default_pvid knob ever appears, the baseline must
-//! become the observed value. The netns test
-//! `enslaving_reconcile_converges_in_one_pass` pins the kernel half.
+//! The enslave baseline: a port joining a bridge loses its old VLANs and
+//! gets the kernel's default_pvid entry (assumed to be vid 1, PVID|UNTAGGED).
+//! Post-enslave diffs start from that entry so it doesn't leak.
 
 use std::collections::HashMap;
 
@@ -422,16 +416,9 @@ pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelPortState>, PortsE
     Ok(results)
 }
 
-/// Plan every port change without touching the kernel: sort, validate
-/// speeds against hardware, resolve controllers, and diff each port.
-///
-/// Fail fast: a config the switch can't satisfy — an unsupported speed,
-/// a dangling controller, no bridge — returns the errors and no plans,
-/// so nothing is half-applied. A configured port that's merely absent
-/// from the kernel is different: that's transient kernel state (a
-/// breakout mid-change, a config copied from a bigger model), not a
-/// config error, and one stale entry must not veto converging the
-/// other 47 ports. It logs and is skipped.
+/// Plan all port changes: validate speeds and controllers up front (failing
+/// fast so nothing is half-applied), then diff each port. Missing ports log
+/// and are skipped rather than blocking the rest.
 fn plan_all(
     bridge_name: &str,
     desired_ports: &[PortConfig],
@@ -522,9 +509,8 @@ pub fn reconcile_all(
 ) -> Result<(), Vec<PortsError>> {
     let plans = plan_all(bridge_name, desired_ports, actual_ports)?;
 
-    // One bad port doesn't stop the others ("no hostages",
-    // config/mod.rs); everything rejectable up front already was, in
-    // plan_all.
+    // One bad port doesn't stop the others; everything rejectable up
+    // front already was, in plan_all.
     let mut errors: Vec<PortsError> = Vec::new();
     for plan in &plans {
         tracing::info!(%plan);

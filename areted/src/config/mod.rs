@@ -1,72 +1,30 @@
-//! Switch configuration: one file, one transaction.
+//! Switch configuration: one JSON file ([`Config`]) with three sections:
+//! [`bootstrap`] (startup-only, immutable at runtime), [`system`] (OS/daemon),
+//! and [`dataplane`] (bridge and ports).
 //!
-//! [`Config`] is the whole desired state of the box, split by *when*
-//! each field acts: a [`bootstrap`] section (consumed once at startup,
-//! immutable while the daemon runs), a [`system`] section (the daemon
-//! and the OS around it, reconciled at runtime), and a [`dataplane`]
-//! section (the switching hardware, reconciled at runtime). All three
-//! live in a single JSON file so a commit is one atomic write and can't
-//! tear.
+//! [`ConfigStore`] is the single runtime writer and owns transactions,
+//! commit-confirmed windows, and rollback. Section applies reconcile against
+//! observed state, so the store does not diff old vs. new config.
 //!
-//! [`ConfigStore`] is the only writer while the daemon runs — the one
-//! other writer, gen_users, edits the file offline and its docs say to
-//! restart afterwards. The store owns the running config, the
-//! transaction, and rollback. It deliberately does *not* diff old
-//! config against new: the section applies are themselves reconcilers,
-//! each planning against observed state, so applying a converged
-//! section costs a read and an empty plan. Skipping work is the plan
-//! layer's job; the store's job is the transaction.
+//! # Invariants
 //!
-//! # Rules
-//!
-//! Four rules the store is built around, stated once here. Comments
-//! elsewhere refer to them by name.
-//!
-//! - **Accepted-but-not-applied is forbidden.** Anything a commit
-//!   accepts is applied to the box in that commit. Changes that can't
-//!   be (bootstrap fields, sections the daemon doesn't manage) are
-//!   refused up front.
-//! - **No hostages.** Independent things fail independently: a failed
-//!   dataplane apply doesn't skip the system apply, one bad port
-//!   doesn't stop the others, an invalid dataplane section inherited
-//!   from a hand-edited file doesn't block system edits. The first
-//!   failure still fails the commit — the rest of the converge just
-//!   isn't skipped because of it. The stakes: on a tagged in-band box
-//!   the system apply recreates the management link each boot, so
-//!   skipping it over an unrelated failure means no management at all
-//!   that boot.
-//! - **Rollback is a forward converge.** Undoing a failed or cancelled
-//!   change is just applying the old config — same code path, same
-//!   section order. Any successful converge means the box matches
-//!   `running`, so it clears `needs_reapply` no matter which path ran
-//!   it.
-//! - **Disk holds the revert target.** A commit saves only after it
-//!   fully applied, and a confirm-window commit doesn't save until
-//!   confirmed. The file on disk is therefore always the config to
-//!   fall back to, and a crash or reboot reverts through the ordinary
-//!   boot path with no recovery code.
+//! - Commits refuse changes that cannot be applied at runtime (bootstrap
+//!   fields or unmanaged dataplane changes).
+//! - Failures in one section or port do not skip the rest (though the first
+//!   error still fails the commit).
+//! - Rollback and revert simply re-apply the previous config in the normal
+//!   order (dataplane before system).
+//! - Disk always holds the last confirmed config; commits save only after a
+//!   clean apply, and commit-confirmed changes save only on confirm.
 //!
 //! # Compatibility
 //!
-//! Two images can read the same file: after an A/B rollback, an older
-//! image boots with a config.json that a newer one wrote. The file
-//! carries a top-level `config_version`, and a build refuses a file
-//! whose version is higher than [`CONFIG_VERSION`]. A file without the
-//! field predates it and is version 1.
-//!
-//! Most changes need no bump: a new field with a serde default reads
-//! fine in a newer build, and an older build ignores it (most structs
-//! accept unknown fields; it is dropped on the older build's next
-//! save). Bump [`CONFIG_VERSION`] for any change an older build cannot
-//! parse: a new enum variant, a renamed or retyped field, or a new
-//! field in a `deny_unknown_fields` struct. Every released version
-//! keeps a sample file under `config/fixtures/` that current code must
-//! still load.
-//!
-//! Before the first bump: a build running an unconfirmed A/B trial must
-//! not save config.json in its new format, so a trial that is not kept
-//! returns to a file the old build reads. Nothing enforces that yet;
-//! `config_version_is_still_1` fails on the bump as the reminder.
+//! `config_version` prevents an older image (after an A/B rollback) from
+//! loading a newer format; files without it are version 1. Adding a field with
+//! a serde default needs no bump; breaking changes (new enum variants,
+//! renames/retypes, fields in `deny_unknown_fields` structs) bump
+//! [`CONFIG_VERSION`]. Before the first bump, an unconfirmed A/B trial must
+//! not save in the new format (`config_version_is_still_1` is the reminder).
 
 pub mod bootstrap;
 pub mod dataplane;
@@ -88,15 +46,10 @@ use crate::converge::system::SystemApplyError;
 use crate::persist::atomic_write_private;
 use crate::state::{ConfigPublisher, PendingPublisher, PendingView};
 
-/// The one bridge this OS runs. The name is fixed — a rename is the
-/// one dataplane change a rollback can't unwind, and nothing needs it —
-/// and it spans sections: the dataplane reconciles the device, the
-/// system section derives in-band link names from it. Bridge
-/// *attributes* stay configurable in [`dataplane::BridgeConfig`].
+/// Fixed name of the switch bridge (shared by dataplane and in-band system links).
 pub const BRIDGE_NAME: &str = "bridge";
 
-/// The config file format this build reads and writes. See the
-/// module doc's Compatibility section for when to bump it.
+/// Current config file format version (see module doc).
 pub const CONFIG_VERSION: u32 = 1;
 
 /// The version field of a config file, read before the rest.
@@ -138,11 +91,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// Load from `path`. Returns `None` if the file doesn't exist.
-    ///
-    /// A file that exists but doesn't parse is an error rather than a
-    /// fallback to defaults: silently starting from defaults would wipe
-    /// the switch's real config on the next apply.
+    /// Load from `path`, or `Ok(None)` if absent. Parse errors are fatal so
+    /// a corrupt file never silently resets to defaults.
     pub fn load(path: &Path) -> Result<Option<Self>, PersistError> {
         let data = match std::fs::read_to_string(path) {
             Ok(data) => data,
@@ -163,32 +113,19 @@ impl Config {
             }
         );
         let config: Self = serde_json::from_str(&data).context(ParseSnafu { path })?;
-        // Bootstrap and system stay fatal: the daemon can't listen on a
-        // bad bootstrap, and a box nobody can log in to must not boot
-        // quietly. Bootstrap is never re-validated after this — the
-        // section is immutable while the daemon runs.
         config
             .bootstrap
             .validate()
             .context(ValidateBootstrapSnafu { path })?;
         config.system.validate().context(ValidateSnafu { path })?;
-        // A bad dataplane section is loud but not fatal: the daemon has
-        // to boot and serve the UI so the operator can fix it. Nothing
-        // applies the section while it's invalid — reapply and commit
-        // both re-check it before it can reach the kernel — so it sits
-        // inert until fixed, and system edits still work meanwhile. A
-        // bad system section stays fatal above: the daemon can't even
-        // listen on it.
+        // Dataplane and cross-section errors are logged rather than fatal so
+        // the daemon still boots to let the operator fix them; apply() re-checks.
         if let Err(e) = config.dataplane.validate() {
             tracing::error!(
                 "config {}: invalid dataplane section, it will not be applied until fixed: {e}",
                 path.display()
             );
         }
-        // The cross-section rules get the same treatment for the same
-        // reason. [`ConfigStore::apply`] re-checks them before anything
-        // is driven; this line exists so the operator meets the problem
-        // in the boot log rather than only in a failed reapply.
         if let Err(e) = config.validate_cross() {
             tracing::error!(
                 "config {}: invalid section combination, it will not be applied until fixed: {e}",
@@ -198,8 +135,7 @@ impl Config {
         Ok(Some(config))
     }
 
-    /// Persist to `path`. Atomic and owner-only readable (the system
-    /// section holds password hashes) — see [`atomic_write_private`].
+    /// Persist atomically with 0600 permissions (contains password hashes).
     pub fn save(&self, path: &Path) -> Result<(), PersistError> {
         let versioned = VersionedConfig {
             config_version: CONFIG_VERSION,
@@ -209,11 +145,8 @@ impl Config {
         atomic_write_private(path, &json).context(WriteFileSnafu { path })
     }
 
-    /// Rules that span sections: management interfaces must never be
-    /// dataplane objects. Rejected outright rather than half-applied —
-    /// dhcpcd on a switch port is precisely the class of accident the
-    /// positive allowinterfaces list exists to prevent. Cheap, so it
-    /// runs on every commit and managed reapply.
+    /// Cross-section checks: OOB management cannot be a switch/dataplane port,
+    /// and in-band management requires `manage_dataplane`.
     pub fn validate_cross(&self) -> Result<(), CrossError> {
         if let Some(oob) = &self.system.management.oob {
             ensure!(
@@ -230,17 +163,7 @@ impl Config {
             );
         }
         if self.system.management.inband.is_some() {
-            // In-band hangs off the dataplane bridge. Without
-            // manage_dataplane areted never creates that bridge, so
-            // every boot would fail on a missing device — refuse the
-            // config instead of failing quietly later.
-            //
-            // Deliberately NOT checked: whether any bridged port
-            // carries the traffic yet. That is an incomplete
-            // deployment, not an invalid config — the apply creates
-            // the link and membership, dhcpcd waits, and traffic flows
-            // the moment a port joins. Refusing would hold the whole
-            // converge (hostname, OOB addressing) hostage to it.
+            // Don't require a bridged port yet — dhcpcd can wait until one joins.
             ensure!(self.bootstrap.manage_dataplane, InBandNeedsDataplaneSnafu);
         }
         Ok(())
@@ -265,15 +188,8 @@ pub enum CrossError {
     InBandNeedsDataplane,
 }
 
-/// The operations the store needs to drive the box to a desired state,
-/// one per section. [`KernelApply`](crate::state::KernelApply) is the
-/// production impl; tests substitute a scripted fake, which is the only
-/// way to exercise the rollback branches — they exist for a kernel or an
-/// `/etc` that fails mid-apply, and neither can be made to do that on cue.
-///
-/// One trait rather than two so a single fake records both sections in
-/// order, which is what lets a test assert that a failed system apply
-/// unwound the dataplane change committed alongside it.
+/// Section apply seam: [`KernelApply`](crate::state::KernelApply) in
+/// production, scripted fakes in tests.
 pub trait SwitchApply {
     fn apply_dataplane(&mut self, dataplane: &DataplaneConfig) -> Result<(), DataplaneError>;
     fn apply_system(&mut self, system: &SystemConfig) -> Result<(), SystemApplyError>;
@@ -330,41 +246,18 @@ impl PendingCommit {
     }
 }
 
-/// The single writer for [`Config`], and the owner of rollback.
-///
-/// `running` is what the box has been driven to; it only ever advances
-/// on a fully successful apply, which is what makes it the revert
-/// target when a later apply fails partway.
+/// Single writer for [`Config`], owning running state, persistence, and rollback.
 pub struct ConfigStore {
     running: Config,
     path: PathBuf,
-    /// `running` is applied but not yet on disk: the previous commit's
-    /// save failed. Purely informational — surfaced as a banner — since
-    /// every commit ends in a save unconditionally, so the retry needs
-    /// no flag to route it.
+    /// True after a failed save; informational (every commit saves unconditionally).
     unsaved: bool,
-    /// The box may not match `running`: an apply (or its rollback)
-    /// failed partway. Also purely informational: every commit and
-    /// reapply converges everything managed regardless, so there is no
-    /// skipped work for this flag to force. Cleared by any successful
-    /// converge.
+    /// True after a failed apply/rollback; cleared by the next successful apply.
     needs_reapply: bool,
-    /// Write half of the lock-free snapshot handlers read from.
-    /// Republished on every successful commit, so it can never drift
-    /// from `running`. Owning the sole [`ConfigPublisher`] makes this
-    /// struct the only possible writer.
     published: ConfigPublisher,
-    /// An applied-but-unconfirmed commit: `running` is live but not
-    /// saved — disk keeps the old config as the revert target (module
-    /// doc). Unlike the two flags above this IS control flow: commits
-    /// are refused while it is set, and confirm/revert consume it.
-    /// Memory-only by design.
+    /// Live but unconfirmed commit (memory-only; disk still holds `saved`).
     pending: Option<PendingCommit>,
-    /// Generator for window ids the store hands out itself; callers
-    /// with their own id scheme (gNMI) bypass it.
     next_pending_id: u64,
-    /// Write half of the pending-commit snapshot the site-wide banner
-    /// reads. Same sole-writer construction as `published`.
     pending_published: PendingPublisher,
 }
 
@@ -387,56 +280,33 @@ impl ConfigStore {
         }
     }
 
-    /// The config the box is currently driven to.
     pub fn running(&self) -> &Config {
         &self.running
     }
 
-    /// Whether the daemon is allowed to touch kernel network state.
-    /// Bootstrap is immutable while the daemon runs, so this is a
-    /// process-lifetime constant.
     pub fn manages_dataplane(&self) -> bool {
         self.running.bootstrap.manage_dataplane
     }
 
-    /// Whether the daemon is allowed to touch OS state outside its own
-    /// config file: hostname, `/etc/hosts`, management addressing.
-    /// A process-lifetime constant, like `manages_dataplane`.
     pub fn manages_system(&self) -> bool {
         self.running.bootstrap.manage_system
     }
 
-    /// The running config is not on disk (a save failed) and will be
-    /// lost on reboot. Surfaced so the UI can say so instead of leaving
-    /// the one dismissed error toast as the only evidence.
     pub fn unsaved(&self) -> bool {
         self.unsaved
     }
 
-    /// The box may not match `running` (an apply or rollback failed
-    /// partway). The next successful commit or reapply converges and
-    /// clears it.
     pub fn needs_reapply(&self) -> bool {
         self.needs_reapply
     }
 
-    /// The commit awaiting confirmation, if any.
     pub fn pending(&self) -> Option<&PendingCommit> {
         self.pending.as_ref()
     }
 
-    /// Converge the box to the running config. Used at boot and by the
-    /// manual reconcile action, where the box — not the config — is what
-    /// may have drifted. A config that manages nothing converges
-    /// trivially: this is then a successful no-op, not an error.
-    ///
-    /// During a confirmation window this converges the *candidate* —
-    /// `running` is the desired state until the window resolves — and
-    /// neither confirms, extends, nor cancels it.
+    /// Re-apply `running` (used at boot and for manual reconcile). During a
+    /// confirm window this converges the live candidate without resolving it.
     pub fn reapply(&mut self, applier: &mut impl SwitchApply) -> Result<(), ApplyError> {
-        // The reconciles keep going past per-item failures, so a failed
-        // apply means partially applied — the box may no longer match
-        // `running` until a later converge succeeds.
         if let Err(e) = Self::apply(applier, &self.running) {
             self.needs_reapply = true;
             return Err(e);
@@ -445,37 +315,11 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Converge the box to `config`: each managed section applied,
-    /// dataplane before system — an in-band management VLAN hangs off
-    /// the bridge, so the bridge and its VLAN membership must exist
-    /// first.
-    ///
-    /// Rollback and revert also come through here, in the same forward
-    /// order ("rollback is a forward converge", module doc). Forward
-    /// order is safe because the dataplane converge never deletes
-    /// anything the system section uses — pinned by the revert tests
-    /// in `tests/netns_execute.rs`. The manage gates can't change
-    /// while the daemon runs, so an apply and its rollback always run
-    /// under the same gates.
-    ///
-    /// A failed section doesn't skip the other one ("no hostages",
-    /// module doc); the first section's error still fails the apply.
-    ///
-    /// Validation happens here because every path that drives the box
-    /// comes through this function: boot, commit, manual reconcile,
-    /// revert. It is not redundant with [`Self::validate_incoming`] —
-    /// that one lets a commit refuse a bad config up front, while
-    /// rollback and revert have nothing to refuse (their config is
-    /// already on disk) and rely on this check. What can actually be
-    /// invalid here: a dataplane section from a hand-edited file, and
-    /// the cross rules, which load() only logs.
+    /// Apply managed sections in order (dataplane before system, since in-band
+    /// VLANs hang off the bridge). Both sections run even if dataplane fails;
+    /// the first error is returned. Re-validates here because boot/rollback
+    /// bypass `validate_incoming`.
     fn apply(applier: &mut impl SwitchApply, config: &Config) -> Result<(), ApplyError> {
-        // The cross rules span both sections, so they gate the whole
-        // apply rather than one arm: a management interface that is also
-        // a bridged switch port poisons the dataplane converge too —
-        // enslaving it can cut management on a box someone set up by
-        // hand. Gated on manage_system because every rule is about the
-        // system section's management fields.
         if config.bootstrap.manage_system {
             config.validate_cross()?;
         }
@@ -483,10 +327,6 @@ impl ConfigStore {
             .bootstrap
             .manage_dataplane
             .then(|| {
-                // Self-consistency only, so it fails just this arm: an
-                // invalid dataplane is no reason to leave /etc
-                // unconverged, by the same no-hostage rule as a failed
-                // dataplane apply below.
                 config
                     .dataplane
                     .validate()
@@ -512,12 +352,7 @@ impl ConfigStore {
         }
     }
 
-    /// Apply `new` as one transaction and make it the running config.
-    ///
-    /// On success the config is persisted and republished. The box is
-    /// already at the new state by then, so a failed write still leaves
-    /// `new` running — the caller just learns it won't survive a
-    /// restart.
+    /// Apply, publish, and save `new`. A failed save leaves `new` live and sets `unsaved`.
     pub fn commit(
         &mut self,
         new: Config,
@@ -534,14 +369,8 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Apply `new` like [`Self::commit`], but defer the save: disk keeps
-    /// the last confirmed config, and the change reverts unless
-    /// [`Self::confirm`] lands first. The store never watches the clock
-    /// — expiry is the caller's timer invoking [`Self::revert`] at the
-    /// returned deadline — which keeps every path here synchronous.
-    ///
-    /// `id: None` generates one; a gNMI caller passes the client's own
-    /// id through.
+    /// Apply `new` without saving; reverts via [`Self::revert`] unless
+    /// [`Self::confirm`] arrives before `window` (the caller owns the timer).
     pub fn commit_confirmed(
         &mut self,
         new: Config,
@@ -558,27 +387,17 @@ impl ConfigStore {
             CommitId(format!("web-{}", self.next_pending_id))
         });
         tracing::info!("applied config, awaiting confirmation of {id}");
-        // The old config is still on disk (this path never saves) — it
-        // becomes the window's revert target.
         let old = self.set_running(new);
         self.set_pending(Some(PendingCommit {
             id,
             saved: old,
             deadline: Instant::now() + window,
         }));
-        // Deliberately no save and no `unsaved`: that flag means "a save
-        // failed", and this one hasn't been attempted yet — the pending
-        // banner owns telling the operator the change isn't durable.
         Ok(self.pending.as_ref().expect("just set"))
     }
 
-    /// Persist the pending config — the save half a plain commit does
-    /// inline. Clears the window even when the save fails: the operator
-    /// has decided, and auto-reverting an explicitly confirmed change
-    /// is worse than the (bannered) unsaved state a failed save already
-    /// means. No deadline check either — pending-present is
-    /// authoritative, and the caller's mutex serializes this against
-    /// the expiry timer; if the timer won, this returns `NoPending`.
+    /// Persist the pending commit and close the window (even if saving fails,
+    /// since the operator explicitly confirmed).
     pub fn confirm(&mut self, id: &CommitId) -> Result<(), ConfirmError> {
         let pending = self.pending.as_ref().ok_or(ConfirmError::NoPending)?;
         if pending.id != *id {
@@ -594,10 +413,7 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Drive the box back to the pending commit's revert target — the
-    /// config disk still holds. Both the operator's Cancel and the
-    /// expiry timer land here; the id check is what makes a timer that
-    /// lost the race a harmless no-op.
+    /// Re-apply the last saved config for an unconfirmed commit (Cancel or timer expiry).
     pub fn revert(
         &mut self,
         id: &CommitId,
@@ -611,16 +427,11 @@ impl ConfigStore {
             });
         }
         let saved = self.set_pending(None).expect("checked above").saved;
-        // Not routed through commit(): that would re-validate, re-save
-        // an unchanged file, and trip the pending guard.
         let result = Self::apply(applier, &saved);
-        // `running` returns to the confirmed config unconditionally —
-        // desired state must not keep pointing at the abandoned
-        // candidate even when the unwind failed partway.
+        // Always restore `running` to the saved config, even if apply partially failed.
         self.set_running(saved);
         match result {
             Ok(()) => {
-                // Any successful converge clears the flag (module doc).
                 self.needs_reapply = false;
                 tracing::warn!("reverted unconfirmed config {id}");
                 Ok(())
@@ -639,12 +450,7 @@ impl ConfigStore {
         }
     }
 
-    /// The guards and validation every commit runs before anything
-    /// touches the box.
     fn validate_incoming(&self, new: &Config) -> Result<(), CommitError> {
-        // Refuse bootstrap changes: bootstrap can't be modified while
-        // the daemon is running. No need to validate it either — it's
-        // unchanged since load() validated it.
         ensure!(
             new.bootstrap == self.running.bootstrap,
             BootstrapChangedSnafu
@@ -653,15 +459,7 @@ impl ConfigStore {
             new.dataplane == self.running.dataplane || new.bootstrap.manage_dataplane,
             NotManagedSnafu
         );
-        // No such guard for system fields: manage_system is only ever
-        // off on a dev machine, where "persisted but not applied to
-        // /etc" is exactly what you want, and the UI already shows the
-        // unmanaged state.
-
-        // The system section is validated unconditionally: it configures
-        // the daemon itself, managed or not. The dataplane only reaches
-        // the kernel when managed, so that's also when it must be valid
-        // — an invalid inherited section stays inert otherwise.
+        // System is always validated (the daemon uses it even when manage_system is off).
         new.system.validate().context(SystemSnafu)?;
         if new.bootstrap.manage_dataplane {
             new.dataplane.validate().context(DataplaneSnafu)?;
@@ -670,8 +468,6 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Drive the box to `new`, converging back to the running config on
-    /// failure. Owns the `needs_reapply` bookkeeping for both outcomes.
     fn apply_with_rollback(
         &mut self,
         new: &Config,
@@ -687,7 +483,6 @@ impl ConfigStore {
                     rollback: Box::new(rollback),
                 });
             }
-            // Any successful converge clears the flag (module doc).
             self.needs_reapply = false;
             return Err(CommitError::RolledBack { primary });
         }
@@ -695,20 +490,12 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Make `new` the running config and update the snapshot pages
-    /// read from. Returns the old config. Always use this instead of
-    /// assigning `self.running`, so the snapshot update can't be
-    /// forgotten.
     fn set_running(&mut self, new: Config) -> Config {
         let old = std::mem::replace(&mut self.running, new);
         self.published.store(Arc::new(self.running.clone()));
         old
     }
 
-    /// Set or clear the pending commit and update the snapshot the
-    /// banner reads from. Returns the old value. Always use this
-    /// instead of assigning `self.pending`, for the same reason as
-    /// [`Self::set_running`].
     fn set_pending(&mut self, pending: Option<PendingCommit>) -> Option<PendingCommit> {
         let old = std::mem::replace(&mut self.pending, pending);
         self.pending_published
@@ -719,9 +506,6 @@ impl ConfigStore {
         old
     }
 
-    /// Write the running config to disk. `unsaved` is set before the
-    /// write and cleared after it succeeds, so a failed write leaves
-    /// the flag set — which is exactly what the flag means.
     fn save_running(&mut self) -> Result<(), PersistError> {
         self.unsaved = true;
         self.running.save(&self.path)?;
@@ -1248,11 +1032,10 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// The transaction across both sections, order pinned: dataplane
-    /// before system (an in-band management VLAN hangs off the bridge),
-    /// and the unwind is the *same* forward converge at the old config
-    /// — there is no reverse-order path. Forward-order correctness at
-    /// the kernel is pinned by the netns revert tests.
+    /// Both sections apply in order (dataplane before system, since
+    /// in-band VLANs hang off the bridge), and rollback re-applies the
+    /// old config in the same order — there is no reverse-order path.
+    /// Kernel-level revert behavior is tested in `tests/netns_execute.rs`.
     #[test]
     fn sections_apply_in_order_and_unwind_forward() {
         let (mut store, path, _) = both_managed_store("ordering");
@@ -1321,12 +1104,10 @@ mod tests {
     }
 
     /// The bootstrap section is read-only at runtime: its fields were
-    /// consumed at startup, so a commit changing one would take effect
-    /// only on some future restart — accepted-but-not-applied. Refused
-    /// before anything is validated, applied, or written. This is also
-    /// what makes the manage gates process-lifetime constants, which is
-    /// what deletes the "commit flipped a gate and then failed" family
-    /// of rollback edge cases.
+    /// consumed at startup, so accepting a change now would silently
+    /// defer it until the next restart. Refused before anything is
+    /// validated, applied, or written. This also keeps the manage gates
+    /// constant for the life of the process.
     #[test]
     fn bootstrap_changes_are_refused() {
         let (mut store, path, published) = store("bootstrap-immutable");
@@ -1427,7 +1208,7 @@ mod tests {
     /// The dataplane error still fails the reapply.
     #[test]
     fn dataplane_failure_does_not_skip_the_system_apply() {
-        let (mut store, _path, _) = both_managed_store("no-hostage");
+        let (mut store, _path, _) = both_managed_store("dp-fail-sys-runs");
         let mut fake = FakeApply::scripted_both(vec![FakeApply::failure()], vec![Ok(())]);
         let err = store.reapply(&mut fake).unwrap_err();
 
@@ -2065,9 +1846,9 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// Revert drives the box back to the saved config through the same
-    /// forward converge a commit uses — dataplane before system — and
-    /// restores running/published to it. Disk never moved.
+    /// Revert re-applies the saved config in the same order as a commit
+    /// (dataplane before system) and restores running/published to it.
+    /// Disk never moved.
     #[test]
     fn revert_drives_saved_config_and_restores_running() {
         let (mut store, path, published) = both_managed_store("cc-revert");

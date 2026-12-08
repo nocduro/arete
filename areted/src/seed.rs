@@ -1,34 +1,11 @@
-//! Boot-time config: `config.json` on the config partition, applied to
-//! `/etc` every boot.
+//! Boot-time config: runs from `arete-config` before hostname, networking,
+//! dhcpcd, and sshd to rebuild `/etc` on the fresh overlayfs root each boot:
 //!
-//! Runs from the `arete-config` service before hostname, networking,
-//! dhcpcd and sshd. The root filesystem is a fresh overlay each boot, so
-//! `/etc` is rebuilt from `config.json` every time. The flow:
-//!
-//! 1. copy the image's default `config.json` to the config partition if
-//!    it has none;
-//! 2. if `arete-config.txt` is there, parse it tolerantly, merge it into
-//!    `config.json` (SSH keys included, every unmodelled field carried
-//!    through verbatim), and rename it to `.applied` with secrets
-//!    redacted;
-//! 3. converge `/etc` and root's authorized_keys with the daemon's own
-//!    system apply.
-//!
-//! Failure philosophy: a seed that cannot be merged (config.json
-//! unparseable, invalid, or from a newer build; a refused key) is never
-//! half-applied. config.json is not touched and the seed stays in place
-//! to retry next boot. Either way step 3 still runs on config.json as
-//! it stands: the root filesystem resets every boot, so skipping it
-//! would leave the image's defaults (root password `arete`, no ssh
-//! keys). When config.json itself cannot be used, step 3 applies what
-//! it can read so root can still log in (see [`apply_system`]). The
-//! other failures after the merge are warnings: areted's own boot
-//! reapply converges `/etc` from the merged config anyway.
-//!
-//! The MGMT_IFACE veto: a refused MGMT_IFACE refuses the *whole*
-//! management block. The other MGMT_* keys were written for the
-//! refused interface; planting them on a fallback port is its own way
-//! to strand the box.
+//! 1. Copy the factory `config.json` to `/mnt/config` if missing.
+//! 2. If `arete-config.txt` exists, merge it into `config.json` and rename it
+//!    to `.applied` with secrets redacted (on merge error, leave both untouched).
+//! 3. Apply `config.json`'s system section to `/etc` and `/root/.ssh/authorized_keys`
+//!    (falling back to whatever parses if `config.json` is damaged).
 
 use std::path::PathBuf;
 
@@ -124,9 +101,8 @@ pub struct Seed {
     pub root_password_hash: Option<String>,
     pub ssh_keys: Vec<String>,
     pub mgmt_iface: Option<String>,
-    /// MGMT_IFACE was given but refused (a `bridge.<vid>` value, or not
-    /// an interface name). The seed then leaves management entirely
-    /// alone — the MGMT_IFACE veto, module doc.
+    /// `MGMT_IFACE` was given but rejected (`bridge.<vid>` or invalid
+    /// interface name), so management addressing is left unchanged.
     pub mgmt_iface_rejected: bool,
     pub mgmt_ip: Option<SeedV4>,
     pub mgmt_gateway: Option<Ipv4Addr>,
@@ -135,25 +111,20 @@ pub struct Seed {
     pub dns: Vec<IpAddr>,
 }
 
-/// MGMT_IP: `dhcp` written out, or a static address. An explicit
-/// `dhcp` means a recovery seed can say "go back to DHCP" without
-/// knowing what an absent key would do.
+/// Explicit `dhcp` or static address; absent `MGMT_IP` keeps the current value.
 #[derive(Debug, PartialEq)]
 pub enum SeedV4 {
     Dhcp,
     Static(Ipv4Net),
 }
 
-/// MGMT_IP6: `slaac` written out, or a static address.
 #[derive(Debug, PartialEq)]
 pub enum SeedV6 {
     Slaac,
     Static(Ipv6Net),
 }
 
-/// Which management slot the seed writes — MGMT_IFACE's value picks it:
-/// a physical name is the OOB port, `bridge` is native in-band, and
-/// `bridge.<vid>` is tagged in-band.
+/// Management entry produced by a seed (`bridge` → native in-band, else OOB).
 #[derive(Debug, PartialEq)]
 enum MgmtEntry {
     Oob(OobIface),
@@ -171,8 +142,8 @@ impl MgmtEntry {
 }
 
 impl Seed {
-    /// Whether any management key was given at all. A rejected
-    /// MGMT_IFACE vetoes the lot — see [`Seed::mgmt_iface_rejected`].
+    /// Whether any management key was given (and `MGMT_IFACE` wasn't
+    /// rejected — see [`Seed::mgmt_iface_rejected`]).
     fn wants_management(&self) -> bool {
         !self.mgmt_iface_rejected
             && (self.mgmt_iface.is_some()
@@ -182,16 +153,11 @@ impl Seed {
                 || !self.dns.is_empty())
     }
 
-    /// Overlay this seed's addressing keys onto the slot's current
-    /// addressing: a key that is absent keeps its current value — the
-    /// contract in [`Seed`]'s doc — so a one-line recovery seed
-    /// (`DNS=…`, `MGMT_GATEWAY=…`) can never silently reset a static
-    /// address back to DHCP.
+    /// Overlay this seed's addressing keys onto `prev`; absent keys keep their
+    /// current value rather than resetting to DHCP/SLAAC.
     fn merged_addressing(&self, prev: &Addressing, warnings: &mut Vec<String>) -> Addressing {
         let ipv4 = match (&self.mgmt_ip, self.mgmt_gateway) {
-            // A new static address takes exactly this seed's gateway:
-            // carrying a previous gateway across a readdress would
-            // pair it with a subnet it may not be on.
+            // Don't carry an old gateway across a new static address.
             (Some(SeedV4::Static(address)), gateway) => Ipv4Mode::Static {
                 address: *address,
                 gateway,
@@ -233,10 +199,8 @@ impl Seed {
         Addressing { ipv4, ipv6, dns }
     }
 
-    /// The management entry the MGMT_*/DNS keys describe, merged over
-    /// the current slots, or None when no key was given (or MGMT_IFACE
-    /// was refused) — then config.json's management section is left
-    /// exactly alone.
+    /// Merge management keys over existing config, or `None` if no management
+    /// keys were given (or `MGMT_IFACE` was rejected).
     fn management_entry(
         &self,
         prev_oob: Option<&OobIface>,
@@ -248,8 +212,6 @@ impl Seed {
         }
         let name = match &self.mgmt_iface {
             Some(name) => name.clone(),
-            // No MGMT_IFACE: the addressing keys target the slot the
-            // box already uses, falling back to the factory OOB port.
             None => prev_oob
                 .map(|o| o.name.clone())
                 .unwrap_or_else(|| "eth0".into()),
@@ -263,9 +225,6 @@ impl Seed {
                 self.merged_addressing(&prev, warnings),
             )));
         }
-        // Anything else is a physical OOB port. Tagged in-band is
-        // deliberately not seedable — parse() refuses bridge.* values
-        // — so a mistyped vid can never strand an unattended box.
         let prev = prev_oob.map(|o| o.addressing.clone()).unwrap_or_default();
         Some(MgmtEntry::Oob(OobIface {
             name,
@@ -274,21 +233,14 @@ impl Seed {
     }
 }
 
-/// Parse the seed text, collecting warnings instead of failing: the
-/// file is typed by hand, often on a Windows machine, and one bad line
-/// must not discard the good ones.
+/// Parse seed text tolerantly, collecting warnings instead of failing.
 pub fn parse(text: &str) -> (Seed, Vec<String>) {
     let mut seed = Seed::default();
     let mut warnings = Vec::new();
 
-    // "UTF-8 with BOM" is a save-dialog default on the Windows machines
-    // this file is typed on; without the strip the BOM glues itself to
-    // the first key and turns it into an unknown one.
+    // Strip UTF-8 BOM (common on Windows editors).
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
-    // Reassignment of a single-valued key is legal (the installer
-    // appends a derived HOSTNAME only when none is present) but worth
-    // a note when it happens, since last-wins can surprise.
     fn set<T>(slot: &mut Option<T>, key: &str, value: T, warnings: &mut Vec<String>) {
         if slot.is_some() {
             warnings.push(format!("{key} given more than once; the last value wins"));
@@ -366,10 +318,8 @@ pub fn parse(text: &str) -> (Seed, Vec<String>) {
                 let value = value.to_ascii_lowercase();
                 // Tagged in-band (bridge.<vid>) can't be seeded for
                 // now: a mistyped vid on an in-band-only box would
-                // leave it unreachable, and the seed is the one place
-                // with nobody watching. Configure it from the running
-                // daemon instead. Refusal triggers the MGMT_IFACE
-                // veto (module doc).
+                // leave it unreachable. Configure it from the running
+                // daemon instead.
                 let bridge_dot = value
                     .strip_prefix(BRIDGE_NAME)
                     .is_some_and(|rest| rest.starts_with('.'));
@@ -966,13 +916,12 @@ mod tests {
         assert_eq!(seed.mgmt_iface, None);
         assert!(
             seed.mgmt_iface_rejected,
-            "a refused MGMT_IFACE must veto the management block"
+            "a rejected MGMT_IFACE must ignore the whole management block"
         );
         assert!(seed.dns.is_empty());
         assert_eq!(warnings.len(), 4, "{warnings:?}");
 
-        // The MGMT_IFACE veto (module doc) in action: no entry is
-        // produced at all.
+        // Rejected MGMT_IFACE produces no management entry.
         assert_eq!(seed.management_entry(None, None, &mut Vec::new()), None);
     }
 
@@ -1134,9 +1083,9 @@ mod tests {
         };
         assert_eq!(addressing.ipv6, Ipv6Mode::Slaac);
 
-        // Tagged in-band can't be seeded, valid vid or not: every
-        // bridge.* value — whatever its case — is refused, and the
-        // refusal triggers the MGMT_IFACE veto (module doc).
+        // Tagged in-band can't be seeded: every `bridge.*` value
+        // (regardless of case) is rejected and ignores the whole
+        // management block.
         for tagged in [
             "bridge.100",
             "bridge.99999",
@@ -1652,9 +1601,8 @@ mod tests {
         cleanup(&paths);
     }
 
-    /// The MGMT_IFACE veto (module doc): a refused MGMT_IFACE leaves
-    /// management exactly as it was, even when other MGMT_* keys came
-    /// along.
+    /// A rejected `MGMT_IFACE` leaves management unchanged, even when
+    /// other `MGMT_*` keys are present.
     #[test]
     fn rejected_mgmt_iface_leaves_management_untouched() {
         let paths = scratch("rejected-iface");

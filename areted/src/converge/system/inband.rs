@@ -1,24 +1,8 @@
-//! The in-band management link: a tagged `bridge.<vid>` device hanging
-//! off the dataplane bridge, plus the bridge's own VLAN membership that
-//! feeds it.
+//! Tagged in-band management links (`bridge.<vid>`) and bridge self-VLAN membership.
 //!
-//! **Ownership doctrine**, stated once here so the planning code below
-//! need not restate it: areted owns exactly the vlan links whose names
-//! it could have created ([`parse_inband_link_name`]) and, on the
-//! dataplane bridge, the *plain tagged* self entries no foreign link
-//! claims. Everything else is somebody else's — a hand-made
-//! `bridge.9999` no config can produce, a pvid/untagged self entry
-//! (flags != 0) that is a hand-built SVI, vid 1 (the kernel's
-//! default_pvid entry, written at enslave time), and every vlan link on
-//! a parent other than the bridge. None of those are ever created,
-//! deleted, or brought up here.
-//!
-//! Two more rules the planner leans on: an unobserved kernel
-//! (`links: None`) plans nothing at all, because creating or deleting
-//! against a guess is not reconciling; and an empty management section
-//! is hands-off for links exactly as it is for `/etc/dhcpcd/`, so
-//! clearing management can never delete the interface an operator is
-//! connected through.
+//! areted owns only VLAN links matching [`parse_inband_link_name`] and plain-tagged
+//! bridge self entries (`flags == 0`, `vid != 1`) not claimed by a foreign link.
+//! When `links` is `None` or management is empty, nothing is planned.
 
 use netlink_arena::error::Error as NetlinkError;
 use netlink_arena::rtnetlink::bridge_vlan::DumpBridgeVlans;
@@ -67,11 +51,8 @@ pub struct ObservedVlan {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservedBridge {
     pub name: String,
-    /// The bridge device's own membership (`bridge vlan show` against
-    /// the bridge itself), sorted by the dump. Flags are kept: a
-    /// pvid/untagged self entry delivers frames *untagged* to the
-    /// bridge device, which is not the entry the tagged in-band link
-    /// needs — vid alone can't tell the two apart.
+    /// Bridge's own VLAN membership (`self`). Flags matter: a pvid/untagged
+    /// entry delivers untagged frames to the bridge instead of the VLAN link.
     pub self_vids: Vec<BridgeVlanEntry>,
 }
 
@@ -207,8 +188,8 @@ pub(super) fn plan_inband(
     // not by the links — an interrupted apply can leave a self-vid
     // whose link never got created, and a pass keyed on links would
     // leak it forever. Only plain-tagged, non-vid-1 entries are ours
-    // (the doctrine above); a vid claimed by a foreign vlan link on
-    // the bridge is that link's business, not a leak.
+    // (see module doc); a vid claimed by a foreign vlan link on the
+    // bridge is left alone.
     for e in self_vids {
         if e.vid == 1 || Some(e.vid) == desired_vid || e.flags != 0 {
             continue;
@@ -259,10 +240,8 @@ pub(super) fn resolve_vlan_link(
         .map(|link| link.index))
 }
 
-/// Bring a vlan link admin-up, tolerating a down parent: ENETDOWN
-/// means the bridge isn't up yet, and the kernel ups every vlan on it
-/// when it comes up (pinned by the netns tests) — so "deferred
-/// to the parent" is a success, not a failure to unwind over.
+/// Bring a VLAN link up; `ENETDOWN` means the bridge is still down and the
+/// kernel will up the VLAN when the bridge comes up.
 pub(super) fn vlan_link_up(
     netlink: &mut Netlink,
     name: &str,
@@ -729,10 +708,10 @@ mod tests {
         );
     }
 
-    /// The guard the no-hostages rule (config/mod.rs) needs: a
-    /// dataplane apply can fail before the bridge exists and this pass
-    /// still runs. With no bridge observed nothing is created against
-    /// it and `dhcpcd-inband` is not started, while teardown still runs.
+    /// A dataplane apply can fail before the bridge exists while this
+    /// pass still runs. With no bridge observed nothing is created
+    /// against it and `dhcpcd-inband` is not started, while teardown
+    /// still runs.
     #[test]
     fn absent_bridge_plans_no_creates_or_inband_start() {
         let mut desired = config("leaf-01", "");

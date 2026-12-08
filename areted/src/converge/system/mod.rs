@@ -1,29 +1,11 @@
-//! System configuration apply: driving the OS to match the system section.
+//! System configuration apply: observe OS state, plan ops with no I/O, then
+//! execute in phase order. Paths are rooted at [`SystemFiles`] so tests run
+//! against a scratch directory.
 //!
-//! The dataplane's counterpart for everything outside the switching
-//! hardware. Same shape as [`bridge`](super::bridge): read observed state,
-//! [`plan`] a list of ops against it with no I/O, then execute them in
-//! order. Keeping the decision layer pure is what makes it testable
-//! without writing to a real `/etc`.
-//!
-//! Every path is taken from a [`SystemFiles`] root rather than hardcoded,
-//! so the tests exercise the same code production does against a scratch
-//! directory.
-//!
-//! This module owns the op vocabulary, the plan, and the execute loop.
-//! The /etc renders live in [`render`]; the in-band management link
-//! has a doctrine of its own and lives in [`inband`].
-//!
-//! **Per-instance supervised dhcpcd.** Out-of-band (`oob`) and in-band
-//! (`inband`) management each have their own config file
-//! (`/etc/dhcpcd/<instance>.conf`) and their own `supervise-daemon`-backed
-//! OpenRC service (`dhcpcd-oob`, `dhcpcd-inband`). Each service records
-//! the config it started with at `/run/dhcpcd/applied/<instance>.conf`
-//! and runs a single-interface `dhcpcd` on that one link. Changes to one
-//! instance never touch the other, a failed start/restart/stop leaves
-//! the applied copy disagreeing with desired so the next reconcile
-//! retries, and areted never touches dhcpcd's control socket (avoiding
-//! the privsep race).
+//! `oob` and `inband` each have their own `/etc/dhcpcd/<instance>.conf` and
+//! supervised OpenRC service (`dhcpcd-oob`, `dhcpcd-inband`), recording the
+//! active config at `/run/dhcpcd/applied/<instance>.conf`. Changes to one
+//! never touch the other, and areted never uses dhcpcd's control socket.
 
 pub mod inband;
 pub mod render;
@@ -55,25 +37,15 @@ pub use render::{
 
 use inband::{plan_inband, read_links, resolve_link, resolve_vlan_link, vlan_link_up};
 
-/// Mode for the files this module writes. All of them are read by
-/// non-root programs (resolvers, the `hostname` service), so unlike
-/// `config.json` they must not be owner-only.
+/// World-readable mode for files read by non-root programs (resolvers, etc.).
 const PUBLIC_MODE: u32 = 0o644;
 
-/// Where the system apply reads and writes.
-///
-/// `root` is `/` in production. Tests point it at a scratch directory,
-/// which is also why the running hostname is written through
-/// `/proc/sys/kernel/hostname` rather than `sethostname(2)`: it makes the
-/// live change just another path under the root, so a test can assert it
-/// happened instead of skipping it.
+/// Root directory for system apply (`/` in production, scratch dir in tests).
+/// Live hostname goes through `/proc/sys/kernel/hostname` so tests can assert it.
 #[derive(Debug, Clone)]
 pub struct SystemFiles {
     root: PathBuf,
-    /// Whether this apply starts/restarts/stops live OpenRC `dhcpcd-*`
-    /// services. True in the live daemon; false during boot-time seeding
-    /// (`areted-boot-config`, before the `dhcpcd` boot service starts)
-    /// and in scratch-root tests unless opted in.
+    /// Manage live OpenRC `dhcpcd-*` services (true in daemon, false in boot seed/tests).
     manage_services: bool,
 }
 
@@ -196,40 +168,28 @@ impl SystemState {
     }
 }
 
-/// A single change to the OS. Each variant is one observable fact, not
-/// necessarily one syscall: `SetHostname` writes the file *and* the
-/// running kernel — two copies of one fact, applied together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemOp {
     SetHostname(String),
     WriteHosts(String),
     SetRootPassword(String),
     WriteAuthorizedKeys(String),
-    /// The bridge device itself joins `vid` (a `self` entry) — without
-    /// it, tagged frames are never passed up to the vlan link the next
-    /// op creates.
+    /// Add `vid` to the bridge itself (`self` entry) so tagged frames reach the VLAN link.
     AddBridgeVid {
         bridge: String,
         vid: u16,
     },
-    /// Make the link named `name` a vlan of (`parent`, `vid`), up.
-    /// Replaces a same-named link that doesn't match, and brings the
-    /// result up — several netlink calls, one observable fact, like
-    /// `SetHostname`'s two writes.
+    /// Create (or replace) VLAN link `name` on `(parent, vid)` and bring it up.
     CreateVlanLink {
         name: String,
         parent: String,
         vid: u16,
     },
-    /// Bring an existing, otherwise-converged vlan link admin-up. The
-    /// kernel only auto-ups a vlan on its parent's down→up transition,
-    /// so a link created under an already-up bridge (or downed by
-    /// hand) stays down until someone says otherwise.
+    /// Bring an existing VLAN link up (the kernel only auto-ups VLANs on parent down→up).
     SetLinkUp {
         name: String,
     },
-    /// Configure IPv6 sysctls on `name` (`accept_ra=0, autoconf=0,
-    /// disable_ipv6=0` when enabled; `disable_ipv6=1` when disabled).
+    /// Set IPv6 sysctls (`accept_ra=0, autoconf=0, disable_ipv6=0` or `disable_ipv6=1`).
     SetLinkIpv6 {
         name: String,
         enabled: bool,
@@ -245,8 +205,6 @@ pub enum SystemOp {
     DeleteVlanLink {
         name: String,
     },
-    /// The counterpart of `AddBridgeVid`, for a vid no configured vlan
-    /// uses anymore.
     DeleteBridgeVid {
         bridge: String,
         vid: u16,
@@ -255,26 +213,14 @@ pub enum SystemOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
-    /// First: later ops (dhcpcd's DHCP option 12 in particular) want
-    /// the new name already in place.
+    /// Before dhcpcd so DHCP option 12 gets the new hostname.
     Hostname = 0,
-    /// Root's password and ssh keys. Independent of everything else;
-    /// ordered only to be deterministic.
     RootAccess = 1,
-    /// dhcpcd config files land before link ops: a conf naming a link
-    /// that doesn't exist yet is harmless, and a failed link op must not
-    /// block the conf ("no hostages", config/mod.rs).
     DhcpcdConf = 2,
-    /// New vlan links exist before their IPv6 sysctls and dhcpcd start.
     VlanCreate = 3,
-    /// Turn IPv6 on (with kernel RA/autoconf off) before dhcpcd starts
-    /// on the link.
     Ipv6Enable = 4,
-    /// Start, restart, or stop `dhcpcd-oob` and `dhcpcd-inband`
-    /// independently.
     DhcpcdApply = 5,
-    /// Disable IPv6 and tear down stale vlan links and vids only after
-    /// dhcpcd has stopped on them.
+    /// After dhcpcd has stopped on removed links.
     LinkTeardown = 6,
 }
 
@@ -507,15 +453,9 @@ fn ipv6_proc_root(files: &SystemFiles, has_netlink: bool) -> &Path {
     }
 }
 
-/// Read the OS state [`plan`] diffs against.
-///
-/// A missing file reads as empty/absent rather than failing: a fresh box
-/// has no `/etc/hosts` yet, and "absent" and "wrong" both want the same
-/// op. Without a handle the kernel goes unobserved (`links: None`) and
-/// the plan leaves vlans alone entirely. A handle whose dumps *fail* is
-/// treated the same way, loudly: the semantics for an unobserved kernel
-/// are already defined and safe, and a transient netlink error must not
-/// take the file half (hostname, shadow, the confs) down with it.
+/// Observe current OS state. Missing files read as empty/absent; a missing
+/// or failing netlink handle leaves `links: None` so VLAN ops are skipped
+/// without blocking file convergence.
 pub fn read_current(
     files: &SystemFiles,
     netlink: Option<&mut Netlink>,
@@ -790,20 +730,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SystemApplyError> {
 }
 
 impl SystemConfig {
-    /// Drive the OS to this desired state: observe, [`plan`], execute
-    /// in phase order — the system counterpart of
-    /// [`DataplaneConfig::apply`](crate::config::dataplane::DataplaneConfig::apply),
-    /// implemented here beside its machinery.
-    ///
-    /// The one handle both observes and executes, so a plan can never
-    /// act on state it didn't see. `None` (file-only tests, the seed)
-    /// leaves the kernel unobserved and vlans alone (see the [`inband`]
-    /// module doc); the boot reapply, which always has a socket,
-    /// creates any configured in-band link.
-    ///
-    /// A failed op is collected and the rest still run ("no hostages",
-    /// config/mod.rs); the unwind for the collected failures lives in
-    /// [`ConfigStore`](crate::config::ConfigStore).
+    /// Observe, plan, and execute system ops in phase order. `netlink: None`
+    /// leaves VLAN links untouched (used by boot seeding and file-only tests).
+    /// Failed ops are collected so the remaining ops still run.
     pub fn apply(
         &self,
         files: &SystemFiles,

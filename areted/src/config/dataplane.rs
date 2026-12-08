@@ -1,16 +1,7 @@
-//! Dataplane configuration: the switching hardware.
+//! Dataplane configuration: bridge and switch ports.
 //!
-//! Implements a desired state config model, the daemon will drive
-//! the state of the switch to reach its configuration.
-//!
-//! The switch is always configured with a single `bridge` with
-//! VLAN filtering enabled and all switch ports added to the bridge.
-//!
-//! This module is only the section and its apply. Persistence, the
-//! running config, and rollback live one layer up in
-//! [`ConfigStore`](super::ConfigStore), which owns the whole config —
-//! a dataplane failure has to unwind a system change committed
-//! alongside it, so the transaction can't belong to either section.
+//! Persistence, running state, and rollback live in
+//! [`ConfigStore`](super::ConfigStore).
 
 use std::fmt::Display;
 
@@ -154,10 +145,6 @@ pub enum DataplaneError {
 }
 
 /// Attributes of the one bridge (named [`BRIDGE_NAME`]).
-///
-/// `deny_unknown_fields`: this struct used to carry a `name` field, and
-/// a config still setting it must fail loudly at load —
-/// accepted-but-not-applied is forbidden (config/mod.rs).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeConfig {
@@ -193,21 +180,15 @@ pub struct KernelPortState {
     pub ipv6: bool,
     pub admin_up: bool,
     pub mtu: u32,
-    /// Autoneg admin state. `None` when the interface has no ethtool link
-    /// modes (bridges, bonds, loopback) — speed is not reconcilable then.
+    /// `None` when the interface has no ethtool link modes (bridges, bonds, lo).
     pub autoneg: Option<bool>,
-    /// Best-effort configured speed: `Auto` when autoneg is on, otherwise
-    /// the forced speed where visible. mlxsw hides the forced speed while
-    /// the link is down (reads as `None`), so `None` here means unknown,
-    /// not unset.
+    /// Configured speed (`None` when unknown, e.g. forced speed while link down on mlxsw).
     pub speed: Option<PortSpeed>,
-    /// Speeds the port hardware supports (Mb/s, sorted).
+    /// Supported speeds (Mb/s, sorted).
     pub supported_speeds: Vec<u32>,
-    /// Speeds in the advertised (admin) mask; on mlxsw only meaningful
-    /// while autoneg is on.
+    /// Advertised speeds (on mlxsw, only meaningful while autoneg is on).
     pub advertised_speeds: Vec<u32>,
-    /// Bit indices of the supported speed modes; advertised (flag bits
-    /// preserved) when returning a port to full autoneg.
+    /// Supported speed mode bit indices, used when returning to full autoneg.
     pub supported_speed_bits: Vec<u32>,
     pub allowed_vlans: VlanList,
     pub native_vlan: Option<u16>,
@@ -230,9 +211,7 @@ impl Default for PortConfig {
     }
 }
 
-/// Controller (master) membership by interface name. The config stores
-/// names because ifindexes aren't stable across reboots; the live index
-/// is resolved from the kernel dump at reconcile time.
+/// Controller (master) by name; resolved to a live ifindex at reconcile time.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub enum Controller {
     Bridge(String),
@@ -300,12 +279,9 @@ pub enum PortSpeed {
 }
 
 impl PortSpeed {
-    /// Best-effort read of the configured speed from kernel state: `Auto`
-    /// when autoneg is on. With autoneg off the admin speed isn't directly
-    /// readable on mlxsw — advertising reads empty and SPEED is operational
-    /// only — so use a lone advertised speed when present, else fall back
-    /// to the oper speed (correct while the link is up, `None`/unknown
-    /// while it's down).
+    /// Infer configured speed from kernel state. With autoneg off, mlxsw
+    /// hides admin speed, so fall back from a single advertised speed to
+    /// oper speed (`None` while down).
     pub fn infer(
         autoneg: Option<bool>,
         advertised_speeds: &[u32],
@@ -395,10 +371,6 @@ impl std::str::FromStr for PortSpeed {
     }
 }
 
-// No addresses, routes, or breakout config yet:
-// accepted-but-not-applied is forbidden (config/mod.rs), so the fields
-// return with their apply.
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,11 +431,6 @@ mod tests {
         assert!(valid().validate().is_ok());
     }
 
-    /// The indirect speed read on mlxsw (the admin speed isn't
-    /// exposed): autoneg on is Auto no matter what else was read, a
-    /// lone advertised speed is authoritative with autoneg off, and
-    /// the oper speed is the fallback — right while the link is up,
-    /// unknown (`None`) rather than a guess while it's down.
     #[test]
     fn speed_inference_prefers_autoneg_then_advertised_then_oper() {
         assert_eq!(
@@ -492,10 +459,7 @@ mod tests {
         assert_eq!(PortSpeed::infer(Some(false), &[], None), None);
     }
 
-    /// Configs written before VlanList stored allowed_vlans as a plain
-    /// number array; those files must still load. The stale "fec" and
-    /// "breakout" keys are intentional: configs written before those
-    /// fields were dropped must also load.
+    /// Legacy array format for `allowed_vlans` and dropped `fec`/`breakout` keys still load.
     #[test]
     fn port_config_accepts_legacy_vlan_array() {
         let json = r#"{
@@ -518,9 +482,6 @@ mod tests {
         assert_eq!(value["allowed_vlans"], "1-5,10");
     }
 
-    /// BridgeConfig used to carry a `name` field. A config still
-    /// setting it must fail at load, not have the key silently dropped
-    /// and surface later as a baffling UnknownController on the ports.
     #[test]
     fn bridge_config_rejects_the_old_name_field() {
         let old = r#"{"name": "br-custom", "vlan_filtering": true}"#;
