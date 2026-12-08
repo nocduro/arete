@@ -20,6 +20,10 @@ What QEMU can't provide, and what stands in for it:
   /etc/machine.conf and restart discovery. Everything after that is ONIE's
   own discovery and install path.
 - There is no Mellanox status LED, so arete-status fails to start.
+- There is no switch ASIC, so no switch ports. The management scenarios
+  give the machine a second NIC and add a boot service that names it swp1,
+  as arete-ports names an ASIC port. The bridge, the vlan link, dhcpcd and
+  areted are then the real thing; hardware offload is not.
 
 A second install runs from the baseline installer named in
 verify/baseline, a release whose GRUB is on switches in the field.
@@ -31,6 +35,7 @@ import base64
 import concurrent.futures
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
@@ -44,7 +49,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vm import Vm, Timeout  # noqa: E402
+from vm import Vm, Timeout, PORT_MAC, PORT_NET, PORT_NET6  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Resolved, so the serial socket paths stay under AF_UNIX's 108 bytes.
@@ -414,7 +419,7 @@ class Session:
     disk is never changed.
     """
 
-    def __init__(self, run, phase, backing, usb=None):
+    def __init__(self, run, phase, backing, usb=None, switch_port=False):
         self.run = run
         self.installer = run.installer
         self.results = run.results
@@ -424,14 +429,19 @@ class Session:
         os.makedirs(self.run_dir)
         self.disk = os.path.join(self.run_dir, "disk.qcow2")
         overlay(self.disk, backing)
+        # The forwards boot_checks and ssh use; eth0's to begin with.
         self.ssh_port, self.https_port = free_port(), free_port()
+        # eth0's forwards, and the same on the switch port NIC if the machine has one.
+        self.oob = (self.ssh_port, self.https_port)
+        self.inband = (free_port(), free_port()) if switch_port else None
         # A second, empty disk enumerates first (sda), so the installer
         # has to find the ONIE disk rather than take the first one.
         blank = os.path.join(self.run_dir, "blank.raw")
         with open(blank, "wb") as f:
             f.truncate(4 << 30)
         self.vm = Vm(self.run_dir, self.disk, usb_dir=usb or run.usb, blank_disk=blank, memory_mb=1024,
-                     forwards={22: self.ssh_port, 443: self.https_port})
+                     forwards={22: self.ssh_port, 443: self.https_port},
+                     port_forwards=self.inband and {22: self.inband[0], 443: self.inband[1]})
 
     def check(self, name, ok, detail=""):
         return self.results.check(f"{self.phase}: {name}", ok, detail)
@@ -660,6 +670,105 @@ class Session:
 
     def shell(self, command, timeout=30):
         return serial_run(self.vm, command, timeout)
+
+    def write_file(self, path, text):
+        """Write text to path over the serial console; return whether it worked."""
+        data = base64.b64encode(text.encode()).decode()
+        self.shell(f": > {path}.b64")
+        # Short lines: the shell's line editor drops what is past its limit.
+        for i in range(0, len(data), 512):
+            self.shell(f"echo {data[i:i + 512]} >> {path}.b64")
+        return self.shell(f"base64 -d {path}.b64 > {path} && rm {path}.b64 && echo written") == "written"
+
+    def add_switch_port(self):
+        """Add a boot service to the running slot that names the second NIC swp1."""
+        root = "/media/root-ro"
+        added = self.shell(f"mount -o remount,rw {root}") == "" \
+            and self.write_file(f"{root}/etc/init.d/verify-port", PORT_SERVICE)
+        added = self.shell(f"chmod 755 {root}/etc/init.d/verify-port"
+                           f" && ln -s /etc/init.d/verify-port {root}/etc/runlevels/default/verify-port"
+                           f" && echo added; mount -o remount,ro {root}") == "added" and added
+        self.check("a boot service that names the second NIC swp1 added", added)
+
+    def read_config(self):
+        return json.loads(base64.b64decode(self.shell(f"base64 -w 0 {CONFIG_JSON}")))
+
+    def write_config(self, config, what):
+        self.check(f"config.json written with {what}", self.write_file(CONFIG_JSON, json.dumps(config, indent=2)))
+
+    def restart_areted(self):
+        """Restart areted, as an operator does after editing config.json, and wait for it to apply the config."""
+        count = "grep -c ' dataplane-applied$' /run/arete-boot-time"
+        before = self.shell(count)
+        self.shell("rc-service areted restart", timeout=60)
+        after = until(lambda: self.shell(count), lambda n: n.isdigit() and before.isdigit() and int(n) > int(before),
+                      60)
+        self.check("areted restarted and applied the config", after.isdigit() and before.isdigit()
+                   and int(after) > int(before), f"dataplane-applied marks {before} then {after}")
+
+    def addresses(self, link):
+        """Return (whether IPv6 is on, the addresses) of link; (None, []) if there is no such link."""
+        out = self.shell(f"cat /proc/sys/net/ipv6/conf/{link}/disable_ipv6;"
+                         f" ip -o addr show dev {link} | awk '{{print $4}}'").split()
+        if not out or out[0] not in ("0", "1"):
+            return None, []
+        return out[0] == "0", [a for a in out[1:] if re.fullmatch(r"[0-9a-f:.]+/\d+", a)]
+
+    def check_addressed(self, link):
+        """Wait for link to have IPv6 on, a link-local address, and DHCP and SLAAC addresses from the switch port's network."""
+        nets = [ipaddress.ip_network(n) for n in (PORT_NET, "fe80::/64", PORT_NET6)]
+
+        def done(got):
+            ipv6, addrs = got
+            ips = [ipaddress.ip_interface(a).ip for a in addrs]
+            return ipv6 is True and all(any(ip in net for ip in ips) for net in nets)
+
+        ipv6, addrs = until(lambda: self.addresses(link), done)
+        self.check(f"{link} has IPv6 on and DHCP, link-local and SLAAC addresses", done((ipv6, addrs)),
+                   f"ipv6 {ipv6}, addresses {addrs}")
+        # The kernel makes a temporary address from dhcpcd's SLAAC address
+        # as soon as dhcpcd adds it, if the link allows them.
+        temporary = self.shell(f"ip -6 -o addr show dev {link} temporary | awk '{{print $4}}'")
+        self.check(f"{link} has no temporary IPv6 address", temporary == "", temporary)
+
+    def check_no_ipv6(self, link):
+        """Wait for link to have IPv6 off and no address."""
+        ipv6, addrs = until(lambda: self.addresses(link), lambda got: got[0] is False and not got[1])
+        self.check(f"{link} has IPv6 off and no address", ipv6 is False and not addrs,
+                   f"ipv6 {ipv6}, addresses {addrs}")
+
+    def answers(self, forwards):
+        """Return whether (ssh, HTTPS) answer through forwards, each tried once, both at the same time."""
+        ssh_port, https_port = forwards
+        ssh = subprocess.Popen(["ssh", "-i", self.key, "-p", str(ssh_port), "-o", "BatchMode=yes",
+                                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                                "-o", "ConnectTimeout=3", "root@127.0.0.1", "true"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        https = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "3",
+                                f"https://127.0.0.1:{https_port}/"],
+                               capture_output=True, text=True).stdout not in ("", "000")
+        try:
+            ssh_ok = ssh.wait(timeout=6) == 0
+        except subprocess.TimeoutExpired:
+            ssh.kill()
+            ssh.wait()
+            ssh_ok = False
+        return ssh_ok, https
+
+    def check_reachable(self, what, forwards):
+        """Wait for ssh and HTTPS to answer through forwards."""
+        got = until(lambda: self.answers(forwards), lambda got: got == (True, True))
+        self.check(f"ssh and HTTPS answer through {what}", got == (True, True), f"ssh {got[0]}, https {got[1]}")
+
+    def check_unreachable(self, what, forwards):
+        """Wait for neither ssh nor HTTPS to answer through forwards."""
+        got = until(lambda: self.answers(forwards), lambda got: got == (False, False))
+        self.check(f"neither ssh nor HTTPS answers through {what}", got == (False, False),
+                   f"ssh {got[0]}, https {got[1]}")
+
+    def manage_through(self, forwards):
+        """Make boot_checks and ssh use forwards."""
+        self.ssh_port, self.https_port = forwards
 
     def reboot(self):
         self.vm.send("reboot\r")
@@ -1114,6 +1223,187 @@ def upgrade_interrupted_scenario(session):
     session.check("staging again succeeds", code == 0, out)
 
 
+CONFIG_JSON = "/mnt/config/areted/config.json"
+
+# Stands in for arete-ports, which names only ASIC ports.
+PORT_SERVICE = """#!/sbin/openrc-run
+description="verify: name the second NIC swp1"
+depend() {
+    after arete-ports
+    before areted
+    keyword -stop
+}
+start() {
+    ip link set eth1 down
+    ip link set eth1 name swp1
+}
+"""
+
+# How every management interface here is addressed.
+ADDRESSING = {"ipv4": "dhcp", "ipv6": "slaac", "dns": []}
+OOB = {"name": "eth0", **ADDRESSING}
+MGMT_VID = 100
+# Seconds a management interface gets to take or drop its addresses.
+ADDRESS_WAIT = 20
+# Seconds to wait for an address that must not appear: QEMU answers DHCP
+# and router solicitations at once, so one would be there within this.
+SETTLE = 5
+
+
+def until(probe, done, seconds=ADDRESS_WAIT):
+    """Call probe every second until done accepts its result or seconds pass; return the last result."""
+    deadline = time.monotonic() + seconds
+    while True:
+        got = probe()
+        if done(got) or time.monotonic() > deadline:
+            return got
+        time.sleep(1)
+
+
+def switch_port(native_vlan):
+    return {"name": "swp1", "description": "", "admin_up": True, "mtu": 1500, "speed": "Auto",
+            "allowed_vlans": str(native_vlan), "native_vlan": native_vlan,
+            "controller": {"Bridge": "bridge"}}
+
+
+def check_port_bridged(session):
+    """Wait for swp1 to be up in the bridge with the second NIC's MAC."""
+    def done(link):
+        return all(word in link for word in ("master bridge", "LOWER_UP", PORT_MAC))
+
+    link = until(lambda: session.shell("ip -o link show dev swp1"), done, 10)
+    session.check("swp1 is the second NIC, up and in the bridge", done(link), link)
+
+
+def mgmt_oob_scenario(session):
+    """Management on eth0: neither the bridge nor a switch port has an address."""
+    session.boot_checks()
+    session.add_switch_port()
+    config = session.read_config()
+    config["dataplane"]["ports"] = [switch_port(1)]
+    session.write_config(config, "the switch port")
+    session.reboot()
+    session.boot_checks()
+    check_port_bridged(session)
+    time.sleep(SETTLE)
+    session.check_no_ipv6("bridge")
+    session.check_no_ipv6("swp1")
+    session.check_unreachable("the switch port", session.inband)
+    # On a converged OOB boot, dhcpcd-oob started in boot and stayed up
+    # across boot -> default, so areted did not have to start or bounce it.
+    areted_log = session.shell("cat /var/log/areted.log")
+    session.check("converged OOB boot never bounces dhcpcd-oob",
+                  "dhcpcd-oob" not in areted_log, areted_log)
+    # eth0 must not get rotating temporary IPv6 addresses either.
+    temp = session.shell("ip -6 -o addr show dev eth0 temporary | awk '{print $4}'")
+    session.check("eth0 has no temporary IPv6 address", temp == "", temp)
+    # dhcpcd-oob is supervised: killing it respawns a new pid.
+    old_pid = session.shell("cat /run/dhcpcd/eth0.pid 2>/dev/null")
+    session.shell(f"kill -9 {old_pid}" if old_pid.isdigit() else "true")
+    new_pid = until(
+        lambda: session.shell("cat /run/dhcpcd/eth0.pid 2>/dev/null"),
+        lambda p: p.isdigit() and p != old_pid,
+        15,
+    )
+    session.check("dhcpcd-oob respawns after crash", new_pid.isdigit() and new_pid != old_pid,
+                  f"old={old_pid} new={new_pid}")
+    session.check_reachable("eth0", session.oob)
+
+
+def mgmt_native_scenario(session):
+    """Management on the bridge itself, from boot and switched while running."""
+    session.boot_checks()
+    session.add_switch_port()
+    config = session.read_config()
+    config["dataplane"]["ports"] = [switch_port(1)]
+    config["system"]["management"] = {"inband": {"native": ADDRESSING}}
+    session.write_config(config, "native in-band management only")
+    session.reboot()
+    session.manage_through(session.inband)
+    session.boot_checks()
+    check_port_bridged(session)
+    session.check_addressed("bridge")
+    session.check_no_ipv6("swp1")
+    session.check_unreachable("eth0", session.oob)
+
+    config["system"]["management"] = {"oob": OOB}
+    session.write_config(config, "management on eth0 only")
+    session.restart_areted()
+    session.check_reachable("eth0", session.oob)
+    session.check_no_ipv6("bridge")
+    session.check_unreachable("the switch port", session.inband)
+    # An uplink flap: dhcpcd restarts on any link it still counts as
+    # active when its carrier returns.
+    session.shell("ip link set swp1 down; sleep 2; ip link set swp1 up")
+    time.sleep(SETTLE)
+    ipv6, addrs = session.addresses("bridge")
+    session.check("bridge takes no address back when swp1 flaps", ipv6 is False and not addrs,
+                  f"ipv6 {ipv6}, addresses {addrs}")
+
+    oob_pid = session.shell("cat /run/dhcpcd/eth0.pid 2>/dev/null")
+    config["system"]["management"] = {"oob": OOB, "inband": {"native": ADDRESSING}}
+    session.write_config(config, "management on eth0 and the bridge")
+    session.restart_areted()
+    session.check_addressed("bridge")
+    session.check_reachable("the switch port", session.inband)
+    session.check_reachable("eth0", session.oob)
+    session.check_no_ipv6("swp1")
+    oob_pid_after = session.shell("cat /run/dhcpcd/eth0.pid 2>/dev/null")
+    session.check("adding in-band leaves dhcpcd-oob untouched",
+                  oob_pid.isdigit() and oob_pid == oob_pid_after,
+                  f"before={oob_pid} after={oob_pid_after}")
+    resolv = session.shell("cat /etc/resolv.conf")
+    session.check("resolv.conf populated with both dhcpcd instances active", "nameserver " in resolv, resolv)
+
+    # Switching bridge to ipv6: none removes IPv6 on bridge without touching eth0.
+    config["system"]["management"] = {
+        "oob": OOB,
+        "inband": {"native": {"ipv4": "dhcp", "ipv6": "none"}},
+    }
+    session.write_config(config, "eth0 plus ipv4-only bridge")
+    session.restart_areted()
+    ipv6, addrs = until(
+        lambda: session.addresses("bridge"),
+        lambda got: got[0] is False and any(ipaddress.ip_interface(a).ip in ipaddress.ip_network(PORT_NET) for a in got[1]),
+    )
+    session.check("bridge ipv6: none disables IPv6 while keeping IPv4",
+                  ipv6 is False and any(ipaddress.ip_interface(a).ip in ipaddress.ip_network(PORT_NET) for a in addrs),
+                  f"ipv6={ipv6} addrs={addrs}")
+    oob_pid_final = session.shell("cat /run/dhcpcd/eth0.pid 2>/dev/null")
+    session.check("changing in-band addressing leaves dhcpcd-oob untouched",
+                  oob_pid == oob_pid_final, f"before={oob_pid} after={oob_pid_final}")
+
+
+def mgmt_tagged_scenario(session):
+    """Management on a vlan link of the bridge, then moved to the bridge itself."""
+    link = f"bridge.{MGMT_VID}"
+    session.boot_checks()
+    session.add_switch_port()
+    config = session.read_config()
+    config["system"]["management"] = {"inband": {"vlan": {"vid": MGMT_VID, **ADDRESSING}}}
+    # Untagged on the wire, in the management vlan on the bridge.
+    config["dataplane"]["ports"] = [switch_port(MGMT_VID)]
+    session.write_config(config, "tagged in-band management only")
+    session.reboot()
+    session.manage_through(session.inband)
+    session.boot_checks()
+    check_port_bridged(session)
+    session.check_addressed(link)
+    session.check_no_ipv6("bridge")
+    session.check_no_ipv6("swp1")
+    session.check_unreachable("eth0", session.oob)
+
+    config["system"]["management"] = {"inband": {"native": ADDRESSING}}
+    config["dataplane"]["ports"] = [switch_port(1)]
+    session.write_config(config, "native in-band management only")
+    session.restart_areted()
+    session.check_addressed("bridge")
+    session.check_reachable("the switch port", session.inband)
+    gone = session.shell(f"ip -o link show dev {link} 2>&1")
+    session.check(f"{link} is gone", "does not exist" in gone, gone)
+    session.check_no_ipv6("swp1")
+
+
 # Each runs in its own VM on its own overlay of the installed disk.
 SCENARIOS = [
     ("reboot", reboot_scenario),
@@ -1135,6 +1425,13 @@ SCENARIOS = [
     ("upgrade-refused", upgrade_refused_scenario),
     ("upgrade-power-cut", upgrade_power_cut_scenario),
     ("upgrade-interrupted", upgrade_interrupted_scenario),
+]
+
+# These run on a machine with a switch port NIC.
+MGMT_SCENARIOS = [
+    ("mgmt-oob", mgmt_oob_scenario),
+    ("mgmt-native", mgmt_native_scenario),
+    ("mgmt-tagged", mgmt_tagged_scenario),
 ]
 
 
@@ -1230,9 +1527,9 @@ def corrupt_installer_scenario(session):
                   out.group(1).startswith("FAILED") and out.group(2) == "corrupted", out.group(0)[-300:])
 
 
-def run_one(run, phase, backing, scenario, usb=None):
+def run_one(run, phase, backing, scenario, usb=None, switch_port=False):
     """Run one scenario in a fresh VM; return its serial log path."""
-    session = Session(run, phase, backing, usb)
+    session = Session(run, phase, backing, usb, switch_port)
     session.vm.start()
     try:
         scenario(session)
@@ -1301,11 +1598,14 @@ def run_scenarios(installer, results):
     if base and base.installed_disk is None:
         print(f"baseline install did not finish; see {base_log}", flush=True)
         base = None
-    workers = min(len(SCENARIOS), parallel_vms())
-    print(f"running {len(SCENARIOS)} scenarios, {workers} at a time", flush=True)
+    count = len(SCENARIOS) + len(MGMT_SCENARIOS)
+    workers = min(count, parallel_vms())
+    print(f"running {count} scenarios, {workers} at a time", flush=True)
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         futures = {pool.submit(run_one, run, name, run.installed_disk, scenario): name
                    for name, scenario in SCENARIOS}
+        futures.update({pool.submit(run_one, run, name, run.installed_disk, scenario, switch_port=True): name
+                        for name, scenario in MGMT_SCENARIOS})
         futures[pool.submit(run_one, run, "corrupt-installer", ONIE_DISK, corrupt_installer_scenario,
                             run.corrupt_usb)] = "corrupt-installer"
         if base:

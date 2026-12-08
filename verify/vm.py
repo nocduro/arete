@@ -5,6 +5,9 @@ Legacy BIOS (SeaBIOS), one SATA disk on AHCI, an e1000e NIC on QEMU
 user networking with ports forwarded to localhost, and an optional USB
 stick built from a host directory. The serial console is a unix socket;
 everything read from it is appended to serial.log in the run directory.
+
+QEMU has no switch ASIC. An optional second e1000e NIC, on a user network
+of its own, stands in for one switch port.
 """
 
 import os
@@ -15,13 +18,20 @@ import threading
 import time
 
 
+# The switch port NIC and the network QEMU gives it.
+PORT_MAC = "52:54:00:a1:b2:c4"
+PORT_NET = "10.0.3.0/24"
+PORT_NET6 = "fec1::/64"
+
+
 class Timeout(Exception):
     pass
 
 
 class Vm:
     def __init__(self, run_dir, disk, mac="52:54:00:a1:b2:c3", memory_mb=2048,
-                 cdrom=None, usb_dir=None, forwards=None, blank_disk=None):
+                 cdrom=None, usb_dir=None, forwards=None, blank_disk=None,
+                 port_forwards=None):
         self.run_dir = run_dir
         self.disk = disk
         self.disk_format = "qcow2" if disk.endswith(".qcow2") else "raw"
@@ -34,6 +44,8 @@ class Vm:
         self.usb_dir = usb_dir
         # guest port -> host port on 127.0.0.1
         self.forwards = forwards or {}
+        # The same for the switch port NIC; None leaves that NIC out.
+        self.port_forwards = port_forwards
         self.serial_path = os.path.join(run_dir, "serial.sock")
         self.log_path = os.path.join(run_dir, "serial.log")
         self.pid_path = os.path.join(run_dir, "qemu.pid")
@@ -44,9 +56,9 @@ class Vm:
         self.lock = threading.Condition()
 
     def command(self):
-        netdev = "user,id=mgmt" + "".join(
-            f",hostfwd=tcp:127.0.0.1:{host}-:{guest}"
-            for guest, host in self.forwards.items())
+        def forward(forwards):
+            return "".join(f",hostfwd=tcp:127.0.0.1:{host}-:{guest}"
+                           for guest, host in forwards.items())
         args = [
             "qemu-system-x86_64",
             "-machine", "q35,accel=kvm", "-cpu", "host",
@@ -59,9 +71,16 @@ class Vm:
             "-device", "ahci,id=ahci",
             "-drive", f"id=disk,file={self.disk},format={self.disk_format},if=none",
             "-device", f"ide-hd,drive=disk,bus=ahci.{2 if self.blank_disk else 0},bootindex=1",
-            "-netdev", netdev,
+            "-netdev", "user,id=mgmt" + forward(self.forwards),
             "-device", f"e1000e,netdev=mgmt,mac={self.mac}",
         ]
+        if self.port_forwards is not None:
+            # After the management NIC, so it has the higher PCI address.
+            args += [
+                "-netdev", f"user,id=port,net={PORT_NET},ipv6-net={PORT_NET6}"
+                + forward(self.port_forwards),
+                "-device", f"e1000e,netdev=port,mac={PORT_MAC}",
+            ]
         if self.blank_disk:
             args += [
                 "-drive", f"id=blank,file={self.blank_disk},format=raw,if=none",
