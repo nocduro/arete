@@ -1,14 +1,15 @@
 //! The kernel bridge: one per box, named [`BRIDGE_NAME`].
-//! The bridge carries the base MAC of the ASIC so it doesn't
+//! The bridge carries the base MAC from [`Facts`] so it doesn't
 //! change when ports are added or removed, such as ports splitting.
 
+use super::ipv6::{self, Ipv6Error};
 use crate::config::BRIDGE_NAME;
 use crate::config::dataplane::BridgeConfig;
 use crate::facts::Facts;
 use netlink_arena::{
     Bump, Netlink,
     error::Error as NetlinkError,
-    rtnetlink::link::{DeleteLink, DumpLinks, LinkInfo, NewLink, SetBridge, SetLink},
+    rtnetlink::link::{DeleteLink, DumpLinks, GetLink, LinkInfo, NewLink, SetBridge, SetLink},
     types::{LinkData, Mac},
 };
 use snafu::prelude::*;
@@ -27,6 +28,9 @@ pub enum BridgeError {
 
     #[snafu(display("Failed to modify bridge `{name}`"))]
     Modify { source: NetlinkError, name: String },
+
+    #[snafu(display("Failed to set IPv6 on bridge `{name}`"))]
+    Ipv6 { source: Ipv6Error, name: String },
 }
 
 /// The bridge areted wants: its config section plus the facts it needs.
@@ -99,10 +103,8 @@ pub fn reconcile(
         {
             set_mac(netlink, bridge, mac)?;
         }
-        // Creation already ups it; this is for a bridge somebody
-        // downed by hand.
         if !bridge.admin_up {
-            set_up(netlink, bridge)?;
+            set_up(netlink, bridge.index)?;
         }
     }
     if !found {
@@ -135,8 +137,19 @@ fn create(netlink: &mut Netlink, desired: &DesiredBridge) -> Result<(), BridgeEr
         link = link.mac(mac);
     }
     netlink
-        .apply(&link.bridge().vlan_filtering(desired.vlan_filtering).up())
-        .context(CreateSnafu { name: BRIDGE_NAME })
+        .apply(&link.bridge().vlan_filtering(desired.vlan_filtering))
+        .context(CreateSnafu { name: BRIDGE_NAME })?;
+    // Fail closed before bringing it up: a fresh bridge starts IPv6-off;
+    // the system pass enables IPv6 only if management runs natively on it.
+    ipv6::disable(BRIDGE_NAME).context(Ipv6Snafu { name: BRIDGE_NAME })?;
+    let arena = Bump::new();
+    if let Some(created) = netlink
+        .get(&arena, &GetLink::by_name(BRIDGE_NAME))
+        .context(ReadSnafu)?
+    {
+        set_up(netlink, created.index)?;
+    }
+    Ok(())
 }
 
 fn set_mac(netlink: &mut Netlink, bridge: &KernelBridge, mac: Mac) -> Result<(), BridgeError> {
@@ -147,12 +160,12 @@ fn set_mac(netlink: &mut Netlink, bridge: &KernelBridge, mac: Mac) -> Result<(),
         .context(ModifySnafu { name: &bridge.name })
 }
 
-fn set_up(netlink: &mut Netlink, bridge: &KernelBridge) -> Result<(), BridgeError> {
-    info!("Bringing bridge {} up", bridge.name);
+fn set_up(netlink: &mut Netlink, index: u32) -> Result<(), BridgeError> {
+    info!("Bringing bridge {BRIDGE_NAME} up");
 
     netlink
-        .apply(&SetLink::new(bridge.index).up())
-        .context(ModifySnafu { name: &bridge.name })
+        .apply(&SetLink::new(index).up())
+        .context(ModifySnafu { name: BRIDGE_NAME })
 }
 
 fn set_vlan_filtering(

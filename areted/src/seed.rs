@@ -1326,14 +1326,14 @@ mod tests {
         );
 
         // The management entry landed in config.json, and the system
-        // apply rendered dhcpcd.conf from it (reload skipped: no
-        // dhcpcd pidfile in the scratch root).
+        // apply rendered `/etc/dhcpcd/oob.conf` from it (services
+        // skipped in offline boot-seed mode).
         assert_eq!(json["system"]["management"]["oob"]["name"], "eth0");
         assert_eq!(
             json["system"]["management"]["oob"]["ipv4"]["static"]["address"],
             "192.168.0.240/24"
         );
-        let dhcpcd = std::fs::read_to_string(paths.path("etc/dhcpcd.conf")).unwrap();
+        let dhcpcd = std::fs::read_to_string(paths.path("etc/dhcpcd/oob.conf")).unwrap();
         assert!(
             dhcpcd.contains("static ip_address=192.168.0.240/24\n"),
             "{dhcpcd}"
@@ -1417,7 +1417,7 @@ mod tests {
             "ssh-ed25519 AAAA a@b\n"
         );
         assert!(
-            !paths.path("etc/dhcpcd.conf").exists(),
+            !paths.path("etc/dhcpcd/oob.conf").exists(),
             "an unreadable management section must leave the image's networking"
         );
         cleanup(&paths);
@@ -1473,7 +1473,7 @@ mod tests {
             std::fs::read_to_string(paths.path("etc/hostname")).unwrap(),
             "leaf-08\n"
         );
-        assert!(paths.path("etc/dhcpcd.conf").exists(), "{log:?}");
+        assert!(paths.path("etc/dhcpcd/oob.conf").exists(), "{log:?}");
         cleanup(&paths);
     }
 
@@ -1560,7 +1560,7 @@ mod tests {
             "config.json must be untouched"
         );
         assert!(
-            !std::fs::read_to_string(paths.path("etc/dhcpcd.conf"))
+            !std::fs::read_to_string(paths.path("etc/dhcpcd/oob.conf"))
                 .unwrap()
                 .contains("swp1"),
             "the existing config is applied, not the refused seed"
@@ -1605,8 +1605,10 @@ mod tests {
         );
         assert!(json["system"]["management"]["inband"]["native"].is_object());
 
-        let dhcpcd = std::fs::read_to_string(paths.path("etc/dhcpcd.conf")).unwrap();
-        assert!(dhcpcd.contains("allowinterfaces eth0 bridge\n"), "{dhcpcd}");
+        let oob = std::fs::read_to_string(paths.path("etc/dhcpcd/oob.conf")).unwrap();
+        assert!(oob.contains("allowinterfaces eth0\n"), "{oob}");
+        let inband = std::fs::read_to_string(paths.path("etc/dhcpcd/inband.conf")).unwrap();
+        assert!(inband.contains("allowinterfaces bridge\n"), "{inband}");
 
         cleanup(&paths);
     }

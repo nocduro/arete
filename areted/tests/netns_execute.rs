@@ -19,7 +19,7 @@ use areted::config::BRIDGE_NAME;
 use areted::config::dataplane::{
     BridgeConfig, Controller, ControllerId, DataplaneConfig, KernelPortState, PortConfig,
 };
-use areted::config::system::{Addressing, Inband, Management, SystemConfig};
+use areted::config::system::{Addressing, Inband, Ipv6Mode, Management, SystemConfig};
 use areted::converge::bridge::DesiredBridge;
 use areted::converge::system::SystemFiles;
 use areted::converge::{bridge, ports};
@@ -28,7 +28,7 @@ use areted::interface;
 use netlink_arena::rtnetlink::address::GetAddrs;
 use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DumpBridgeVlans};
 use netlink_arena::rtnetlink::link::{DeleteLink, DumpLinks, GetLink, IFF_UP, NewLink, SetLink};
-use netlink_arena::types::{AddrGenMode, BridgeVlanEntry, LinkData, Mac};
+use netlink_arena::types::{BridgeVlanEntry, LinkData, Mac};
 use netlink_arena::{Bump, Netlink};
 
 /// Set in the re-exec'd child so it runs the test body instead of spawning
@@ -401,31 +401,34 @@ netns_test! {
 }
 
 netns_test! {
-    /// A port that comes up in the bridge gets no IPv6 link-local of its
-    /// own. A port that already had one gets mode None and keeps the
-    /// address until it goes down and up. The bridge still gets one,
-    /// which shows IPv6 is on in this netns.
-    fn bridged_ports_have_no_ipv6_link_local(netlink) {
+    /// No port has IPv6, in the bridge or not. A port that comes up
+    /// under areted never gets a link-local; a port that already had
+    /// one loses it at once. The hand-made bridge still gets one, which
+    /// shows IPv6 is on in this netns.
+    fn ports_have_no_ipv6(netlink) {
         netlink.apply(&NewLink::new(BRIDGE_NAME).bridge().vlan_filtering(true).up()).unwrap();
-        netlink.apply(&NewLink::new("swp1").dummy()).unwrap();
-        netlink.apply(&NewLink::new("swp2").dummy()).unwrap();
+        for name in ["swp1", "swp2", "swp3"] {
+            netlink.apply(&NewLink::new(name).dummy()).unwrap();
+        }
         // swp2 is up, with its link-local, before areted bridges it.
         let swp2 = index_of(&mut netlink, "swp2");
         netlink.apply(&SetLink::new(swp2).up()).unwrap();
         assert_eq!(link_locals(&mut netlink, "swp2").len(), 1, "swp2 starts with one");
 
-        let desired = vec![bridged_port("swp1"), bridged_port("swp2")];
+        let unbridged = PortConfig {
+            name: "swp3".to_string(),
+            ..PortConfig::default()
+        };
+        let desired = vec![bridged_port("swp1"), bridged_port("swp2"), unbridged];
         let actual = ports::read_kernel(&mut netlink).unwrap();
         ports::reconcile_all(&mut netlink, BRIDGE_NAME, &desired, &actual).unwrap();
 
         assert_eq!(link_locals(&mut netlink, BRIDGE_NAME).len(), 1, "bridge has one");
         assert!(link_locals(&mut netlink, "swp1").is_empty(), "came up bridged");
-        assert_eq!(state_of(&mut netlink, "swp2").addr_gen_mode, Some(AddrGenMode::None));
-        assert_eq!(link_locals(&mut netlink, "swp2").len(), 1, "keeps its old one");
-
-        netlink.apply(&SetLink::new(swp2).down()).unwrap();
-        netlink.apply(&SetLink::new(swp2).up()).unwrap();
-        assert!(link_locals(&mut netlink, "swp2").is_empty(), "gone after down and up");
+        assert!(!state_of(&mut netlink, "swp2").ipv6);
+        assert!(link_locals(&mut netlink, "swp2").is_empty(), "gone at once");
+        assert!(state_of(&mut netlink, "swp3").admin_up, "swp3 is up, outside the bridge");
+        assert!(link_locals(&mut netlink, "swp3").is_empty(), "came up unbridged");
     }
 }
 
@@ -704,6 +707,78 @@ netns_test! {
             vec![1, 100],
             "bridge membership restored"
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+netns_test! {
+    /// The bridge has IPv6 only while management is on it. It is
+    /// created without a link-local, though a port is up, and with one
+    /// under native in-band. With tagged in-band the vlan link on top
+    /// has its own. A change turns the bridge's IPv6 on or off at once,
+    /// with no recreate.
+    fn bridge_has_ipv6_only_when_management_is_on_it(netlink) {
+        netlink.apply(&NewLink::new("swp1").dummy()).unwrap();
+        let (root, files) = scratch("bridge-ipv6");
+        let dp = dataplane(vec![bridged_port("swp1")]);
+        let tagged = inband_vlan_config(100);
+        let native = SystemConfig {
+            management: Management {
+                oob: None,
+                inband: Some(Inband::Native(Addressing::default())),
+            },
+            ..SystemConfig::default()
+        };
+
+        converge(&mut netlink, &files, &dp, &native);
+        assert_eq!(link_locals(&mut netlink, BRIDGE_NAME).len(), 1, "created with one");
+        let index = index_of(&mut netlink, BRIDGE_NAME);
+        netlink.apply(&DeleteLink { index }).unwrap();
+
+        // Empty management: only the bridge's create sets its IPv6.
+        converge(&mut netlink, &files, &dp, &SystemConfig::default());
+        let bridge_index = index_of(&mut netlink, BRIDGE_NAME);
+        assert!(link_locals(&mut netlink, BRIDGE_NAME).is_empty(), "created without one");
+
+        converge(&mut netlink, &files, &dp, &tagged);
+        assert!(link_locals(&mut netlink, BRIDGE_NAME).is_empty(), "off with tagged in-band");
+        assert_eq!(link_locals(&mut netlink, "bridge.100").len(), 1, "vlan link has its own");
+
+        converge(&mut netlink, &files, &dp, &native);
+        assert_eq!(link_locals(&mut netlink, BRIDGE_NAME).len(), 1, "on at once");
+
+        // Empty management is hands-off: leaves the bridge's IPv6 alone.
+        converge(&mut netlink, &files, &dp, &SystemConfig::default());
+        assert_eq!(
+            link_locals(&mut netlink, BRIDGE_NAME).len(),
+            1,
+            "empty management is hands-off"
+        );
+
+        // Native in-band with ipv6: none turns IPv6 off on the bridge.
+        let native_v4_only = SystemConfig {
+            management: Management {
+                oob: None,
+                inband: Some(Inband::Native(Addressing {
+                    ipv6: Ipv6Mode::None,
+                    ..Addressing::default()
+                })),
+            },
+            ..SystemConfig::default()
+        };
+        converge(&mut netlink, &files, &dp, &native_v4_only);
+        assert!(
+            link_locals(&mut netlink, BRIDGE_NAME).is_empty(),
+            "off with native ipv6: none"
+        );
+
+        converge(&mut netlink, &files, &dp, &native);
+        assert_eq!(link_locals(&mut netlink, BRIDGE_NAME).len(), 1, "back on");
+
+        converge(&mut netlink, &files, &dp, &tagged);
+        assert!(link_locals(&mut netlink, BRIDGE_NAME).is_empty(), "off at once");
+        assert_eq!(index_of(&mut netlink, BRIDGE_NAME), bridge_index, "not recreated");
 
         let _ = std::fs::remove_dir_all(root);
     }

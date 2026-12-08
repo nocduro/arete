@@ -16,7 +16,7 @@
 //! Two more rules the planner leans on: an unobserved kernel
 //! (`links: None`) plans nothing at all, because creating or deleting
 //! against a guess is not reconciling; and an empty management section
-//! is hands-off for links exactly as it is for `dhcpcd.conf`, so
+//! is hands-off for links exactly as it is for `/etc/dhcpcd/`, so
 //! clearing management can never delete the interface an operator is
 //! connected through.
 
@@ -38,7 +38,7 @@ use super::{InterfaceNotFoundSnafu, NetlinkSnafu, SystemApplyError, SystemOp, Sy
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinkState {
     /// Every vlan-kind link on the box, whether or not the config
-    /// describes it — the delete pass in [`plan`] needs the strays.
+    /// describes it — the delete pass in [`plan_inband`] needs the strays.
     pub vlans: Vec<ObservedVlan>,
     /// Every bridge device, with its own VLAN entries.
     pub bridges: Vec<ObservedBridge>,
@@ -75,8 +75,8 @@ pub struct ObservedBridge {
     pub self_vids: Vec<BridgeVlanEntry>,
 }
 
-/// The netlink half of [`read_current`]: one link dump, one bridge
-/// VLAN dump.
+/// The netlink half of [`read_current`](super::read_current): one link
+/// dump, one bridge VLAN dump.
 pub(super) fn read_links(netlink: &mut Netlink) -> Result<LinkState, SystemApplyError> {
     let arena = Bump::new();
     let links = netlink.get(&arena, &DumpLinks).context(NetlinkSnafu {
@@ -121,17 +121,19 @@ pub(super) fn read_links(netlink: &mut Netlink) -> Result<LinkState, SystemApply
     Ok(state)
 }
 
-/// The in-band portion of [`plan`], under the module's ownership
-/// doctrine: the desired link is created, every other owned link
-/// deleted, unclaimed plain-tagged self entries swept. Native in-band
-/// creates nothing at all; it only tears stale tagged links down. The
-/// create half only runs against an observed bridge: this pass runs
-/// even when the dataplane apply failed ("no hostages", config/mod.rs)
-/// and must not die on the missing device.
-pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mut Vec<SystemOp>) {
-    let Some(links) = &actual.links else { return };
+/// Plan in-band VLAN link and bridge self-membership ops. Returns
+/// whether a VLAN link is being created in this plan so the caller can
+/// configure its IPv6 sysctls and bounce dhcpcd onto it.
+pub(super) fn plan_inband(
+    desired: &SystemConfig,
+    actual: &SystemState,
+    ops: &mut Vec<SystemOp>,
+) -> bool {
+    let Some(links) = actual.links.as_ref() else {
+        return false;
+    };
     if desired.management.is_empty() {
-        return;
+        return false;
     }
 
     let ours: Vec<&ObservedVlan> = links
@@ -148,6 +150,7 @@ pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mu
         Some(Inband::Native(_)) | None => None,
     };
     let desired_name = desired_vid.map(inband_link_name);
+    let mut created = false;
 
     if let Some(vid) = desired_vid
         && bridge.is_some()
@@ -178,11 +181,14 @@ pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mu
                     });
                 }
             }
-            _ => ops.push(SystemOp::CreateVlanLink {
-                name: inband_link_name(vid),
-                parent: BRIDGE_NAME.to_string(),
-                vid,
-            }),
+            _ => {
+                ops.push(SystemOp::CreateVlanLink {
+                    name: inband_link_name(vid),
+                    parent: BRIDGE_NAME.to_string(),
+                    vid,
+                });
+                created = true;
+            }
         }
     }
 
@@ -218,6 +224,8 @@ pub(super) fn plan_inband(desired: &SystemConfig, actual: &SystemState, ops: &mu
             vid: e.vid,
         });
     }
+
+    created
 }
 
 /// A link's ifindex by name, or None when it doesn't exist.
@@ -283,7 +291,7 @@ mod tests {
     use super::*;
 
     use crate::converge::system::fixtures::*;
-    use crate::converge::system::{plan, render_dhcpcd_conf, render_hosts};
+    use crate::converge::system::{DhcpcdInstance, DhcpcdState, plan, render_dhcpcd, render_hosts};
 
     /// A healthy observed vlan link: 802.1Q and up. Tests for the
     /// degenerate shapes patch the fields.
@@ -320,9 +328,18 @@ mod tests {
         })
     }
 
-    /// A [`SystemState`] whose file half matches `desired` and whose
-    /// kernel half is observed-empty, so in-band tests assert only
-    /// vlan ops.
+    fn dhcpcd_converged(conf: Option<String>) -> DhcpcdState {
+        let running = conf.is_some();
+        DhcpcdState {
+            conf: conf.clone(),
+            service_started: running,
+            applied_conf: conf,
+        }
+    }
+
+    /// A [`SystemState`] whose file and service halves match `desired`
+    /// and whose kernel half is observed-empty, so in-band tests assert
+    /// only vlan/IPv6 ops unless they patch `oob` or `inband`.
     fn file_converged(desired: &SystemConfig) -> SystemState {
         SystemState {
             hostname: desired.hostname.clone(),
@@ -330,28 +347,34 @@ mod tests {
             hosts: render_hosts(desired),
             root_hash: None,
             authorized_keys: String::new(),
-            dhcpcd_conf: render_dhcpcd_conf(desired).unwrap_or_default(),
+            manage_services: true,
+            oob: dhcpcd_converged(render_dhcpcd(desired, DhcpcdInstance::Oob)),
+            inband: dhcpcd_converged(render_dhcpcd(desired, DhcpcdInstance::Inband)),
+            link_ipv6: Default::default(),
             links: observed(&[], &[]),
         }
     }
 
-    /// The order the whole design hangs on: the conf (a harmless file
-    /// write) lands first so no vlan failure can block it, the bridge
-    /// joins the vid and the link exists next, and only then does the
-    /// reload go looking for the link the conf names.
+    /// The order the whole design hangs on: the conf lands first so no
+    /// vlan failure can block it, the bridge joins the vid and the link
+    /// exists next, IPv6 is enabled on the new link, and only then does
+    /// `dhcpcd-inband` start on it.
     #[test]
-    fn new_inband_vlan_lands_before_the_reload() {
+    fn new_inband_vlan_lands_before_dhcpcd_start() {
         let mut desired = config("leaf-01", "");
         desired.management.inband = inband(40);
 
         let mut actual = file_converged(&desired);
-        actual.dhcpcd_conf = String::new(); // conf not written yet
+        actual.inband = DhcpcdState::default();
         actual.links = observed(&[], &[obridge("bridge", &[1])]);
 
         assert_eq!(
             plan(&desired, &actual),
             vec![
-                SystemOp::WriteDhcpcdConf(render_dhcpcd_conf(&desired).unwrap()),
+                SystemOp::WriteDhcpcdConf {
+                    instance: DhcpcdInstance::Inband,
+                    contents: render_dhcpcd(&desired, DhcpcdInstance::Inband).unwrap(),
+                },
                 SystemOp::AddBridgeVid {
                     bridge: "bridge".into(),
                     vid: 40
@@ -361,7 +384,11 @@ mod tests {
                     parent: "bridge".into(),
                     vid: 40
                 },
-                SystemOp::ReloadDhcpcd,
+                SystemOp::SetLinkIpv6 {
+                    name: "bridge.40".into(),
+                    enabled: true,
+                },
+                SystemOp::StartDhcpcd(DhcpcdInstance::Inband),
             ]
         );
     }
@@ -382,16 +409,20 @@ mod tests {
         assert!(plan(&desired, &actual).is_empty());
     }
 
-    /// A vid change is a new link name: the old link is deleted (after
-    /// the reload that moves dhcpcd off it), the new one created, and
-    /// the bridge swaps membership with them.
+    /// A vid change is a new link name: the new vid and link are
+    /// prepared, IPv6 is enabled on the new link, `dhcpcd-inband`
+    /// restarts onto it, and the old link and vid are torn down after.
     #[test]
     fn vid_change_replaces_link_and_membership() {
         let mut desired = config("leaf-01", "");
         desired.management.inband = inband(50);
 
         let mut actual = file_converged(&desired);
-        actual.dhcpcd_conf = "# still names bridge.40\n".into();
+        actual.inband = DhcpcdState {
+            conf: Some("# still names bridge.40\n".into()),
+            service_started: true,
+            applied_conf: Some("# still names bridge.40\n".into()),
+        };
         actual.links = observed(
             &[ovlan("bridge.40", "bridge", 40)],
             &[obridge("bridge", &[1, 40])],
@@ -403,7 +434,8 @@ mod tests {
                 "write_dhcpcd_conf",
                 "add_bridge_vid",
                 "create_vlan_link",
-                "reload_dhcpcd",
+                "set_link_ipv6",
+                "restart_dhcpcd",
                 "delete_vlan_link",
                 "delete_bridge_vid"
             ]
@@ -411,7 +443,7 @@ mod tests {
     }
 
     /// The exact ops of a vid change, dhcpcd aside: new vid joins, new
-    /// link created, old link deleted, old vid leaves.
+    /// link created, IPv6 configured on it, old link deleted, old vid leaves.
     #[test]
     fn vid_change_exact_ops() {
         let mut desired = config("leaf-01", "");
@@ -435,6 +467,11 @@ mod tests {
                     parent: "bridge".into(),
                     vid: 50
                 },
+                SystemOp::SetLinkIpv6 {
+                    name: "bridge.50".into(),
+                    enabled: true,
+                },
+                SystemOp::RestartDhcpcd(DhcpcdInstance::Inband),
                 SystemOp::DeleteVlanLink {
                     name: "bridge.40".into()
                 },
@@ -446,16 +483,19 @@ mod tests {
         );
     }
 
-    /// Unconfiguring in-band: the link is deleted only after the reload
-    /// command has moved dhcpcd off it, and the bridge leaves the vid
-    /// with it.
+    /// Unconfiguring in-band stops `dhcpcd-inband` without touching
+    /// `dhcpcd-oob`, then deletes the vlan link and bridge self-vid.
     #[test]
-    fn removed_inband_is_torn_down_after_the_reload() {
+    fn removed_inband_is_torn_down_after_stop() {
         let mut desired = config("leaf-01", "");
         desired.management.oob = oob_dhcp("eth0");
 
         let mut actual = file_converged(&desired);
-        actual.dhcpcd_conf = "# still names bridge.40\n".into();
+        actual.inband = DhcpcdState {
+            conf: Some("allowinterfaces bridge.40\n".into()),
+            service_started: true,
+            applied_conf: Some("allowinterfaces bridge.40\n".into()),
+        };
         actual.links = observed(
             &[ovlan("bridge.40", "bridge", 40)],
             &[obridge("bridge", &[1, 40])],
@@ -464,36 +504,36 @@ mod tests {
         assert_eq!(
             op_labels(&plan(&desired, &actual)),
             vec![
-                "write_dhcpcd_conf",
-                "reload_dhcpcd",
+                "remove_dhcpcd_conf",
+                "stop_dhcpcd",
                 "delete_vlan_link",
                 "delete_bridge_vid"
             ]
         );
     }
 
-    /// Native in-band creates nothing kernel-side: the kernel already
-    /// delivers untagged traffic to the bridge device, so the whole
-    /// apply is the dhcpcd render naming the bridge.
+    /// Native in-band creates no vlan links: it writes the in-band conf
+    /// naming the bridge and starts `dhcpcd-inband`.
     #[test]
-    fn native_inband_is_pure_dhcpcd() {
+    fn native_inband_starts_dhcpcd_on_bridge() {
         let mut desired = config("leaf-01", "");
         desired.management.inband = native();
 
         let mut actual = file_converged(&desired);
-        actual.dhcpcd_conf = String::new();
+        actual.inband = DhcpcdState::default();
         actual.links = observed(&[], &[obridge("bridge", &[1])]);
 
         let ops = plan(&desired, &actual);
-        assert_eq!(op_labels(&ops), vec!["write_dhcpcd_conf", "reload_dhcpcd"]);
-        let SystemOp::WriteDhcpcdConf(conf) = &ops[0] else {
+        assert_eq!(op_labels(&ops), vec!["write_dhcpcd_conf", "start_dhcpcd"]);
+        let SystemOp::WriteDhcpcdConf { instance, contents } = &ops[0] else {
             panic!("expected the conf write first");
         };
-        assert!(conf.contains("allowinterfaces bridge\n"), "{conf}");
+        assert_eq!(*instance, DhcpcdInstance::Inband);
+        assert!(contents.contains("allowinterfaces bridge\n"), "{contents}");
     }
 
     /// Switching tagged → native tears the tagged link down like any
-    /// other teardown; the bridge itself needs no preparation.
+    /// other teardown; the bridge itself needs no vlan link.
     #[test]
     fn native_tears_down_a_tagged_leftover() {
         let mut desired = config("leaf-01", "");
@@ -511,18 +551,19 @@ mod tests {
         );
     }
 
-    /// A fully hands-off management section (both slots None) is
-    /// hands-off for the links exactly as it is for the conf: the two
-    /// halves must agree, or clearing management would delete the
-    /// interface the operator is connected through while dhcpcd.conf —
-    /// "not areted's to touch" — kept naming it. Ownership of the
-    /// namespace resumes with either slot.
+    /// A fully hands-off management section (both `oob` and `inband`
+    /// `None`) is hands-off for links, bridge IPv6, and dhcpcd alike.
+    /// Ownership resumes as soon as either is configured.
     #[test]
     fn empty_management_is_hands_off_for_links_too() {
         let desired = config("leaf-01", "");
 
         let mut actual = file_converged(&desired);
-        actual.dhcpcd_conf = "# hand-written, not areted's business\n".into();
+        actual.inband = DhcpcdState {
+            conf: Some("# hand-written, not areted's business\n".into()),
+            service_started: true,
+            applied_conf: Some("# hand-written, not areted's business\n".into()),
+        };
         actual.links = observed(
             &[ovlan("bridge.40", "bridge", 40)],
             &[obridge("bridge", &[1, 40])],
@@ -530,12 +571,17 @@ mod tests {
 
         assert!(plan(&desired, &actual).is_empty());
 
-        // Any configured slot resumes ownership: the stale tagged link
-        // goes, and the conf is areted's again.
+        // Configuring either resumes ownership: the stale tagged link
+        // and `dhcpcd-inband` go, and `dhcpcd-oob` is started.
         let mut owned = config("leaf-01", "");
         owned.management.oob = oob_dhcp("eth0");
         let mut actual = file_converged(&owned);
-        actual.dhcpcd_conf = "# hand-written\n".into();
+        actual.oob = DhcpcdState::default();
+        actual.inband = DhcpcdState {
+            conf: Some("# hand-written\n".into()),
+            service_started: true,
+            applied_conf: Some("# hand-written\n".into()),
+        };
         actual.links = observed(
             &[ovlan("bridge.40", "bridge", 40)],
             &[obridge("bridge", &[1, 40])],
@@ -544,7 +590,9 @@ mod tests {
             op_labels(&plan(&owned, &actual)),
             vec![
                 "write_dhcpcd_conf",
-                "reload_dhcpcd",
+                "remove_dhcpcd_conf",
+                "start_dhcpcd",
+                "stop_dhcpcd",
                 "delete_vlan_link",
                 "delete_bridge_vid"
             ]
@@ -576,6 +624,11 @@ mod tests {
                     parent: "bridge".into(),
                     vid: 60
                 },
+                SystemOp::SetLinkIpv6 {
+                    name: "bridge.60".into(),
+                    enabled: true,
+                },
+                SystemOp::RestartDhcpcd(DhcpcdInstance::Inband),
                 SystemOp::DeleteVlanLink {
                     name: "bridge.40".into()
                 },
@@ -672,21 +725,25 @@ mod tests {
 
         assert_eq!(
             op_labels(&plan(&desired, &actual)),
-            vec!["create_vlan_link"]
+            vec!["create_vlan_link", "set_link_ipv6", "restart_dhcpcd"]
         );
     }
 
     /// The guard the no-hostages rule (config/mod.rs) needs: a
     /// dataplane apply can fail before the bridge exists and this pass
     /// still runs. With no bridge observed nothing is created against
-    /// it, while the teardown half — which never touches the bridge —
-    /// still runs.
+    /// it and `dhcpcd-inband` is not started, while teardown still runs.
     #[test]
-    fn absent_bridge_plans_no_creates() {
+    fn absent_bridge_plans_no_creates_or_inband_start() {
         let mut desired = config("leaf-01", "");
         desired.management.inband = inband(40);
 
         let mut actual = file_converged(&desired);
+        actual.inband = DhcpcdState {
+            conf: render_dhcpcd(&desired, DhcpcdInstance::Inband),
+            service_started: false,
+            applied_conf: None,
+        };
         actual.links = observed(&[ovlan("bridge.50", "bridge", 50)], &[]);
 
         assert_eq!(
@@ -703,8 +760,6 @@ mod tests {
         let mut desired = config("leaf-01", "");
         desired.management.oob = oob_dhcp("eth0");
 
-        // An owned name whose kernel vid was hand-tampered to 1: the
-        // link goes, the default_pvid membership never does.
         let mut actual = file_converged(&desired);
         actual.links = observed(
             &[ovlan("bridge.40", "bridge", 1)],
@@ -718,10 +773,8 @@ mod tests {
     }
 
     /// Ownership is the `bridge.<vid>` namespace plus the plain-tagged
-    /// self entries nothing else claims: vlan links with other names —
-    /// whatever their parent or vid — keep both themselves and the
-    /// vids they use, flagged (pvid/untagged) self entries are
-    /// hand-made SVIs and stay, and other bridges are invisible.
+    /// self entries nothing else claims: foreign vlan links and flagged
+    /// self entries stay untouched.
     #[test]
     fn foreign_links_and_vids_are_never_touched() {
         let mut desired = config("leaf-01", "");
@@ -734,7 +787,6 @@ mod tests {
                 ovlan("eth0.7", "eth0", 7),
                 ovlan("mgmt", "bridge", 55),
                 ovlan("hand0", "bridge", 99),
-                // Names no config can produce are foreign too.
                 ovlan("bridge.1", "bridge", 1),
                 ovlan("bridge.9999", "bridge", 60),
             ],
@@ -744,12 +796,9 @@ mod tests {
                     self_vids: vec![
                         entry(1, BridgeVlanEntry::PVID | BridgeVlanEntry::UNTAGGED),
                         entry(40, 0),
-                        // Claimed by the foreign links above.
                         entry(55, 0),
                         entry(60, 0),
                         entry(99, 0),
-                        // A hand-made untagged SVI: no link claims it,
-                        // but the flags say areted never wrote it.
                         entry(200, BridgeVlanEntry::PVID | BridgeVlanEntry::UNTAGGED),
                     ],
                 },
@@ -777,7 +826,7 @@ mod tests {
 
         assert_eq!(
             op_labels(&plan(&desired, &actual)),
-            vec!["create_vlan_link"]
+            vec!["create_vlan_link", "set_link_ipv6", "restart_dhcpcd"]
         );
     }
 
@@ -813,8 +862,8 @@ mod tests {
         );
         // The conf already names the link that doesn't exist yet.
         assert_eq!(
-            std::fs::read_to_string(files.dhcpcd_conf()).unwrap(),
-            render_dhcpcd_conf(&desired).unwrap()
+            std::fs::read_to_string(files.dhcpcd_conf(DhcpcdInstance::Inband)).unwrap(),
+            render_dhcpcd(&desired, DhcpcdInstance::Inband).unwrap()
         );
         cleanup(&files);
     }

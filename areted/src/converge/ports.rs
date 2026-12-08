@@ -22,20 +22,6 @@
 //! only); if a default_pvid knob ever appears, the baseline must
 //! become the observed value. The netns test
 //! `enslaving_reconcile_converges_in_one_pass` pins the kernel half.
-//!
-//! IPv6 on ports: a port under a controller has addr_gen_mode None, so
-//! it gets no link-local of its own. Its frames go to the bridge, so the
-//! address would be unreachable, and it would still send neighbour
-//! discovery and multicast listener traffic out that port. Any other
-//! port has EUI-64. The kernel only uses the mode when the port comes
-//! up: setting it keeps an address the port already has, and changing
-//! it back adds none until the port goes down and up again.
-//!
-//! The alternative is the sysctl net.ipv6.conf.<port>.disable_ipv6, a
-//! write to /proc/sys/net/ipv6/conf/<port>/disable_ipv6 (netlink can't
-//! set it). Writing 1 removes the port's addresses at once and writing
-//! 0 brings the link-local back, so it also covers ports that change
-//! role while up. Revisit it if routed ports need that.
 
 use std::collections::HashMap;
 
@@ -44,10 +30,11 @@ use netlink_arena::error::Error as NetlinkError;
 use netlink_arena::ethtool::link_mode::{LinkModesConfig, SetLinkModes};
 use netlink_arena::rtnetlink::bridge_vlan::{AddBridgeVlans, DelBridgeVlans};
 use netlink_arena::rtnetlink::link::SetLink;
-use netlink_arena::types::{AddrGenMode, BridgeVlanEntry};
+use netlink_arena::types::BridgeVlanEntry;
 use netlink_arena::{Bump, Netlink};
 use snafu::prelude::*;
 
+use super::ipv6::{self, Ipv6Error};
 use crate::config::dataplane::{Controller, ControllerId, KernelPortState, PortConfig, PortSpeed};
 use crate::vlan::VlanList;
 
@@ -63,7 +50,7 @@ pub enum PortsError {
     Apply {
         name: String,
         op: PortOp,
-        source: NetlinkError,
+        source: OpError,
     },
 
     #[snafu(display(
@@ -76,6 +63,16 @@ pub enum PortsError {
     },
 }
 
+/// Why one [`PortOp`] failed.
+#[derive(Debug, Snafu)]
+pub enum OpError {
+    #[snafu(transparent)]
+    Netlink { source: NetlinkError },
+
+    #[snafu(transparent)]
+    Ipv6 { source: Ipv6Error },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
     Controller = 0,
@@ -85,7 +82,8 @@ enum Phase {
     AdminState = 4,
 }
 
-/// A single atomic change to a port. Each variant is one netlink call.
+/// A single atomic change to a port. Each variant is one netlink call,
+/// except `DisableIpv6`, which is one sysctl write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PortOp {
     SetController {
@@ -118,9 +116,8 @@ pub enum PortOp {
         index: u32,
         entries: Vec<BridgeVlanEntry>,
     },
-    SetAddrGenMode {
-        index: u32,
-        mode: AddrGenMode,
+    DisableIpv6 {
+        name: String,
     },
 }
 
@@ -132,7 +129,7 @@ impl PortOp {
             PortOp::AddVlans { .. } => Phase::VlanAdd,
             PortOp::SetMtu { .. } => Phase::LinkAttrs,
             PortOp::SetSpeed { .. } => Phase::LinkAttrs,
-            PortOp::SetAddrGenMode { .. } => Phase::LinkAttrs,
+            PortOp::DisableIpv6 { .. } => Phase::LinkAttrs,
             PortOp::SetAdminUp { .. } => Phase::AdminState,
         }
     }
@@ -146,7 +143,7 @@ impl PortOp {
             PortOp::SetAdminUp { .. } => "set_admin",
             PortOp::DeleteVlans { .. } => "del_vlans",
             PortOp::AddVlans { .. } => "add_vlans",
-            PortOp::SetAddrGenMode { .. } => "set_addr_gen_mode",
+            PortOp::DisableIpv6 { .. } => "disable_ipv6",
         }
     }
 }
@@ -162,7 +159,7 @@ impl std::fmt::Display for PortOp {
             PortOp::SetSpeed { speed, .. } => write!(f, "speed={speed}"),
             PortOp::SetAdminUp { up, .. } => write!(f, "admin={}", if *up { "up" } else { "down" }),
             PortOp::DeleteVlans { vids, .. } => write!(f, "del_vlans={vids}"),
-            PortOp::SetAddrGenMode { mode, .. } => write!(f, "addr_gen_mode={mode:?}"),
+            PortOp::DisableIpv6 { .. } => write!(f, "ipv6=off"),
             PortOp::AddVlans { entries, .. } => {
                 let vids: VlanList = entries.iter().map(|e| e.vid).collect();
                 write!(f, "add_vlans={vids}")
@@ -261,13 +258,11 @@ pub fn plan_port(
         }
     }
 
-    let mode = if controller.is_some() {
-        AddrGenMode::None
-    } else {
-        AddrGenMode::Eui64
-    };
-    if actual.addr_gen_mode.is_some_and(|m| m != mode) {
-        ops.push(PortOp::SetAddrGenMode { index, mode });
+    // No port has IPv6.
+    if actual.ipv6 {
+        ops.push(PortOp::DisableIpv6 {
+            name: actual.name.clone(),
+        });
     }
 
     if desired.admin_up != actual.admin_up {
@@ -329,19 +324,17 @@ fn validate_speeds(desired: &[&PortConfig], actual: &[&KernelPortState]) -> Vec<
     errors
 }
 
-fn execute_op(netlink: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
+fn execute_op(netlink: &mut Netlink, op: &PortOp) -> Result<(), OpError> {
     match op {
         PortOp::SetController { index, master } => {
             let link = match master {
                 Some(id) => SetLink::new(*index).controller(*id),
                 None => SetLink::new(*index).nomaster(),
             };
-            netlink.apply(&link)
+            netlink.apply(&link)?
         }
-        PortOp::SetMtu { index, mtu } => netlink.apply(&SetLink::new(*index).mtu(*mtu)),
-        PortOp::SetAddrGenMode { index, mode } => {
-            netlink.apply(&SetLink::new(*index).addr_gen_mode(*mode))
-        }
+        PortOp::SetMtu { index, mtu } => netlink.apply(&SetLink::new(*index).mtu(*mtu))?,
+        PortOp::DisableIpv6 { name } => ipv6::disable(name)?,
         PortOp::SetSpeed {
             index,
             speed,
@@ -356,7 +349,7 @@ fn execute_op(netlink: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
             netlink.apply(&SetLinkModes {
                 index: *index,
                 config,
-            })
+            })?
         }
         PortOp::SetAdminUp { index, up } => {
             let link = if *up {
@@ -364,19 +357,20 @@ fn execute_op(netlink: &mut Netlink, op: &PortOp) -> Result<(), NetlinkError> {
             } else {
                 SetLink::new(*index).down()
             };
-            netlink.apply(&link)
+            netlink.apply(&link)?
         }
         PortOp::DeleteVlans { index, vids } => netlink.apply(&DelBridgeVlans {
             index: *index,
             vids,
             on_self: false,
-        }),
+        })?,
         PortOp::AddVlans { index, entries } => netlink.apply(&AddBridgeVlans {
             index: *index,
             vlans: entries,
             on_self: false,
-        }),
+        })?,
     }
+    Ok(())
 }
 
 pub fn apply_plan(netlink: &mut Netlink, plan: &PortPlan) -> Result<(), PortsError> {
@@ -420,7 +414,7 @@ pub fn read_kernel(netlink: &mut Netlink) -> Result<Vec<KernelPortState>, PortsE
                 allowed_vlans,
                 native_vlan,
                 controller,
-                addr_gen_mode: iface.addr_gen_mode,
+                ipv6: iface.ipv6_disabled == Some(false),
             }
         })
         .collect();
@@ -664,7 +658,7 @@ mod tests {
             allowed_vlans: vec![1].into(),
             native_vlan: Some(1),
             controller: Some(ControllerId::Bridge(100)),
-            addr_gen_mode: Some(AddrGenMode::None),
+            ipv6: false,
         }
     }
 
@@ -674,7 +668,7 @@ mod tests {
         let mut bridge = kernel_port(name);
         bridge.index = 100;
         bridge.controller = None;
-        bridge.addr_gen_mode = Some(AddrGenMode::Eui64);
+        bridge.ipv6 = true;
         bridge
     }
 
@@ -728,41 +722,27 @@ mod tests {
     }
 
     #[test]
-    fn bridged_port_gets_no_link_local_before_it_comes_up() {
+    fn ipv6_goes_off_before_the_port_comes_up() {
         let mut actual = kernel_port("swp1");
         actual.admin_up = false;
-        actual.addr_gen_mode = Some(AddrGenMode::Eui64);
+        actual.ipv6 = true;
 
         let plan = plan_port(
             &port_config("swp1"),
             &actual,
             Some(ControllerId::Bridge(100)),
         );
-        assert!(plan.ops.contains(&PortOp::SetAddrGenMode {
-            index: 7,
-            mode: AddrGenMode::None
-        }));
-        assert_before(&plan, "set_addr_gen_mode", "set_admin");
+        assert_before(&plan, "disable_ipv6", "set_admin");
     }
 
     #[test]
-    fn port_leaving_the_bridge_gets_eui64() {
-        let actual = kernel_port("swp1");
-
-        let plan = plan_port(&port_config("swp1"), &actual, None);
-        assert!(plan.ops.contains(&PortOp::SetAddrGenMode {
-            index: 7,
-            mode: AddrGenMode::Eui64
-        }));
-    }
-
-    #[test]
-    fn no_addr_gen_mode_op_without_ipv6_state() {
+    fn port_outside_the_bridge_has_ipv6_off_too() {
         let mut actual = kernel_port("swp1");
-        actual.addr_gen_mode = None;
+        actual.controller = None;
+        actual.ipv6 = true;
 
         let plan = plan_port(&port_config("swp1"), &actual, None);
-        assert_eq!(op_labels(&plan), vec!["set_controller"]);
+        assert_eq!(op_labels(&plan), vec!["disable_ipv6"]);
     }
 
     #[test]

@@ -13,6 +13,17 @@
 //! This module owns the op vocabulary, the plan, and the execute loop.
 //! The /etc renders live in [`render`]; the in-band management link
 //! has a doctrine of its own and lives in [`inband`].
+//!
+//! **Per-instance supervised dhcpcd.** Out-of-band (`oob`) and in-band
+//! (`inband`) management each have their own config file
+//! (`/etc/dhcpcd/<instance>.conf`) and their own `supervise-daemon`-backed
+//! OpenRC service (`dhcpcd-oob`, `dhcpcd-inband`). Each service records
+//! the config it started with at `/run/dhcpcd/applied/<instance>.conf`
+//! and runs a single-interface `dhcpcd` on that one link. Changes to one
+//! instance never touch the other, a failed start/restart/stop leaves
+//! the applied copy disagreeing with desired so the next reconcile
+//! retries, and areted never touches dhcpcd's control socket (avoiding
+//! the privsep race).
 
 pub mod inband;
 pub mod render;
@@ -20,6 +31,7 @@ pub mod render;
 #[cfg(test)]
 mod fixtures;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -31,11 +43,15 @@ use netlink_arena::rtnetlink::link::{DeleteLink, NewLink};
 use netlink_arena::types::BridgeVlanEntry;
 use snafu::prelude::*;
 
-use crate::config::system::SystemConfig;
+use crate::config::BRIDGE_NAME;
+use crate::config::system::{Inband, SystemConfig, inband_link_name};
+use crate::converge::ipv6::{self, Ipv6Error, LinkIpv6};
 use crate::persist::atomic_write;
 
 pub use inband::{LinkState, ObservedBridge, ObservedVlan};
-pub use render::{render_authorized_keys, render_dhcpcd_conf, render_hosts};
+pub use render::{
+    DhcpcdInstance, allowed_interface, render_authorized_keys, render_dhcpcd, render_hosts,
+};
 
 use inband::{plan_inband, read_links, resolve_link, resolve_vlan_link, vlan_link_up};
 
@@ -54,19 +70,35 @@ const PUBLIC_MODE: u32 = 0o644;
 #[derive(Debug, Clone)]
 pub struct SystemFiles {
     root: PathBuf,
+    /// Whether this apply starts/restarts/stops live OpenRC `dhcpcd-*`
+    /// services. True in the live daemon; false during boot-time seeding
+    /// (`areted-boot-config`, before the `dhcpcd` boot service starts)
+    /// and in scratch-root tests unless opted in.
+    manage_services: bool,
 }
 
 impl SystemFiles {
-    /// The real filesystem.
+    /// The real filesystem, managing live `dhcpcd-*` services.
     pub fn live() -> Self {
         Self {
             root: PathBuf::from("/"),
+            manage_services: true,
         }
     }
 
-    /// A scratch root, for tests.
+    /// A scratch or boot-time root: writes files and sysctls, does not
+    /// invoke OpenRC services.
     pub fn under(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            manage_services: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_services(mut self) -> Self {
+        self.manage_services = true;
+        self
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -85,8 +117,20 @@ impl SystemFiles {
         self.path("etc/shadow")
     }
 
-    fn dhcpcd_conf(&self) -> PathBuf {
-        self.path("etc/dhcpcd.conf")
+    fn dhcpcd_dir(&self) -> PathBuf {
+        self.path("etc/dhcpcd")
+    }
+
+    pub(crate) fn dhcpcd_conf(&self, instance: DhcpcdInstance) -> PathBuf {
+        self.path(&format!("etc/dhcpcd/{}.conf", instance.name()))
+    }
+
+    fn dhcpcd_applied(&self, instance: DhcpcdInstance) -> PathBuf {
+        self.path(&format!("run/dhcpcd/applied/{}.conf", instance.name()))
+    }
+
+    fn dhcpcd_service_started(&self, instance: DhcpcdInstance) -> PathBuf {
+        self.path(&format!("run/openrc/started/{}", instance.service_name()))
     }
 
     fn ssh_dir(&self) -> PathBuf {
@@ -97,14 +141,6 @@ impl SystemFiles {
         self.path("root/.ssh/authorized_keys")
     }
 
-    /// Whether dhcpcd is running, by pidfile (verified location for
-    /// dhcpcd 10 on the switch). Absent means "don't reload" — at seed
-    /// time and in tests dhcpcd isn't up yet, and it reads the rendered
-    /// file itself when its service starts.
-    fn dhcpcd_running(&self) -> bool {
-        self.path("run/dhcpcd/pid").exists()
-    }
-
     /// The running kernel's hostname. Writing this is `sethostname(2)`
     /// by another name, and needs no FFI.
     fn live_hostname(&self) -> PathBuf {
@@ -112,8 +148,20 @@ impl SystemFiles {
     }
 }
 
+/// Observed dhcpcd state for one instance (`oob` or `inband`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DhcpcdState {
+    /// Verbatim `/etc/dhcpcd/<instance>.conf`, or `None` if absent.
+    pub conf: Option<String>,
+    /// Whether `dhcpcd-<instance>` is currently started in OpenRC.
+    pub service_started: bool,
+    /// Verbatim `/run/dhcpcd/applied/<instance>.conf` while the service
+    /// is started, or `None` if absent/stopped.
+    pub applied_conf: Option<String>,
+}
+
 /// Observed OS state, in the same shape the desired config renders to, so
-/// [`plan`] is a set of string comparisons rather than a parse.
+/// [`plan`] is a set of value comparisons rather than a parse.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemState {
     /// First line of `/etc/hostname`, trimmed. Empty if absent.
@@ -127,12 +175,25 @@ pub struct SystemState {
     pub root_hash: Option<String>,
     /// Verbatim `/root/.ssh/authorized_keys`. Empty if absent.
     pub authorized_keys: String,
-    /// Verbatim `/etc/dhcpcd.conf`. Empty if absent.
-    pub dhcpcd_conf: String,
+    /// Whether live OpenRC `dhcpcd-*` services should be reconciled.
+    pub manage_services: bool,
+    pub oob: DhcpcdState,
+    pub inband: DhcpcdState,
+    /// Observed IPv6 sysctl state per link (`/proc/sys/net/ipv6/conf`).
+    pub link_ipv6: BTreeMap<String, LinkIpv6>,
     /// The netlink half, observed by [`read_current`] when it has a
     /// handle. `None` means the kernel was not observed at all, and
     /// [`plan`] must not touch vlans (see the [`inband`] module doc).
     pub links: Option<LinkState>,
+}
+
+impl SystemState {
+    fn dhcpcd(&self, instance: DhcpcdInstance) -> &DhcpcdState {
+        match instance {
+            DhcpcdInstance::Oob => &self.oob,
+            DhcpcdInstance::Inband => &self.inband,
+        }
+    }
 }
 
 /// A single change to the OS. Each variant is one observable fact, not
@@ -167,8 +228,20 @@ pub enum SystemOp {
     SetLinkUp {
         name: String,
     },
-    WriteDhcpcdConf(String),
-    ReloadDhcpcd,
+    /// Configure IPv6 sysctls on `name` (`accept_ra=0, autoconf=0,
+    /// disable_ipv6=0` when enabled; `disable_ipv6=1` when disabled).
+    SetLinkIpv6 {
+        name: String,
+        enabled: bool,
+    },
+    WriteDhcpcdConf {
+        instance: DhcpcdInstance,
+        contents: String,
+    },
+    RemoveDhcpcdConf(DhcpcdInstance),
+    StartDhcpcd(DhcpcdInstance),
+    RestartDhcpcd(DhcpcdInstance),
+    StopDhcpcd(DhcpcdInstance),
     DeleteVlanLink {
         name: String,
     },
@@ -188,19 +261,21 @@ enum Phase {
     /// Root's password and ssh keys. Independent of everything else;
     /// ordered only to be deterministic.
     RootAccess = 1,
-    /// The file lands before the vlan ops: a conf naming a link that
-    /// doesn't exist yet is harmless, and a failed vlan op must not
-    /// block the conf ("no hostages", config/mod.rs). Only the
-    /// *reload* has to wait for the links.
+    /// dhcpcd config files land before link ops: a conf naming a link
+    /// that doesn't exist yet is harmless, and a failed link op must not
+    /// block the conf ("no hostages", config/mod.rs).
     DhcpcdConf = 2,
-    /// New vlan links exist before the dhcpcd reload goes looking for
-    /// them.
+    /// New vlan links exist before their IPv6 sysctls and dhcpcd start.
     VlanCreate = 3,
-    ReloadDhcpcd = 4,
-    /// Stale vlan links go away only after the reload has been issued
-    /// — courtesy order, not a correctness need: dhcpcd handles a
-    /// disappearing interface.
-    VlanDelete = 5,
+    /// Turn IPv6 on (with kernel RA/autoconf off) before dhcpcd starts
+    /// on the link.
+    Ipv6Enable = 4,
+    /// Start, restart, or stop `dhcpcd-oob` and `dhcpcd-inband`
+    /// independently.
+    DhcpcdApply = 5,
+    /// Disable IPv6 and tear down stale vlan links and vids only after
+    /// dhcpcd has stopped on them.
+    LinkTeardown = 6,
 }
 
 impl SystemOp {
@@ -208,12 +283,17 @@ impl SystemOp {
         match self {
             SystemOp::SetHostname(_) | SystemOp::WriteHosts(_) => Phase::Hostname,
             SystemOp::SetRootPassword(_) | SystemOp::WriteAuthorizedKeys(_) => Phase::RootAccess,
+            SystemOp::WriteDhcpcdConf { .. } | SystemOp::RemoveDhcpcdConf(_) => Phase::DhcpcdConf,
             SystemOp::AddBridgeVid { .. }
             | SystemOp::CreateVlanLink { .. }
             | SystemOp::SetLinkUp { .. } => Phase::VlanCreate,
-            SystemOp::WriteDhcpcdConf(_) => Phase::DhcpcdConf,
-            SystemOp::ReloadDhcpcd => Phase::ReloadDhcpcd,
-            SystemOp::DeleteVlanLink { .. } | SystemOp::DeleteBridgeVid { .. } => Phase::VlanDelete,
+            SystemOp::SetLinkIpv6 { enabled: true, .. } => Phase::Ipv6Enable,
+            SystemOp::StartDhcpcd(_) | SystemOp::RestartDhcpcd(_) | SystemOp::StopDhcpcd(_) => {
+                Phase::DhcpcdApply
+            }
+            SystemOp::SetLinkIpv6 { enabled: false, .. }
+            | SystemOp::DeleteVlanLink { .. }
+            | SystemOp::DeleteBridgeVid { .. } => Phase::LinkTeardown,
         }
     }
 
@@ -227,8 +307,12 @@ impl SystemOp {
             SystemOp::AddBridgeVid { .. } => "add_bridge_vid",
             SystemOp::CreateVlanLink { .. } => "create_vlan_link",
             SystemOp::SetLinkUp { .. } => "set_link_up",
-            SystemOp::WriteDhcpcdConf(_) => "write_dhcpcd_conf",
-            SystemOp::ReloadDhcpcd => "reload_dhcpcd",
+            SystemOp::SetLinkIpv6 { .. } => "set_link_ipv6",
+            SystemOp::WriteDhcpcdConf { .. } => "write_dhcpcd_conf",
+            SystemOp::RemoveDhcpcdConf(_) => "remove_dhcpcd_conf",
+            SystemOp::StartDhcpcd(_) => "start_dhcpcd",
+            SystemOp::RestartDhcpcd(_) => "restart_dhcpcd",
+            SystemOp::StopDhcpcd(_) => "stop_dhcpcd",
             SystemOp::DeleteVlanLink { .. } => "delete_vlan_link",
             SystemOp::DeleteBridgeVid { .. } => "delete_bridge_vid",
         }
@@ -248,8 +332,18 @@ impl std::fmt::Display for SystemOp {
                 write!(f, "create {name} (vlan {vid} on {parent})")
             }
             SystemOp::SetLinkUp { name } => write!(f, "bring {name} up"),
-            SystemOp::WriteDhcpcdConf(_) => write!(f, "rewrite /etc/dhcpcd.conf"),
-            SystemOp::ReloadDhcpcd => write!(f, "reload dhcpcd"),
+            SystemOp::SetLinkIpv6 { name, enabled } => {
+                write!(f, "set ipv6={enabled} on {name}")
+            }
+            SystemOp::WriteDhcpcdConf { instance, .. } => {
+                write!(f, "rewrite /etc/dhcpcd/{instance}.conf")
+            }
+            SystemOp::RemoveDhcpcdConf(instance) => {
+                write!(f, "remove /etc/dhcpcd/{instance}.conf")
+            }
+            SystemOp::StartDhcpcd(instance) => write!(f, "start {}", instance.service_name()),
+            SystemOp::RestartDhcpcd(instance) => write!(f, "restart {}", instance.service_name()),
+            SystemOp::StopDhcpcd(instance) => write!(f, "stop {}", instance.service_name()),
             SystemOp::DeleteVlanLink { name } => write!(f, "delete vlan link {name}"),
             SystemOp::DeleteBridgeVid { bridge, vid } => write!(f, "{bridge} leaves vid {vid}"),
         }
@@ -284,32 +378,149 @@ pub fn plan(desired: &SystemConfig, actual: &SystemState) -> Vec<SystemOp> {
         }
     }
 
-    if let Some(rendered) = render_dhcpcd_conf(desired)
-        && rendered != actual.dhcpcd_conf
-    {
-        ops.push(SystemOp::WriteDhcpcdConf(rendered));
-        ops.push(SystemOp::ReloadDhcpcd);
-    }
-
-    plan_inband(desired, actual, &mut ops);
+    plan_management(desired, actual, &mut ops);
 
     ops.sort_by_key(|op| op.phase());
     ops
 }
 
+/// Plan management addressing: `/etc/dhcpcd/{oob,inband}.conf`, in-band
+/// VLAN links, link IPv6 sysctls, and live `dhcpcd-*` services. Empty
+/// management is hands-off across all four.
+fn plan_management(desired: &SystemConfig, actual: &SystemState, ops: &mut Vec<SystemOp>) {
+    if desired.management.is_empty() {
+        return;
+    }
+
+    let created_vlan = plan_inband(desired, actual, ops);
+    let bridge_exists = actual
+        .links
+        .as_ref()
+        .is_some_and(|l| l.bridges.iter().any(|b| b.name == BRIDGE_NAME));
+
+    // Plan IPv6 sysctl convergence for one observed link; returns
+    // whether IPv6 is transitioning from disabled to enabled.
+    let mut plan_ipv6 = |name: &str, want: bool| -> bool {
+        let Some(&obs) = actual.link_ipv6.get(name) else {
+            return false;
+        };
+        if obs.matches(want) {
+            return false;
+        }
+        ops.push(SystemOp::SetLinkIpv6 {
+            name: name.to_string(),
+            enabled: want,
+        });
+        want && !obs.enabled
+    };
+
+    // OOB link IPv6: match configured mode on the current OOB link, and
+    // turn IPv6 off on any former OOB link that left management.
+    let oob_ipv6_re_enabled = desired
+        .management
+        .oob
+        .as_ref()
+        .is_some_and(|oob| plan_ipv6(&oob.name, oob.addressing.has_ipv6()));
+    if let Some(prev) = actual
+        .oob
+        .applied_conf
+        .as_deref()
+        .or(actual.oob.conf.as_deref())
+        .and_then(allowed_interface)
+        && desired.management.oob.as_ref().map(|o| o.name.as_str()) != Some(prev.as_str())
+    {
+        plan_ipv6(&prev, false);
+    }
+
+    // Bridge and in-band VLAN IPv6 (only when the bridge is observed).
+    let mut inband_ipv6_re_enabled = false;
+    if bridge_exists {
+        inband_ipv6_re_enabled |= plan_ipv6(BRIDGE_NAME, desired.management.bridge_wants_ipv6());
+        if let Some(Inband::Vlan { vid, addressing }) = &desired.management.inband {
+            let name = inband_link_name(*vid);
+            let want = addressing.has_ipv6();
+            if created_vlan {
+                // Newly created links start with default.disable_ipv6=1
+                // (or 0 in a bare netns); always converge their IPv6.
+                ops.push(SystemOp::SetLinkIpv6 {
+                    name,
+                    enabled: want,
+                });
+            } else {
+                inband_ipv6_re_enabled |= plan_ipv6(&name, want);
+            }
+        }
+    }
+
+    // Per-instance dhcpcd config files and live services.
+    for instance in DhcpcdInstance::ALL {
+        let desired_conf = render_dhcpcd(desired, instance);
+        let observed = actual.dhcpcd(instance);
+
+        if desired_conf != observed.conf {
+            match &desired_conf {
+                Some(contents) => ops.push(SystemOp::WriteDhcpcdConf {
+                    instance,
+                    contents: contents.clone(),
+                }),
+                None => ops.push(SystemOp::RemoveDhcpcdConf(instance)),
+            }
+        }
+
+        if !actual.manage_services {
+            continue;
+        }
+
+        let link_ready = match instance {
+            DhcpcdInstance::Oob => true,
+            DhcpcdInstance::Inband => bridge_exists,
+        };
+        let force_restart = match instance {
+            DhcpcdInstance::Oob => oob_ipv6_re_enabled,
+            DhcpcdInstance::Inband => inband_ipv6_re_enabled || created_vlan,
+        };
+
+        match (&desired_conf, observed.service_started) {
+            (Some(_), false) if link_ready => ops.push(SystemOp::StartDhcpcd(instance)),
+            (Some(want), true)
+                if link_ready
+                    && (observed.applied_conf.as_deref() != Some(want.as_str())
+                        || force_restart) =>
+            {
+                ops.push(SystemOp::RestartDhcpcd(instance));
+            }
+            (None, true) => ops.push(SystemOp::StopDhcpcd(instance)),
+            _ => {}
+        }
+    }
+}
+
+/// Which root holds `/proc/sys/net/ipv6/conf`: the live netns `/` when a
+/// netlink handle is present (production daemon and netns integration
+/// tests), otherwise `files.root` (boot seeding at `/` and scratch-root
+/// unit tests).
+fn ipv6_proc_root(files: &SystemFiles, has_netlink: bool) -> &Path {
+    if has_netlink {
+        Path::new("/")
+    } else {
+        files.root.as_path()
+    }
+}
+
 /// Read the OS state [`plan`] diffs against.
 ///
-/// A missing file reads as empty rather than failing: a fresh box has no
-/// `/etc/hosts` yet, and "absent" and "wrong" both want the same op.
-/// Without a handle the kernel goes unobserved (`links: None`) and the
-/// plan leaves vlans alone entirely. A handle whose dumps *fail* is
+/// A missing file reads as empty/absent rather than failing: a fresh box
+/// has no `/etc/hosts` yet, and "absent" and "wrong" both want the same
+/// op. Without a handle the kernel goes unobserved (`links: None`) and
+/// the plan leaves vlans alone entirely. A handle whose dumps *fail* is
 /// treated the same way, loudly: the semantics for an unobserved kernel
 /// are already defined and safe, and a transient netlink error must not
-/// take the file half (hostname, shadow, the conf) down with it.
+/// take the file half (hostname, shadow, the confs) down with it.
 pub fn read_current(
     files: &SystemFiles,
     netlink: Option<&mut Netlink>,
 ) -> Result<SystemState, SystemApplyError> {
+    let has_netlink = netlink.is_some();
     let links = netlink.and_then(|m| match read_links(m) {
         Ok(links) => Some(links),
         Err(e) => {
@@ -317,14 +528,36 @@ pub fn read_current(
             None
         }
     });
+    let link_ipv6 = ipv6::read_all(ipv6_proc_root(files, has_netlink)).context(Ipv6Snafu)?;
     Ok(SystemState {
         hostname: read_trimmed(&files.hostname())?,
         live_hostname: read_trimmed(&files.live_hostname())?,
         hosts: read_optional(&files.hosts())?,
         root_hash: root_hash_of(&read_optional(&files.shadow())?),
         authorized_keys: read_optional(&files.authorized_keys())?,
-        dhcpcd_conf: read_optional(&files.dhcpcd_conf())?,
+        manage_services: files.manage_services,
+        oob: read_dhcpcd(files, DhcpcdInstance::Oob)?,
+        inband: read_dhcpcd(files, DhcpcdInstance::Inband)?,
+        link_ipv6,
         links,
+    })
+}
+
+fn read_dhcpcd(
+    files: &SystemFiles,
+    instance: DhcpcdInstance,
+) -> Result<DhcpcdState, SystemApplyError> {
+    let conf = read_maybe(&files.dhcpcd_conf(instance))?;
+    let service_started = files.dhcpcd_service_started(instance).exists();
+    let applied_conf = if service_started {
+        read_maybe(&files.dhcpcd_applied(instance))?
+    } else {
+        None
+    };
+    Ok(DhcpcdState {
+        conf,
+        service_started,
+        applied_conf,
     })
 }
 
@@ -335,15 +568,19 @@ fn root_hash_of(shadow: &str) -> Option<String> {
     Some(rest.split(':').next().unwrap_or("").to_string())
 }
 
-fn read_optional(path: &Path) -> Result<String, SystemApplyError> {
+fn read_maybe(path: &Path) -> Result<Option<String>, SystemApplyError> {
     match std::fs::read_to_string(path) {
-        Ok(s) => Ok(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(SystemApplyError::Read {
             source,
             path: path.to_owned(),
         }),
     }
+}
+
+fn read_optional(path: &Path) -> Result<String, SystemApplyError> {
+    Ok(read_maybe(path)?.unwrap_or_default())
 }
 
 fn read_trimmed(path: &Path) -> Result<String, SystemApplyError> {
@@ -410,10 +647,26 @@ fn execute_op(
             let netlink = need_netlink(netlink, op)?;
             vlan_link_up(netlink, name, op)
         }
-        SystemOp::WriteDhcpcdConf(contents) => {
-            write_file(&files.dhcpcd_conf(), contents.as_bytes())
+        SystemOp::SetLinkIpv6 { name, enabled } => {
+            ipv6::configure_link(ipv6_proc_root(files, netlink.is_some()), name, *enabled)
+                .context(Ipv6Snafu)
         }
-        SystemOp::ReloadDhcpcd => reload_dhcpcd(files),
+        SystemOp::WriteDhcpcdConf { instance, contents } => {
+            let dir = files.dhcpcd_dir();
+            std::fs::create_dir_all(&dir).context(WriteSnafu { path: dir })?;
+            write_file(&files.dhcpcd_conf(*instance), contents.as_bytes())
+        }
+        SystemOp::RemoveDhcpcdConf(instance) => {
+            let path = files.dhcpcd_conf(*instance);
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(SystemApplyError::Write { source, path }),
+            }
+        }
+        SystemOp::StartDhcpcd(instance) => run_rc_service(instance.service_name(), "start"),
+        SystemOp::RestartDhcpcd(instance) => run_rc_service(instance.service_name(), "restart"),
+        SystemOp::StopDhcpcd(instance) => run_rc_service(instance.service_name(), "stop"),
         SystemOp::DeleteVlanLink { name } => {
             let netlink = need_netlink(netlink, op)?;
             match resolve_vlan_link(netlink, name)? {
@@ -453,23 +706,17 @@ fn need_netlink<'a>(
         .context(NoNetlinkSnafu { op: op.to_string() })
 }
 
-/// Tell the running dhcpcd to re-read its config and rebind — the
-/// bench-verified mechanism (`dhcpcd -n`, a short-lived control client;
-/// areted never parents dhcpcd). Not running is fine: at boot and at
-/// seed time dhcpcd reads the freshly rendered file when its service
-/// starts, so there is nothing to reload.
-fn reload_dhcpcd(files: &SystemFiles) -> Result<(), SystemApplyError> {
-    if !files.dhcpcd_running() {
-        tracing::info!("dhcpcd not running; it will read the rendered config at startup");
-        return Ok(());
-    }
-    let status = std::process::Command::new("dhcpcd")
-        .arg("-n")
+/// Run `rc-service --nodeps <service> <action>`.
+fn run_rc_service(service: &str, action: &str) -> Result<(), SystemApplyError> {
+    let command = format!("rc-service --nodeps {service} {action}");
+    let status = std::process::Command::new("rc-service")
+        .args(["--nodeps", service, action])
         .status()
-        .map_err(|source| SystemApplyError::DhcpcdExec { source })?;
+        .context(DhcpcdExecSnafu { command: &command })?;
     ensure!(
         status.success(),
-        DhcpcdReloadSnafu {
+        DhcpcdStatusSnafu {
+            command,
             status: status.code().unwrap_or(-1)
         }
     );
@@ -601,11 +848,17 @@ pub enum SystemApplyError {
     #[snafu(display("{} has no root entry to set a password on", path.display()))]
     NoRootEntry { path: PathBuf },
 
-    #[snafu(display("failed to run dhcpcd -n: {source}"))]
-    DhcpcdExec { source: std::io::Error },
+    #[snafu(display("failed to run {command}: {source}"))]
+    DhcpcdExec {
+        command: String,
+        source: std::io::Error,
+    },
 
-    #[snafu(display("dhcpcd -n exited with status {status}"))]
-    DhcpcdReload { status: i32 },
+    #[snafu(display("{command} exited with status {status}"))]
+    DhcpcdStatus { command: String, status: i32 },
+
+    #[snafu(display("{source}"))]
+    Ipv6 { source: Ipv6Error },
 
     #[snafu(display("netlink: failed to {op}: {source}"))]
     Netlink { op: String, source: NetlinkError },
@@ -630,24 +883,31 @@ pub enum SystemApplyError {
 mod tests {
     use super::*;
 
+    use crate::config::system::{Ipv4Mode, Ipv6Mode};
     use fixtures::*;
 
-    /// An OS already matching the config must produce no ops at all. This
-    /// is the boot path: areted reapplies on startup, and a box whose
-    /// /etc already agrees must not be rewritten (and, once dhcpcd is in
-    /// the plan, must not be bounced).
+    fn converged_base(desired: &SystemConfig) -> SystemState {
+        SystemState {
+            hostname: desired.hostname.clone(),
+            live_hostname: desired.hostname.clone(),
+            hosts: render_hosts(desired),
+            ..SystemState::default()
+        }
+    }
+
+    fn running_dhcpcd(conf: String) -> DhcpcdState {
+        DhcpcdState {
+            conf: Some(conf.clone()),
+            service_started: true,
+            applied_conf: Some(conf),
+        }
+    }
+
+    /// An OS already matching the config must produce no ops at all.
     #[test]
     fn converged_state_plans_nothing() {
         let desired = config("leaf-01", "example.net");
-        let actual = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: render_hosts(&desired),
-            root_hash: None,
-            authorized_keys: String::new(),
-            dhcpcd_conf: String::new(),
-            links: None,
-        };
+        let actual = converged_base(&desired);
         assert!(plan(&desired, &actual).is_empty());
     }
 
@@ -658,50 +918,27 @@ mod tests {
         assert_eq!(op_labels(&ops), vec!["set_hostname", "write_hosts"]);
     }
 
-    /// The reason `live_hostname` is in `SystemState` at all: `hostname
-    /// leaf-99` on the console changes only the running kernel, leaving
-    /// /etc/hostname correct. Diffing the file alone would call that
-    /// converged and leave the box answering to the wrong name until it
-    /// rebooted.
+    /// Out-of-band `hostname leaf-99` changes only the live kernel;
+    /// diffing the file alone would miss it.
     #[test]
     fn out_of_band_live_hostname_is_corrected() {
         let desired = config("leaf-01", "");
-        let actual = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-99".into(),
-            hosts: render_hosts(&desired),
-            root_hash: None,
-            authorized_keys: String::new(),
-            dhcpcd_conf: String::new(),
-            links: None,
-        };
+        let mut actual = converged_base(&desired);
+        actual.live_hostname = "leaf-99".into();
         assert_eq!(
             plan(&desired, &actual),
             vec![SystemOp::SetHostname("leaf-01".into())]
         );
     }
 
-    /// A hand-edited /etc/hosts is reverted without touching the
-    /// hostname: the two are separate ops precisely so drift in one does
-    /// not drag the other through a rewrite.
     #[test]
     fn hosts_drift_alone_plans_only_the_hosts_write() {
         let desired = config("leaf-01", "");
-        let actual = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: "127.0.0.1 something-else\n".into(),
-            root_hash: None,
-            authorized_keys: String::new(),
-            dhcpcd_conf: String::new(),
-            links: None,
-        };
+        let mut actual = converged_base(&desired);
+        actual.hosts = "127.0.0.1 something-else\n".into();
         assert_eq!(op_labels(&plan(&desired, &actual)), vec!["write_hosts"]);
     }
 
-    /// The whole loop against a real filesystem: apply, then re-read and
-    /// confirm the plan is empty — the property that makes the boot-time
-    /// reapply a no-op on a converged box.
     #[test]
     fn apply_then_reread_converges() {
         let files = scratch("converge");
@@ -731,9 +968,6 @@ mod tests {
         cleanup(&files);
     }
 
-    /// /etc/hostname and /etc/hosts are read by non-root programs, so a
-    /// 0600 write would break them. `atomic_write_private`'s mode is
-    /// correct for config.json and wrong here.
     #[test]
     fn written_files_are_world_readable() {
         use std::os::unix::fs::PermissionsExt;
@@ -749,9 +983,6 @@ mod tests {
         cleanup(&files);
     }
 
-    /// Reading state must not require the files to exist — a fresh box
-    /// has no /etc/hosts, and failing there would make the first apply
-    /// impossible.
     #[test]
     fn read_current_tolerates_missing_files() {
         let root =
@@ -765,9 +996,6 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// /etc/hostname may carry a trailing newline (we write one) and
-    /// nothing else on later lines; the comparison has to see the label,
-    /// not the bytes, or every plan would contain a spurious rewrite.
     #[test]
     fn hostname_is_read_as_a_trimmed_first_line() {
         let files = scratch("trim");
@@ -785,21 +1013,11 @@ mod tests {
                                   bin:!::0:::::\n\
                                   operator:$6$other$hash:19000:0:99999:7:::\n";
 
-    /// None is "leave root alone", not "no password" — a config that
-    /// omits the field must never plan a shadow write, whatever the
-    /// box's current hash is.
     #[test]
     fn absent_root_hash_never_plans_a_shadow_write() {
         let desired = config("leaf-01", "");
-        let actual = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: render_hosts(&desired),
-            root_hash: Some("$6$whatever$is-there".into()),
-            authorized_keys: String::new(),
-            dhcpcd_conf: String::new(),
-            links: None,
-        };
+        let mut actual = converged_base(&desired);
+        actual.root_hash = Some("$6$whatever$is-there".into());
         assert!(plan(&desired, &actual).is_empty());
     }
 
@@ -807,15 +1025,8 @@ mod tests {
     fn root_password_planned_only_when_the_hash_differs() {
         let mut desired = config("leaf-01", "");
         desired.root_password_hash = Some("$6$new$hash".into());
-        let converged = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: render_hosts(&desired),
-            root_hash: Some("$6$new$hash".into()),
-            authorized_keys: String::new(),
-            dhcpcd_conf: String::new(),
-            links: None,
-        };
+        let mut converged = converged_base(&desired);
+        converged.root_hash = Some("$6$new$hash".into());
         assert!(plan(&desired, &converged).is_empty());
 
         let stale = SystemState {
@@ -850,21 +1061,11 @@ mod tests {
     #[test]
     fn no_configured_keys_leaves_authorized_keys_alone() {
         let desired = config("leaf-01", "");
-        let actual = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: render_hosts(&desired),
-            root_hash: None,
-            authorized_keys: "ssh-ed25519 HAND added@box\n".into(),
-            dhcpcd_conf: String::new(),
-            links: None,
-        };
+        let mut actual = converged_base(&desired);
+        actual.authorized_keys = "ssh-ed25519 HAND added@box\n".into();
         assert!(plan(&desired, &actual).is_empty());
     }
 
-    /// Phase order: the hostname ops come first (dhcpcd's option 12
-    /// wants the new name in place); the password is independent but
-    /// must sort deterministically.
     #[test]
     fn root_password_sorts_after_the_hostname_ops() {
         let mut desired = config("leaf-01", "");
@@ -876,9 +1077,6 @@ mod tests {
         );
     }
 
-    /// The write touches exactly one field of one line: other accounts,
-    /// root's aging fields, and the file's own mode all survive — this
-    /// file belongs to the OS, areted only owns root's second field.
     #[test]
     fn set_root_password_rewrites_only_roots_hash_field() {
         let files = scratch("shadow");
@@ -902,15 +1100,12 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o640, "shadow must keep its own mode");
 
-        // And the loop closes: a re-read plans nothing.
         let actual = read_current(&files, None).unwrap();
         assert!(plan(&desired, &actual).is_empty());
 
         cleanup(&files);
     }
 
-    /// A shadow file without a root entry is broken in a way areted
-    /// must not paper over by inventing one — error, naming the file.
     #[test]
     fn shadow_without_root_entry_is_an_error() {
         let files = scratch("shadow-no-root");
@@ -930,80 +1125,222 @@ mod tests {
         cleanup(&files);
     }
 
-    /// Empty management is hands-off: no render, and no ops even when
-    /// the observed file says something else entirely — whatever the
-    /// seed or the shipped baseline put there is not areted's to touch
-    /// until the operator opts in.
+    /// Empty management is hands-off: leaves dhcpcd configs, running
+    /// services, and bridge IPv6 completely alone.
     #[test]
-    fn empty_management_never_touches_dhcpcd_conf() {
+    fn empty_management_is_hands_off_for_dhcpcd_and_bridge_ipv6() {
         let desired = config("leaf-01", "");
-        assert_eq!(render_dhcpcd_conf(&desired), None);
+        let mut actual = converged_base(&desired);
+        actual.manage_services = true;
+        actual.oob = running_dhcpcd("# hand-written\n".into());
+        actual.inband = running_dhcpcd("allowinterfaces bridge\n".into());
+        actual.link_ipv6.insert(
+            BRIDGE_NAME.into(),
+            LinkIpv6 {
+                enabled: true,
+                accept_ra: false,
+                autoconf: false,
+            },
+        );
+        actual.links = Some(LinkState {
+            vlans: vec![],
+            bridges: vec![ObservedBridge {
+                name: BRIDGE_NAME.into(),
+                self_vids: vec![],
+            }],
+        });
 
-        let actual = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: render_hosts(&desired),
-            root_hash: None,
-            authorized_keys: String::new(),
-            dhcpcd_conf: "# hand-written, not areted's business\n".into(),
-            links: None,
-        };
         assert!(plan(&desired, &actual).is_empty());
     }
 
-    /// The write and the reload plan together, once, after everything
-    /// else — and not at all when the rendered text matches what is on
-    /// disk, so a converged boot never bounces dhcpcd.
+    /// Adding or changing in-band management never touches `dhcpcd-oob`
+    /// when OOB is already converged.
     #[test]
-    fn dhcpcd_ops_plan_only_on_a_changed_render() {
+    fn adding_inband_leaves_converged_oob_untouched() {
         let mut desired = config("leaf-01", "");
-        desired.root_password_hash = Some("$6$new$hash".into());
         desired.management.oob = oob_dhcp("eth0");
+        desired.management.inband = native();
 
-        let ops = plan(&desired, &SystemState::default());
-        assert_eq!(
-            op_labels(&ops),
-            vec![
-                "set_hostname",
-                "write_hosts",
-                "set_root_password",
-                "write_dhcpcd_conf",
-                "reload_dhcpcd"
-            ]
+        let oob_conf = render_dhcpcd(&desired, DhcpcdInstance::Oob).unwrap();
+        let mut actual = converged_base(&desired);
+        actual.manage_services = true;
+        actual.oob = running_dhcpcd(oob_conf);
+        actual.links = Some(LinkState {
+            vlans: vec![],
+            bridges: vec![ObservedBridge {
+                name: BRIDGE_NAME.into(),
+                self_vids: vec![],
+            }],
+        });
+        actual.link_ipv6.insert(
+            BRIDGE_NAME.into(),
+            LinkIpv6 {
+                enabled: false,
+                accept_ra: false,
+                autoconf: false,
+            },
         );
 
-        let converged = SystemState {
-            hostname: "leaf-01".into(),
-            live_hostname: "leaf-01".into(),
-            hosts: render_hosts(&desired),
-            root_hash: Some("$6$new$hash".into()),
-            authorized_keys: String::new(),
-            dhcpcd_conf: render_dhcpcd_conf(&desired).unwrap(),
-            links: None,
-        };
-        assert!(plan(&desired, &converged).is_empty());
+        let ops = plan(&desired, &actual);
+        assert_eq!(
+            ops,
+            vec![
+                SystemOp::WriteDhcpcdConf {
+                    instance: DhcpcdInstance::Inband,
+                    contents: render_dhcpcd(&desired, DhcpcdInstance::Inband).unwrap(),
+                },
+                SystemOp::SetLinkIpv6 {
+                    name: BRIDGE_NAME.into(),
+                    enabled: true,
+                },
+                SystemOp::StartDhcpcd(DhcpcdInstance::Inband),
+            ]
+        );
     }
 
-    /// The apply against a scratch root: the conf lands world-readable
-    /// and the reload is skipped when dhcpcd isn't running (no pidfile)
-    /// — the seed-time and boot-time case, where dhcpcd reads the file
-    /// itself at service start.
+    /// A failed start/restart leaves the applied conf disagreeing with
+    /// desired even though `/etc/dhcpcd/<instance>.conf` already landed,
+    /// so the next reconcile retries the service op without rewriting
+    /// the file.
     #[test]
-    fn dhcpcd_conf_applies_and_reload_skips_without_a_daemon() {
+    fn failed_restart_is_retried_on_next_plan() {
+        let mut desired = config("leaf-01", "");
+        desired.management.oob = oob_dhcp("eth0");
+        let want = render_dhcpcd(&desired, DhcpcdInstance::Oob).unwrap();
+
+        let mut actual = converged_base(&desired);
+        actual.manage_services = true;
+        actual.oob = DhcpcdState {
+            conf: Some(want),
+            service_started: true,
+            applied_conf: Some("# stale applied conf\n".into()),
+        };
+
+        assert_eq!(
+            plan(&desired, &actual),
+            vec![SystemOp::RestartDhcpcd(DhcpcdInstance::Oob)]
+        );
+    }
+
+    /// Disabling both IPv4 and IPv6 removes the dhcpcd config, stops its
+    /// service, and disables IPv6 on the link.
+    #[test]
+    fn disabling_both_protocols_stops_dhcpcd_and_turns_ipv6_off() {
+        let mut desired = config("leaf-01", "");
+        desired.management.oob = oob("eth0", addressing(Ipv4Mode::None, Ipv6Mode::None, &[]));
+
+        let mut actual = converged_base(&desired);
+        actual.manage_services = true;
+        actual.oob = running_dhcpcd("allowinterfaces eth0\n".into());
+        actual.link_ipv6.insert(
+            "eth0".into(),
+            LinkIpv6 {
+                enabled: true,
+                accept_ra: false,
+                autoconf: false,
+            },
+        );
+
+        assert_eq!(
+            plan(&desired, &actual),
+            vec![
+                SystemOp::RemoveDhcpcdConf(DhcpcdInstance::Oob),
+                SystemOp::StopDhcpcd(DhcpcdInstance::Oob),
+                SystemOp::SetLinkIpv6 {
+                    name: "eth0".into(),
+                    enabled: false,
+                },
+            ]
+        );
+    }
+
+    /// Custom OobIface.name gets its IPv6 sysctls reconciled (accept_ra
+    /// and autoconf turned off) without hardcoding eth0, and removing OOB
+    /// disables IPv6 on the former OOB link.
+    #[test]
+    fn custom_oob_name_reconciles_ipv6_sysctls() {
+        let files = scratch("custom-oob-ipv6");
+        let dir = files.root.join("proc/sys/net/ipv6/conf/eth1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("disable_ipv6"), "0\n").unwrap();
+        std::fs::write(dir.join("accept_ra"), "1\n").unwrap();
+        std::fs::write(dir.join("autoconf"), "1\n").unwrap();
+
+        let mut desired = config("leaf-01", "");
+        desired.management.oob = oob_dhcp("eth1");
+        desired.apply(&files, None).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dir.join("disable_ipv6")).unwrap(),
+            "0"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("accept_ra")).unwrap(), "0");
+        assert_eq!(std::fs::read_to_string(dir.join("autoconf")).unwrap(), "0");
+        assert!(plan(&desired, &read_current(&files, None).unwrap()).is_empty());
+
+        // Switching to in-band only disables IPv6 on the former OOB eth1.
+        let mut inband_only = config("leaf-01", "");
+        inband_only.management.inband = native();
+        inband_only.apply(&files, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("disable_ipv6")).unwrap(),
+            "1"
+        );
+        assert!(!files.dhcpcd_conf(DhcpcdInstance::Oob).exists());
+
+        cleanup(&files);
+    }
+
+    /// `read_current` reads both `/etc/dhcpcd/<instance>.conf` and the
+    /// live OpenRC started + applied state for each instance.
+    #[test]
+    fn read_current_observes_dhcpcd_service_and_applied_conf() {
+        let files = scratch("dhcpcd-observe").with_services();
+        let mut desired = config("leaf-01", "");
+        desired.management.oob = oob_dhcp("eth0");
+        let conf = render_dhcpcd(&desired, DhcpcdInstance::Oob).unwrap();
+
+        std::fs::create_dir_all(files.dhcpcd_dir()).unwrap();
+        std::fs::write(files.dhcpcd_conf(DhcpcdInstance::Oob), &conf).unwrap();
+        std::fs::create_dir_all(files.dhcpcd_applied(DhcpcdInstance::Oob).parent().unwrap())
+            .unwrap();
+        std::fs::write(files.dhcpcd_applied(DhcpcdInstance::Oob), &conf).unwrap();
+        std::fs::create_dir_all(
+            files
+                .dhcpcd_service_started(DhcpcdInstance::Oob)
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(files.dhcpcd_service_started(DhcpcdInstance::Oob), "").unwrap();
+        std::fs::write(files.hostname(), "leaf-01\n").unwrap();
+        std::fs::write(files.live_hostname(), "leaf-01").unwrap();
+        std::fs::write(files.hosts(), render_hosts(&desired)).unwrap();
+
+        let actual = read_current(&files, None).unwrap();
+        assert!(actual.oob.service_started);
+        assert_eq!(actual.oob.applied_conf.as_deref(), Some(conf.as_str()));
+        assert!(plan(&desired, &actual).is_empty());
+
+        cleanup(&files);
+    }
+
+    /// Offline / boot-seed apply writes the dhcpcd conf world-readable
+    /// and skips live service ops.
+    #[test]
+    fn dhcpcd_conf_applies_and_skips_services_offline() {
         let files = scratch("dhcpcd");
         let mut desired = config("leaf-01", "");
         desired.management.oob = oob_dhcp("eth0");
 
         desired.apply(&files, None).unwrap();
 
+        let path = files.dhcpcd_conf(DhcpcdInstance::Oob);
         assert_eq!(
-            std::fs::read_to_string(files.dhcpcd_conf()).unwrap(),
-            render_dhcpcd_conf(&desired).unwrap()
+            std::fs::read_to_string(&path).unwrap(),
+            render_dhcpcd(&desired, DhcpcdInstance::Oob).unwrap()
         );
-        let mode = std::fs::metadata(files.dhcpcd_conf())
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o644);
 
         let actual = read_current(&files, None).unwrap();
@@ -1015,9 +1352,6 @@ mod tests {
         cleanup(&files);
     }
 
-    /// Pins the no-hostages rule: against an unwritable root every
-    /// planned op fails, and every failure comes back, each naming its
-    /// path.
     #[test]
     fn a_failed_op_does_not_stop_the_rest() {
         let files = SystemFiles::under("/nonexistent-areted-test-root");
@@ -1036,8 +1370,6 @@ mod tests {
         assert!(err.to_string().contains("etc/hosts"), "got {err}");
     }
 
-    /// No hostages across op order: a failed live-hostname write must
-    /// not stop the later hosts write from converging.
     #[test]
     fn later_ops_converge_past_an_earlier_failure() {
         let files = scratch("keep-going");

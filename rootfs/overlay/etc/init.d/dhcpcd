@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+
+# Starts dhcpcd-oob at boot if configured. In-band management (bridge or
+# bridge.<vid>) is started by areted once the dataplane bridge exists.
+#
+# Does not provide net: /etc/init.d/networking already provides net for
+# lo, so stopping or restarting dhcpcd-oob or dhcpcd-inband never
+# cascades into areted or sshd.
+
+description="Start boot-time management addressing"
+
+depend() {
+    need localmount
+    use logger
+    after arete-config arete-mgmt hostname sysctl networking bootmisc modules
+    before dns
+}
+
+start() {
+    if [ -f /etc/dhcpcd/oob.conf ]; then
+        rc-service --nodeps dhcpcd-oob start
+    fi
+}
+
+stop() {
+    for instance in oob inband; do
+        if rc-service --nodeps "dhcpcd-${instance}" status >/dev/null 2>&1; then
+            rc-service --nodeps "dhcpcd-${instance}" stop
+        fi
+    done
+    return 0
+}

@@ -11,6 +11,7 @@ description="Apply the config partition to /etc and generate SSH host keys"
 
 depend() {
     need localmount
+    after arete-mgmt sysctl
     before hostname networking dhcpcd sshd
 }
 

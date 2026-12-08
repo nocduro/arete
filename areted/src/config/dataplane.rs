@@ -22,7 +22,6 @@ use crate::vlan::VlanList;
 use itertools::Itertools;
 
 use netlink_arena::Netlink;
-use netlink_arena::types::AddrGenMode;
 use serde::{Deserialize, Serialize};
 use snafu::prelude::*;
 use std::time::Instant;
@@ -191,9 +190,7 @@ pub struct PortConfig {
 pub struct KernelPortState {
     pub index: u32,
     pub name: String,
-    /// How the kernel makes the port's IPv6 link-local. None when the
-    /// port has no IPv6 state.
-    pub addr_gen_mode: Option<AddrGenMode>,
+    pub ipv6: bool,
     pub admin_up: bool,
     pub mtu: u32,
     /// Autoneg admin state. `None` when the interface has no ethtool link

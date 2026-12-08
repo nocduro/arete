@@ -480,7 +480,7 @@ fn management_form(
     html! {
         h3 { "Management addressing" }
         @if !owned {
-            p { small { "Not yet managed by areted — the seeded or shipped " code { "dhcpcd.conf" } " governs. Saving takes ownership." } }
+            p { small { "Not yet managed by areted — the seeded or shipped " code { "/etc/dhcpcd/" } " config governs. Saving takes ownership." } }
         }
         @if !manages_system {
             p { small { "manage_system is off on this box: changes are saved to config.json but /etc is not touched." } }

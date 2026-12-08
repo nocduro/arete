@@ -24,8 +24,8 @@ error_log=/var/log/areted.log
 
 depend() {
     need net
-    # after dhcpcd: the startup reapply must not race the addressing
-    # engine it will one day render config for.
+    # after dhcpcd: dhcpcd-oob must already be started so startup
+    # reapply sees OOB converged and doesn't bounce it.
     after arete-ports dhcpcd
     need arete-config
 }

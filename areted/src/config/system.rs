@@ -41,18 +41,18 @@ pub fn parse_inband_link_name(name: &str) -> Option<u16> {
     ((2..=crate::vlan::VLAN_MAX).contains(&vid) && name == inband_link_name(vid)).then_some(vid)
 }
 
-/// Management addressing (through dhcpcd — areted renders
-/// /etc/dhcpcd.conf and reloads; dhcpcd owns the addresses). At most
-/// two interfaces exist by construction: the physical out-of-band port
-/// and the in-band path over the dataplane bridge. Both `None` means
-/// hands-off — areted neither writes dhcpcd.conf nor touches links, and
-/// whatever the seed or the shipped baseline put there governs, so
-/// upgrading a box never has areted seize a file the operator didn't
-/// ask it to own.
-/// `deny_unknown_fields` because a typo'd slot key would otherwise
-/// parse silently to an *empty* Management — and empty means hands-off,
-/// which on an in-band box would read as "tear the management link
-/// down". The two slot keys are the one place a typo turns into a
+/// Management addressing (through per-instance dhcpcd services — areted
+/// renders `/etc/dhcpcd/{oob,inband}.conf` and manages `dhcpcd-oob` and
+/// `dhcpcd-inband`; dhcpcd owns the addresses). At most two interfaces
+/// exist by construction: the physical out-of-band port and the in-band
+/// path over the dataplane bridge. Both `None` means hands-off — areted
+/// neither writes `/etc/dhcpcd/` nor touches links, and whatever the
+/// seed or the shipped baseline put there governs, so upgrading a box
+/// never has areted seize a file the operator didn't ask it to own.
+/// `deny_unknown_fields` because a typo'd `oob`/`inband` key would
+/// otherwise parse silently to an *empty* Management — and empty means
+/// hands-off, which on an in-band box would read as "tear the management
+/// link down". Those two keys are the one place a typo turns into a
 /// teardown instead of a parse error, so they parse strictly.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,14 +71,9 @@ impl Management {
         self.oob.is_none() && self.inband.is_none()
     }
 
-    /// The interfaces dhcpcd manages, as (link name, addressing) —
-    /// oob first, deterministically.
-    pub fn interfaces(&self) -> Vec<(String, &Addressing)> {
-        self.oob
-            .iter()
-            .map(|o| (o.name.clone(), &o.addressing))
-            .chain(self.inband.iter().map(|i| (i.link_name(), i.addressing())))
-            .collect()
+    /// Whether the bridge device itself carries IPv6 management.
+    pub fn bridge_wants_ipv6(&self) -> bool {
+        matches!(&self.inband, Some(Inband::Native(a)) if a.has_ipv6())
     }
 }
 
@@ -136,6 +131,18 @@ pub struct Addressing {
     /// RA-provided DNS. Empty means lease/RA DNS wins.
     #[serde(default)]
     pub dns: Vec<IpAddr>,
+}
+
+impl Addressing {
+    /// Whether IPv6 addressing (SLAAC or static) is enabled.
+    pub fn has_ipv6(&self) -> bool {
+        !matches!(self.ipv6, Ipv6Mode::None)
+    }
+
+    /// Whether either IPv4 or IPv6 addressing is enabled.
+    pub fn has_any_protocol(&self) -> bool {
+        !matches!(self.ipv4, Ipv4Mode::None) || self.has_ipv6()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -196,9 +203,10 @@ pub struct SystemConfig {
     /// entry. Empty leaves the file alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_authorized_keys: Vec<String>,
-    /// Management addressing, applied by rendering /etc/dhcpcd.conf
-    /// and reloading dhcpcd. See [`Management`] for the both-slots-
-    /// `None` hands-off rule.
+    /// Management addressing, applied by rendering
+    /// `/etc/dhcpcd/{oob,inband}.conf` and managing `dhcpcd-oob` /
+    /// `dhcpcd-inband`. See [`Management`] for the hands-off rule when
+    /// both `oob` and `inband` are `None`.
     #[serde(default)]
     pub management: Management,
     #[serde(default)]
@@ -296,7 +304,7 @@ impl SystemConfig {
     }
 }
 
-/// Check a slot's static addresses: prefix lengths must be at least 1.
+/// Check static addresses: prefix lengths must be at least 1.
 /// ipnet accepts /0, but as an interface address it can only be a typo.
 fn validate_addressing(name: &str, addressing: &Addressing) -> Result<(), SystemError> {
     if let Ipv4Mode::Static { address, .. } = &addressing.ipv4 {
@@ -585,8 +593,7 @@ mod tests {
     }
 
     /// The real shapes: OOB only, tagged in-band, native in-band, and
-    /// OOB + in-band together. `interfaces()` is the render order, oob
-    /// first, and the in-band interface name is derived from the mode.
+    /// OOB + in-band together.
     #[test]
     fn accepts_the_management_shapes() {
         for (o, i) in [
@@ -607,36 +614,22 @@ mod tests {
             );
         }
 
-        let tagged = Management {
-            oob: oob("eth0"),
-            inband: inband(40),
-        };
-        let names: Vec<String> = tagged
-            .interfaces()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(names, vec!["eth0", "bridge.40"]);
-
-        let untagged = Management {
-            oob: None,
-            inband: native(),
-        };
-        let names: Vec<String> = untagged
-            .interfaces()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(names, vec![BRIDGE_NAME]);
-
-        assert!(!tagged.is_empty());
+        assert_eq!(inband(40).unwrap().link_name(), "bridge.40");
+        assert_eq!(native().unwrap().link_name(), BRIDGE_NAME);
+        assert!(
+            !Management {
+                oob: oob("eth0"),
+                inband: inband(40),
+            }
+            .is_empty()
+        );
         assert!(Management::default().is_empty());
     }
 
-    /// Pins the strict slot keys on [`Management`]: an unknown slot
-    /// key is a parse error, not an empty (= hands-off) management.
+    /// Pins the strict keys on [`Management`]: an unknown key is a
+    /// parse error, not an empty (= hands-off) management.
     #[test]
-    fn management_rejects_unknown_slot_keys() {
+    fn management_rejects_unknown_keys() {
         for bad in [
             r#"{"inbnad": {"vlan": {"vid": 40}}}"#,
             r#"{"oob ": {"name": "eth0"}}"#,

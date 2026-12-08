@@ -1,10 +1,10 @@
 # Arete network configuration — loopback only.
 #
 # Management addressing (IPv4 and IPv6, static and dynamic) belongs
-# to dhcpcd, which runs as a boot service confined to the management
-# interface by allowinterfaces in /etc/dhcpcd.conf. Switch ports
-# (swp*) are managed by areted. Nothing writes this file, and
-# nothing but lo should ever be added to it.
+# to per-instance dhcpcd services confined by allowinterfaces in
+# /etc/dhcpcd/{oob,inband}.conf. Switch ports (swp*) are managed by
+# areted. Nothing writes this file, and nothing but lo should ever be
+# added to it.
 
 auto lo
 iface lo inet loopback

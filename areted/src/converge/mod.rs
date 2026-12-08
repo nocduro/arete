@@ -14,5 +14,6 @@
 //! the kernel or the filesystem to reach it.
 
 pub mod bridge;
+pub mod ipv6;
 pub mod ports;
 pub mod system;

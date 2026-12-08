@@ -162,14 +162,14 @@ echo "  Root password set"
 #   boot    — filesystem, clock, networking basics
 #   default — user services: sshd, the switch ports, areted
 #
-# dhcpcd runs as a boot service and owns management addressing —
-# static and dynamic, both families — plus resolv.conf via its hook.
-# It is confined to the management interface by allowinterfaces in
-# /etc/dhcpcd.conf (never the switch ports). The networking service
-# remains only to bring up lo from the loopback-only
-# /etc/network/interfaces. Boot does not depend on areted: the
-# rendered dhcpcd.conf is the durable artifact, and areted (in
-# default) only verifies and converges it after the fact.
+# Per-instance dhcpcd services (dhcpcd-oob, dhcpcd-inband) own management
+# addressing — static and dynamic, both families — plus resolv.conf via
+# dhcpcd's hook. Each instance is confined to its single management link
+# by allowinterfaces in /etc/dhcpcd/{oob,inband}.conf (never the switch
+# ports). The networking service remains only to bring up lo from the
+# loopback-only /etc/network/interfaces. Boot does not depend on areted:
+# the rendered /etc/dhcpcd/oob.conf is the durable artifact, and areted
+# (in default) verifies OOB and brings up in-band once the bridge exists.
 #
 # arete-config runs before hostname, networking and dhcpcd so a
 # config file dropped on the config partition takes effect the same

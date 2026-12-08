@@ -1,0 +1,42 @@
+#!/sbin/openrc-run
+
+# Supervised dhcpcd instance (dhcpcd-oob or dhcpcd-inband).
+# Reads its desired config from /etc/dhcpcd/<instance>.conf, records the
+# active copy at /run/dhcpcd/applied/<instance>.conf, and runs dhcpcd on
+# that single link.
+
+instance="${RC_SVCNAME#dhcpcd-}"
+conf="/etc/dhcpcd/${instance}.conf"
+applied="/run/dhcpcd/applied/${instance}.conf"
+
+description="DHCP/SLAAC client for ${instance} management"
+command="/sbin/dhcpcd"
+supervisor=supervise-daemon
+respawn_delay=2
+retry="TERM/5/KILL/2"
+
+depend() {
+    need localmount
+    use logger
+    after bootmisc modules sysctl arete-mgmt arete-config
+    before dns
+}
+
+start_pre() {
+    if [ "$instance" = "$RC_SVCNAME" ] || [ ! -f "$conf" ]; then
+        eerror "No dhcpcd config for ${instance} (${conf})"
+        return 1
+    fi
+    iface=$(awk '$1 == "allowinterfaces" { print $2; exit }' "$conf")
+    if [ -z "$iface" ] || [ ! -d "/sys/class/net/${iface}" ]; then
+        eerror "Interface '${iface}' for ${instance} does not exist"
+        return 1
+    fi
+    checkpath -d /run/dhcpcd /run/dhcpcd/applied
+    cp "$conf" "${applied}.tmp" && mv "${applied}.tmp" "$applied" || return 1
+    command_args="-q -B -f ${applied} ${iface}"
+}
+
+stop_post() {
+    rm -f "$applied"
+}
