@@ -254,6 +254,10 @@ https://github.com/user-attachments/assets/27a89c55-9e94-4655-a0ad-460bd6686718
 
 AI is used in this project and [`netlink_arena`](https://github.com/nocduro/netlink_arena). The READMEs are written by me, other documentation or code may be written by AI with my direction.
 
+## Name
+
+Named after [arête](https://en.wikipedia.org/wiki/Ar%C3%AAte) (a nod to Alpine Linux) and [arete](https://en.wikipedia.org/wiki/Arete).
+
 ## Licence
 
 MIT or Apache-2.0 at your option, except for two onie/ scripts, which are GPL-2.0.
